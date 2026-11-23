@@ -21,7 +21,7 @@ public final class EnvelopeIndexReader {
     // Built once during initialization from the schema, which does not change
     // while the reader is open. Mailbox names are data and are read by every
     // query through `che_drafts_folder` (#374 verify).
-    private var draftStatusSQL = "NULL"
+    private(set) var draftStatusSQL = "NULL"
 
     // MARK: - Constants
 
@@ -85,7 +85,7 @@ public final class EnvelopeIndexReader {
 
     // MARK: - Properties
 
-    private var db: OpaquePointer?
+    private(set) var db: OpaquePointer?
 
     /// Mapping from account UUID to human-readable account name. Guarded by
     /// `mappingLock`: the server shares one reader between concurrent request
@@ -378,7 +378,7 @@ public final class EnvelopeIndexReader {
         return "(CASE WHEN \(isDraft) THEN 1 WHEN \(known) THEN 0 ELSE NULL END)"
     }
 
-    private static func draftFlag(_ statement: OpaquePointer?, column: Int32) -> Bool? {
+    static func draftFlag(_ statement: OpaquePointer?, column: Int32) -> Bool? {
         guard sqlite3_column_type(statement, column) == SQLITE_INTEGER else { return nil }
         switch sqlite3_column_int64(statement, column) {
         case 0: return false
@@ -1432,7 +1432,7 @@ public final class EnvelopeIndexReader {
     /// an interrupt) as "no more rows", so a read that stopped part-way returned
     /// its partial result as if it were complete, with nothing on stderr. The
     /// throw reaches the caller's hybrid fallback instead (r-must-direct-db).
-    private func forEachRow(_ statement: OpaquePointer?, _ what: String,
+    func forEachRow(_ statement: OpaquePointer?, _ what: String,
                             _ body: () throws -> Void) throws {
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -1458,7 +1458,7 @@ public final class EnvelopeIndexReader {
         return .queryFailed("\(what) stopped before the end of its results: \(message) (SQLite result code \(code))")
     }
 
-    private func columnText(_ stmt: OpaquePointer?, _ col: Int32) -> String {
+    func columnText(_ stmt: OpaquePointer?, _ col: Int32) -> String {
         guard let cStr = sqlite3_column_text(stmt, col) else { return "" }
         return String(cString: cStr)
     }

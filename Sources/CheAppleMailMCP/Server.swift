@@ -29,6 +29,9 @@ class CheAppleMailMCPServer {
     /// production (the real lookup). A test passes one to count or fail the file reads and the
     /// store-folder listings (#682).
     private let messageIDLookupFactory: (@Sendable () -> MessageIDLookup)?
+    /// The `MailData` directory `list_smart_mailboxes` reads; nil in production, where the
+    /// store resolves the active `~/Library/Mail/V*/MailData` on each call (#763).
+    private let smartMailboxDirectory: String?
 
     init(databasePath: String = EnvelopeIndexReader.defaultDatabasePath,
          initialSync: Bool = true,
@@ -36,8 +39,10 @@ class CheAppleMailMCPServer {
          classificationLoader: (@Sendable (String) async throws -> ClassificationMessage)? = nil,
          accountMapping: [String: String]? = nil,
          vipMailboxesPath: String? = nil,
-         messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil) async throws {
+         messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil,
+         smartMailboxDirectory: String? = nil) async throws {
         self.accountMapping = accountMapping
+        self.smartMailboxDirectory = smartMailboxDirectory
         self.messageIDLookupFactory = messageIDLookupFactory
         self.classificationStore = ClassificationPolicyStore(directory: classificationDirectory)
         self.classificationEngine = ClassificationPlanEngine(store: self.classificationStore)
@@ -486,6 +491,13 @@ class CheAppleMailMCPServer {
             Tool(
                 name: "list_vip_senders",
                 description: "List VIP senders",
+                inputSchema: .object(["type": .string("object"), "properties": .object([:])])
+            ),
+
+            // Smart Mailbox Tools (#763)
+            Tool(
+                name: "list_smart_mailboxes",
+                description: "List Mail's smart mailboxes, including those inside smart mailbox folders (the folders themselves are not listed). Reads Mail's SyncedSmartMailboxes.plist directly, never AppleScript (Mail's AppleScript has no smart mailboxes), so it needs Full Disk Access; an unreadable or missing store fails with SMART_MAILBOX_STORE_UNREADABLE. Each entry: id, name, match (\"all\"|\"any\"), include_sent, include_trash, editable, unread_count (Mail's stored count, or null), criteria. A criterion in the supported mapping is listed as field, qualifier, value with editable:true; a criterion outside the supported mapping is listed raw (field:null, header, qualifier_raw, expression_raw) with editable:false, and a smart mailbox is editable only when every criterion is.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
 
@@ -1844,6 +1856,11 @@ class CheAppleMailMCPServer {
             }
             let vips = try await mailController.listVIPSenders()
             return formatJSON(vips)
+
+        // Smart Mailbox Tools (#763): plist store only; there is no AppleScript fallback.
+        case "list_smart_mailboxes":
+            let store = SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory)
+            return formatJSON(try store.list().map(SmartMailboxJSON.listed))
 
         // Rule Tools
         case "list_rules":

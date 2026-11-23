@@ -5,7 +5,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
-**最完整的 Apple Mail MCP 伺服器** - 61 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
+**最完整的 Apple Mail MCP 伺服器** - 62 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
 
 這是給你的 Apple Mail 用的 MCP：Mail 裡設好的帳號、Mail 存在這台 Mac 上的信，以及郵件伺服器上的信匣。它不一定經過 Mail 這個 App：
 
@@ -23,7 +23,7 @@
 
 | 功能 | 其他 MCP | che-apple-mail-mcp |
 |------|----------|-------------------|
-| 工具總數 | ~20 | **61** |
+| 工具總數 | ~20 | **62** |
 | 開發語言 | Python | **Swift (原生)** |
 | 搜尋速度 | 秒級 (AppleScript) | **毫秒級 (SQLite)** |
 | 搜尋欄位 | 主旨/寄件人 | **主旨/寄件人/收件人/日期** |
@@ -65,7 +65,7 @@ claude plugin install che-apple-mail-mcp@che-apple-mail-mcp
 
 | plugin 提供 | 只裝 MCP |
 |---|---|
-| 全部 61 個 MCP 工具 | ✅ 有 |
+| 全部 62 個 MCP 工具 | ✅ 有 |
 | `/archive-mail` 與 `-migrate` / `-rebuild-threads` / `-repair-synthetic-ids` / `-view` | ❌ 整套歸檔 SOP 不存在 |
 | `rules/compose-wrapper-free.md`——正式信件的 cite-block 紀律 | ❌ **影響最大**：對正式信件產生 `<blockquote type="cite">` 本文是 CRITICAL 缺陷，而這條規則正是防它的 |
 | `rules/confirmation-triggers.md`、`rules/false-positive-detection.md` | ❌ 破壞性操作沒有確認紀律 |
@@ -99,7 +99,7 @@ OneDrive）——同步活動會造成 MCP 連線逾時。
 
 ---
 
-## 全部 61 個工具
+## 全部 62 個工具
 
 ### 新建郵件的簽名
 
@@ -221,6 +221,15 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | 工具 | 說明 |
 |------|------|
 | `list_vip_senders` | 列出 VIP 寄件者 |
+
+</details>
+
+<details>
+<summary><b>智慧型信箱 (1)</b></summary>
+
+| 工具 | 說明 |
+|------|------|
+| `list_smart_mailboxes` | 從 Mail 的 `SyncedSmartMailboxes.plist` 列出智慧型信箱（含智慧型信箱資料夾裡的），需要 Full Disk Access。不在支援對應表內的條件以原始值列出，`editable: false` |
 
 </details>
 

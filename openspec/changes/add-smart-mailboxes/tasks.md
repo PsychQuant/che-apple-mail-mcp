@@ -6,8 +6,8 @@
 
 ## 2. 列出與求值
 
-- [ ] 2.1 [P] `list_smart_mailboxes` 工具：在 `Server.swift` 註冊並 dispatch 到 `SmartMailboxStore`，不經 AppleScript。驗證：`Tests/CheAppleMailMCPTests/SmartMailboxToolTests.swift` 以合成 store 斷言回傳結構；store 讀不到時斷言錯誤代碼且沒有任何 AppleScript 呼叫（以 `scriptRunnerOverride` 替身計數）。
-- [ ] 2.2 [P] Evaluate smart mailbox messages in SQLite first and fall back to Mail（SQLite 部分）：在 `Sources/MailSQLite/SmartMailboxQuery.swift` 把可翻譯的 8 種條件與 include-sent／include-trash 排除翻成 Envelope Index 查詢，排除用的特殊信箱 URL 由既有 special-mailbox resolution 提供；不認得的 qualifier 一律判為不可翻譯（不退回 contains）。驗證：`Tests/MailSQLiteTests/SmartMailboxQueryTests.swift` 用測試 SQLite 檔，每種可翻譯條件一個案例，加上 spec 的 evaluation path selection 範例表逐列斷言判定結果。
+- [x] 2.1 [P] `list_smart_mailboxes` 工具：在 `Server.swift` 註冊並 dispatch 到 `SmartMailboxStore`，不經 AppleScript。驗證：`Tests/CheAppleMailMCPTests/SmartMailboxToolTests.swift` 以合成 store 斷言回傳結構；store 讀不到時斷言錯誤代碼且沒有任何 AppleScript 呼叫（以 `scriptRunnerOverride` 替身計數）。
+- [x] 2.2 [P] Evaluate smart mailbox messages in SQLite first and fall back to Mail（SQLite 部分）：在 `Sources/MailSQLite/SmartMailboxQuery.swift` 把可翻譯的 8 種條件與 include-sent／include-trash 排除翻成 Envelope Index 查詢，排除用的特殊信箱 URL 由既有 special-mailbox resolution 提供；不認得的 qualifier 一律判為不可翻譯（不退回 contains）。驗證：`Tests/MailSQLiteTests/SmartMailboxQueryTests.swift` 用測試 SQLite 檔，每種可翻譯條件一個案例，加上 spec 的 evaluation path selection 範例表逐列斷言判定結果。
 - [ ] 2.3 Evaluate smart mailbox messages in SQLite first and fall back to Mail（Mail 求值部分）與 List the messages of a smart mailbox：`list_smart_mailbox_messages` 依 2.2 的判定選路徑；Mail 求值時記下主視窗選取、以 Select the target smart mailbox in the sidebar by name 的流程（spec：Select a smart mailbox in the sidebar and restore the window state）選中目標並在結束後還原、讀 `visible messages`、還原選取（失敗時 `selection_restored: false`），結果帶 `evaluation` 與 `evaluation_reason`；`limit` 預設 50、上限 500。驗證：`SmartMailboxToolTests` 以替身斷言兩條路徑的輸出與 Accessibility 未授權時回 `ACCESSIBILITY_REQUIRED` 且沒有部分結果；live 測試（只對 `測試-763-` 智慧型信箱）比對兩條路徑的 id 集合一致，結果貼到 #763。
 
 ## 3. 寫入

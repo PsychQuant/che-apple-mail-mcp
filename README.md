@@ -5,7 +5,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
-**The most comprehensive Apple Mail MCP server** - 61 tools with SQLite-powered millisecond search across 250K+ emails.
+**The most comprehensive Apple Mail MCP server** - 62 tools with SQLite-powered millisecond search across 250K+ emails.
 
 An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mail keeps on this Mac, and the mailboxes on your mail servers. It does not always go through the Mail app:
 
@@ -23,7 +23,7 @@ An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mai
 
 | Feature | Other MCPs | che-apple-mail-mcp |
 |---------|------------|-------------------|
-| Total Tools | ~20 | **61** |
+| Total Tools | ~20 | **62** |
 | Language | Python | **Swift (Native)** |
 | Search Speed | Seconds (AppleScript) | **Milliseconds (SQLite)** |
 | Search Fields | Subject/Sender | **Subject/Sender/Recipient/Date** |
@@ -101,7 +101,7 @@ you these are missing (#353):
 
 | Shipped by the plugin | Present with MCP-only |
 |---|---|
-| All 61 MCP tools | ✅ yes |
+| All 62 MCP tools | ✅ yes |
 | `/archive-mail` + `-migrate` / `-rebuild-threads` / `-repair-synthetic-ids` / `-view` | ❌ the archiving SOP does not exist |
 | `rules/compose-wrapper-free.md` — what the cite-block was, and what a refused compose call means | ⚠️ background: since [#304](https://github.com/PsychQuant/che-apple-mail-mcp/issues/304) the known body-injection trigger has been removed; this rule explains the reported upstream regression FB11734014 and current refusal recipes |
 | `rules/confirmation-triggers.md`, `rules/false-positive-detection.md` | ❌ no confirmation discipline on destructive operations |
@@ -169,7 +169,7 @@ For full details see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## All 61 Tools
+## All 62 Tools
 
 ### Compose signatures
 
@@ -306,6 +306,15 @@ reply_email(
 | Tool | Description |
 |------|-------------|
 | `list_vip_senders` | List VIP senders |
+
+</details>
+
+<details>
+<summary><b>Smart Mailboxes (1)</b></summary>
+
+| Tool | Description |
+|------|-------------|
+| `list_smart_mailboxes` | List smart mailboxes (including those in smart mailbox folders) from Mail's `SyncedSmartMailboxes.plist`; needs Full Disk Access. Criteria outside the supported mapping are listed raw with `editable: false` |
 
 </details>
 
