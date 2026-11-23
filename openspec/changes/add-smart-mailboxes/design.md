@@ -132,7 +132,7 @@
 
 **行為**：
 
-- `list_smart_mailboxes()` 回傳陣列，每筆：`id`（MailboxID）、`name`、`match`（`"all"`／`"any"`）、`include_sent`、`include_trash`、`criteria`（陣列，每筆含 `field`、`qualifier`、`value`、`editable`；不在對應表的條件以 `field: null` 加上原始的 `header`、`qualifier_raw`、`expression_raw` 回傳，`editable: false`）、`editable`（所有條件都可編輯時為 true）。
+- `list_smart_mailboxes()` 回傳陣列，每筆：`id`（MailboxID）、`name`、`match`（`"all"`／`"any"`）、`include_sent`、`include_trash`、`criteria`（陣列，每筆含 `field`、`qualifier`、`value`、`editable`；不在對應表的條件以 `field: null` 加上原始的 `header`、`qualifier_raw`、`expression_raw` 回傳，`editable: false`）、`editable`（所有條件都可編輯時為 true）、`unread_count`（Mail 存在 `SmartMailboxesLocalProperties.plist` 的未讀數，沒有時為 null）。智慧型信箱資料夾裡的信箱遞迴列出，資料夾本身不列。
 - `list_smart_mailbox_messages({id, limit?})`：`limit` 預設 50、上限 500。回傳 `messages`（每筆含 `id`、`subject`、`sender`、`date_received`、`mailbox`）、`truncated`、`evaluation`（`"sqlite"` 或 `"mail"`）、`evaluation_reason`（`evaluation` 為 `"mail"` 時必填）。
 - `create_smart_mailbox({name, match, include_sent, include_trash, criteria})`、`update_smart_mailbox({id, name, match, include_sent, include_trash, criteria})`：`criteria` 至少一筆、上限 20 筆；`include_sent`、`include_trash` 省略時為 false。回傳 `id`（新增時為讀回找到的 MailboxID，`verified: "pending"` 時為 null）、`verified`（`true`／`false`／`"pending"`）、`diff`（`verified: false` 時必填）。
 

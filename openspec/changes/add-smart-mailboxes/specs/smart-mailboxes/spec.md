@@ -6,12 +6,17 @@ Lets callers list Mail's smart mailboxes, list the messages a smart mailbox cont
 
 ### Requirement: List smart mailboxes from Mail's plist store
 
-The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the active `~/Library/Mail/V*/MailData` directory, merged by MailboxID with `SmartMailboxesLocalProperties.plist`, and SHALL return one entry per smart mailbox with `id`, `name`, `match` (`"all"` or `"any"`), `include_sent`, `include_trash`, `criteria`, and `editable`. Each criterion whose plist `Header` is in the criterion mapping table SHALL be returned as `field`, `qualifier`, `value` with `editable: true`. Each criterion whose `Header` is not in the table SHALL be returned with `field: null`, the raw `header`, `qualifier_raw` and `expression_raw`, and `editable: false`. A smart mailbox's `editable` SHALL be true only when every one of its criteria is editable. The tool SHALL NOT use AppleScript to read smart mailboxes.
+The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the active `~/Library/Mail/V*/MailData` directory, merged by MailboxID with `SmartMailboxesLocalProperties.plist`, and SHALL return one entry per smart mailbox with `id`, `name`, `match` (`"all"` or `"any"`), `include_sent`, `include_trash`, `criteria`, `editable`, and `unread_count` (Mail's `MailboxUnreadCount` from the local properties file, or null when absent). Smart mailboxes inside smart mailbox folders (`MailboxChildren`) SHALL be listed; the folders themselves, which carry no criteria, SHALL NOT. Each criterion whose plist `Header` is in the criterion mapping table SHALL be returned as `field`, `qualifier`, `value` with `editable: true`. Each criterion whose `Header` is not in the table SHALL be returned with `field: null`, the raw `header`, `qualifier_raw` and `expression_raw`, and `editable: false`. A smart mailbox's `editable` SHALL be true only when every one of its criteria is editable. The tool SHALL NOT use AppleScript to read smart mailboxes.
 
 #### Scenario: Mixed supported and unsupported criteria
 
 - **WHEN** the plist holds a smart mailbox whose criteria are one `from` criterion and one criterion with a `Header` outside the mapping table
 - **THEN** the entry lists the `from` criterion with `editable: true`, lists the other criterion with `field: null` and its raw header, and the entry's `editable` is false
+
+#### Scenario: Smart mailbox inside a folder
+
+- **WHEN** the plist holds a folder entry without criteria whose `MailboxChildren` contains one smart mailbox
+- **THEN** the result lists the child smart mailbox and does not list the folder
 
 #### Scenario: Store unreadable
 
