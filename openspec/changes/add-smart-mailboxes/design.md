@@ -84,7 +84,7 @@
 
 ### Resolve criterion names at runtime from Mail's own loctable
 
-選條件與比較方式一律用名稱，名稱在執行時從 Mail.app bundle 的 `SmartMailboxCriterionView.loctable` 取得；程式只記 loctable 的 key（例如 `90.title`）。介面語言不讀偏好設定：開啟編輯視窗後讀出欄位選單實際列出的名稱集合，找出 loctable 中所有本 change 用到的 key 的值都出現在這個集合裡的語言，恰好一種才採用。零種或多種都具名拒絕並按取消。
+選條件與比較方式一律用名稱，名稱在執行時從 Mail.app bundle 的 `SmartMailboxCriterionView.loctable` 取得；程式只記 loctable 的 key（例如 `90.title`）。介面語言不讀偏好設定：開啟編輯視窗後讀出欄位選單實際列出的名稱集合，找出「寄件人」「任一收件人」「標題」「整份郵件」四個名稱都出現在這個集合裡的語言。所有用到的字串都相同的語言（例如 `en` 與 `en_GB`）算同一種；符合的語言在任一用到的字串上不同，或沒有任何語言符合，就具名拒絕並按取消。一個項目可能有好幾個 key（例如「天」有 `659`、`670`、`913`），任一個的字串都接受，但選單上必須恰好一個項目符合。讀 loctable 時只取字串值：`Localizable` 的語言裡有複數規則的 dictionary，整個語言當成非字串丟掉會讓 `zh_TW` 消失（實作時踩到）。
 
 同一字串對到多個 key（例如「收件日期」對到 `596.title`、`616.title`、`620.title`）不影響選取，因為選取依名稱比對。
 

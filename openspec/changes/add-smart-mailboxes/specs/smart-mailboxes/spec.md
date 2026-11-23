@@ -74,11 +74,11 @@ The server SHALL convert between the criterion model and the plist using exactly
 
 ### Requirement: Resolve criterion names from Mail's own localization table
 
-When filling the smart mailbox editor, the server SHALL select criterion fields and qualifiers by their displayed names, and SHALL take those names at run time from `SmartMailboxCriterionView.loctable` inside the installed Mail.app bundle, keyed by the table keys recorded in the criterion mapping table. The server SHALL determine Mail's interface language by reading the names the open field menu lists and choosing the language whose values for every key this capability uses appear in that list. When the table cannot be read, a key is missing, or zero or more than one language qualifies, the server SHALL press the sheet's cancel button and fail with `LOCALIZATION_UNRESOLVED`. The server SHALL NOT select a menu item by position and SHALL NOT use names compiled into the server.
+When filling the smart mailbox editor, the server SHALL select criterion fields and qualifiers by their displayed names, and SHALL take those names at run time from `SmartMailboxCriterionView.loctable` inside the installed Mail.app bundle, keyed by the table keys recorded in the criterion mapping table. The server SHALL determine Mail's interface language by reading the names the open field menu lists and choosing a language whose `From`, `Any recipient`, `Subject` and `Entire message` names all appear in that list. Languages that give identical strings for every item this capability uses (for example `en` and `en_GB`) SHALL count as one. Each menu selection SHALL match exactly one entry of the menu against the item's names in that language; an item can have several loctable keys, and any of their strings is accepted. When the tables cannot be read, a key is missing, no language qualifies, the qualifying languages differ on an item this capability uses, or a menu matches zero or several entries, the server SHALL press the editor's cancel button and fail with `LOCALIZATION_UNRESOLVED`. The server SHALL NOT select a menu item by position and SHALL NOT use names compiled into the server.
 
 #### Scenario: Interface language identified
 
-- **WHEN** the open field menu lists the Traditional Chinese names and the table's `zh_TW` values for every used key appear in that list while no other language's values all do
+- **WHEN** the open field menu lists the Traditional Chinese names, and every language whose four probe names all appear in the menu gives the same strings as `zh_TW` for every item this capability uses
 - **THEN** the server selects items by their `zh_TW` names
 
 #### Scenario: No language matches
