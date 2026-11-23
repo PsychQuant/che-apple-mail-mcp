@@ -1,0 +1,97 @@
+import Foundation
+
+/// add-smart-mailboxes (#763): after Mail's editor is confirmed, read the plist back
+/// and compare it with the request.
+///
+/// The outcome never deletes or reverts anything: a mismatch keeps the smart mailbox
+/// and reports the difference, and a timeout reports `pending` because the mailbox may
+/// already exist (Mail can write the plist after the editor closes).
+public enum SmartMailboxReadback {
+    public enum Outcome: Equatable, Sendable {
+        case verified(id: String)
+        case mismatch(id: String, diff: [String])
+        case pending
+    }
+
+    public static let interval: TimeInterval = 0.25
+    public static let timeout: TimeInterval = 5
+
+    /// The smart mailbox a create wrote: an id absent before the write with the requested
+    /// name. Two such mailboxes are ambiguous and give nil rather than a guess.
+    public static func locateCreated(before: Set<String>, name: String,
+                                     in listed: [SmartMailboxStore.Listed]) -> SmartMailboxStore.Listed? {
+        let fresh = listed.filter { !before.contains($0.mailbox.id) && $0.mailbox.name == name }
+        return fresh.count == 1 ? fresh.first : nil
+    }
+
+    /// Reads, locates and compares until the mailbox appears or `timeout` passes.
+    /// A read that throws (the file can be mid-rewrite) counts as "not yet".
+    public static func poll(requested: SmartMailboxDefinition,
+                            read: () throws -> [SmartMailboxStore.Listed],
+                            locate: ([SmartMailboxStore.Listed]) -> SmartMailboxStore.Listed?,
+                            now: () -> Date = Date.init,
+                            sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) -> Outcome {
+        let deadline = now().addingTimeInterval(timeout)
+        while true {
+            if let listed = try? read(), let found = locate(listed) {
+                let lines = diff(requested: requested, stored: found.mailbox)
+                return lines.isEmpty ? .verified(id: found.mailbox.id) : .mismatch(id: found.mailbox.id, diff: lines)
+            }
+            if now() >= deadline { return .pending }
+            sleep(interval)
+        }
+    }
+
+    /// One line per difference, in a fixed order: name, match, include flags, then criteria.
+    public static func diff(requested: SmartMailboxDefinition, stored: SmartMailbox) -> [String] {
+        var lines: [String] = []
+        if requested.name != stored.name {
+            lines.append("name: requested \(quoted(requested.name)), stored \(quoted(stored.name))")
+        }
+        if requested.match != stored.match {
+            lines.append("match: requested \(requested.match.rawValue), stored \(stored.match.rawValue)")
+        }
+        if requested.includeSent != stored.includeSent {
+            lines.append("include_sent: requested \(requested.includeSent), stored \(stored.includeSent)")
+        }
+        if requested.includeTrash != stored.includeTrash {
+            lines.append("include_trash: requested \(requested.includeTrash), stored \(stored.includeTrash)")
+        }
+        if requested.criteria.count != stored.criteria.count {
+            lines.append("criteria count: requested \(requested.criteria.count), stored \(stored.criteria.count)")
+        }
+        for index in 0..<max(requested.criteria.count, stored.criteria.count) {
+            let want = index < requested.criteria.count ? describe(requested.criteria[index]) : "(none)"
+            let have: String
+            if index < stored.criteria.count {
+                switch stored.criteria[index] {
+                case .editable(let criterion): have = describe(criterion)
+                case .raw(let header, _, _): have = "unsupported header \(header ?? "(none)")"
+                }
+            } else {
+                have = "(none)"
+            }
+            if want != have { lines.append("criteria[\(index)]: requested \(want), stored \(have)") }
+        }
+        return lines
+    }
+
+    static func describe(_ criterion: SmartMailboxCriterion) -> String {
+        switch criterion {
+        case .text(let field, let qualifier, let value):
+            return "\(field.rawValue) \(qualifier.rawValue) \(quoted(value))"
+        case .inLast(let field, let amount, let unit):
+            return "\(field.rawValue) in_last \(amount) \(unit.rawValue)"
+        case .flagged(let flag):
+            return "flagged \(flag)"
+        case .readStatus(let read):
+            return "read_status \(read ? "read" : "unread")"
+        case .hasAttachment:
+            return "has_attachment"
+        }
+    }
+
+    private static func quoted(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    }
+}

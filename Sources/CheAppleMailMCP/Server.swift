@@ -32,6 +32,9 @@ class CheAppleMailMCPServer {
     /// The `MailData` directory `list_smart_mailboxes` reads; nil in production, where the
     /// store resolves the active `~/Library/Mail/V*/MailData` on each call (#763).
     private let smartMailboxDirectory: String?
+    /// The smart mailbox sidebar section titles `list_smart_mailbox_messages` looks for when
+    /// Mail evaluates; nil in production, where they come from Mail's own loctable (#763).
+    private let smartMailboxSectionTitles: (@Sendable () throws -> Set<String>)?
 
     init(databasePath: String = EnvelopeIndexReader.defaultDatabasePath,
          initialSync: Bool = true,
@@ -40,9 +43,11 @@ class CheAppleMailMCPServer {
          accountMapping: [String: String]? = nil,
          vipMailboxesPath: String? = nil,
          messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil,
-         smartMailboxDirectory: String? = nil) async throws {
+         smartMailboxDirectory: String? = nil,
+         smartMailboxSectionTitles: (@Sendable () throws -> Set<String>)? = nil) async throws {
         self.accountMapping = accountMapping
         self.smartMailboxDirectory = smartMailboxDirectory
+        self.smartMailboxSectionTitles = smartMailboxSectionTitles
         self.messageIDLookupFactory = messageIDLookupFactory
         self.classificationStore = ClassificationPolicyStore(directory: classificationDirectory)
         self.classificationEngine = ClassificationPlanEngine(store: self.classificationStore)
@@ -499,6 +504,19 @@ class CheAppleMailMCPServer {
                 name: "list_smart_mailboxes",
                 description: "List Mail's smart mailboxes, including those inside smart mailbox folders (the folders themselves are not listed). Reads Mail's SyncedSmartMailboxes.plist directly, never AppleScript (Mail's AppleScript has no smart mailboxes), so it needs Full Disk Access; an unreadable or missing store fails with SMART_MAILBOX_STORE_UNREADABLE. Each entry: id, name, match (\"all\"|\"any\"), include_sent, include_trash, editable, unread_count (Mail's stored count, or null), criteria. A criterion in the supported mapping is listed as field, qualifier, value with editable:true; a criterion outside the supported mapping is listed raw (field:null, header, qualifier_raw, expression_raw) with editable:false, and a smart mailbox is editable only when every criterion is.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
+            ),
+
+            Tool(
+                name: "list_smart_mailbox_messages",
+                description: "List the messages a smart mailbox (by id from list_smart_mailboxes) contains. Two paths; the result's evaluation field says which ran. evaluation \"sqlite\": when every criterion is translatable (from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment) and Mail confirms each account's junk mailbox (and trash / sent when the smart mailbox excludes them), the definition is evaluated against the Envelope Index (Full Disk Access); confirming those mailboxes asks Mail two short read-only AppleScript questions per account. evaluation \"mail\": otherwise (an entire_message criterion, a criterion outside the supported mapping, an unconfirmed special mailbox, or a failed SQLite read) Mail evaluates it, and evaluation_reason names why. The Mail path needs Accessibility (ACCESSIBILITY_REQUIRED otherwise, nothing opened) and drives Mail's window: it brings Mail to the front (MAIL_NOT_FRONTMOST if Mail does not come to the front within 2 seconds; no menu is pressed), may open a viewer window, may expand the Smart Mailboxes section of the sidebar, selects the smart mailbox by name, reads the messages Mail shows, and then restores the previous mailbox selection, collapses the section and closes the window it opened; a restore step that fails is reported as selection_restored: false or ui_restored: false. Mail evaluation refuses a smart mailbox whose name is shared with another (SMART_MAILBOX_NAME_AMBIGUOUS) and fails with UI_NOT_FOUND when the sidebar row is not found (smart mailboxes inside a smart mailbox folder are not found) and UI_MISMATCH when the viewer does not show it or its title count disagrees with the visible messages (count_crosscheck: \"passed\" or \"unavailable\" when the title has no count). Result: messages, truncated, evaluation, evaluation_reason (Mail path). SQLite rows have the list_emails shape plus date_received (ISO 8601), mailbox (path) and account_name; Mail rows have id, subject, sender, date_received (ISO 8601 or null), mailbox (Mail's mailbox name, not its path) and account_name. limit: 1-500, default 50; any other value is refused. Unknown id: SMART_MAILBOX_NOT_FOUND.",
+                inputSchema: .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "id": .object(["type": .string("string"), "description": .string("The smart mailbox id (MailboxID) from list_smart_mailboxes")]),
+                        "limit": .object(["type": .string("integer"), "minimum": .int(1), "maximum": .int(500), "description": .string("Maximum number of messages to return, 1-500 (default: 50). Any other value is refused, not clamped.")])
+                    ]),
+                    "required": .array([.string("id")])
+                ])
             ),
 
             // Rule Tools
@@ -1861,6 +1879,17 @@ class CheAppleMailMCPServer {
         case "list_smart_mailboxes":
             let store = SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory)
             return formatJSON(try store.list().map(SmartMailboxJSON.listed))
+
+        case "list_smart_mailbox_messages":
+            guard let smartId = arguments["id"]?.stringValue, !smartId.isEmpty else {
+                throw MailError.invalidParameter("id is required (a smart mailbox id from list_smart_mailboxes)")
+            }
+            let smartLimit = try SmartMailboxMessages.limit(from: arguments["limit"])
+            let smartTitles = smartMailboxSectionTitles ?? { try SmartMailboxLocalization().allSectionTitles() }
+            let smartMessages = SmartMailboxMessages(
+                store: SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory),
+                reader: indexReader, control: mailController, sectionTitles: smartTitles)
+            return formatJSON(try await smartMessages.run(id: smartId, limit: smartLimit))
 
         // Rule Tools
         case "list_rules":

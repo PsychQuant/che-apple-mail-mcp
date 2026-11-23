@@ -77,7 +77,7 @@ enum ToolAccess: CaseIterable {
         case .readMail:
             return ["get_email", "get_email_headers", "get_email_metadata", "get_email_source", "get_emails_batch",
                     "get_mail_log_events", "list_attachments", "list_attachments_batch", "list_drafts",
-                    "list_emails", "list_vip_senders", "search_emails"]
+                    "list_emails", "list_smart_mailbox_messages", "list_vip_senders", "search_emails"]
         case .add:
             return ["copy_email", "create_mailbox"]
         case .fetch:

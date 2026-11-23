@@ -299,3 +299,39 @@ extension EnvelopeIndexReader {
         return (Array(results.prefix(limit)), truncated)
     }
 }
+
+extension EnvelopeIndexReader {
+    /// task 2.3: the decoded rows of `mailboxes`, every one scanned. A scan that stops
+    /// part-way throws (`forEachRow`), so a caller never mistakes a partial list for a
+    /// complete one. Rows whose URL does not decode, or has no mailbox path, are skipped.
+    private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL)] {
+        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &stmt, nil) == SQLITE_OK else {
+            throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [(rowId: Int, url: MailboxURL)] = []
+        try forEachRow(stmt, "Mailbox rows") {
+            if let parsed = MailboxURL.decode(columnText(stmt, 1)) {
+                rows.append((Int(sqlite3_column_int64(stmt, 0)), parsed))
+            }
+        }
+        return rows
+    }
+
+    /// The accounts that have at least one mailbox in the Envelope Index, sorted: the
+    /// accounts whose special mailboxes a smart mailbox's exclusions must cover.
+    public func mailboxAccountUUIDs() throws -> [String] {
+        Set(try decodedMailboxRows().map(\.url.accountUUID)).sorted()
+    }
+
+    /// The `mailboxes.ROWID`s of `accountId`'s mailbox with exactly these path components
+    /// (compared after decoding each component, so `R%26D%2FSent` is one component and
+    /// `R%26D/Sent` two). The account id is compared exactly, never as a LIKE pattern.
+    public func mailboxRowIds(accountId: String, pathComponents: [String]) throws -> Set<Int> {
+        Set(try decodedMailboxRows()
+            .filter { $0.url.accountUUID == accountId && $0.url.pathComponents == pathComponents }
+            .map(\.rowId))
+    }
+}

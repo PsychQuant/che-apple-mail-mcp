@@ -2116,6 +2116,14 @@ actor MailController {
         return try body()
     }
 
+    /// #763 — whether GUI scripting (Accessibility) is granted, for the smart mailbox
+    /// GUI flows. The same probe the compose tools use, through the same test seam: an
+    /// override refusing with `.accessibilityNotGranted` means not granted.
+    func smartMailboxAccessibilityTrusted() -> Bool {
+        if let override = refusalOverride { return override() != .accessibilityNotGranted }
+        return AccessibilityStatus.isTrusted
+    }
+
     /// #218/#304 — the pre-flight refusal for this reply/forward call, or nil to
     /// proceed on the clean native-verb + paste path. Probes Accessibility at
     /// call time. `hasAttachments` is `reply_email`'s temporary reason 9 (#534);
