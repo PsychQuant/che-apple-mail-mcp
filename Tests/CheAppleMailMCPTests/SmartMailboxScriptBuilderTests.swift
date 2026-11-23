@@ -32,7 +32,8 @@ final class SmartMailboxScriptBuilderTests: XCTestCase {
         let text = script()
         let frontmost = position("set frontmost of process \"Mail\" to true", in: text)
         let notFrontmost = position("MAIL_NOT_FRONTMOST: ", in: text)
-        let press = position("perform action \"AXPress\"", in: text)
+        // The press itself sits in the pressMenuItem handler; its only call is in the main body.
+        let press = position("my pressMenuItem(", in: text)
         XCTAssertLessThan(frontmost, notFrontmost)
         XCTAssertLessThan(notFrontmost, press)
         // The poll: 20 checks 0.1 s apart is the 2-second budget.
@@ -55,13 +56,46 @@ final class SmartMailboxScriptBuilderTests: XCTestCase {
 
     func testSelectionIsConfirmedByTheTitleAndTheEditMenuItem() {
         let text = script()
-        XCTAssertTrue(text.contains("my findMenuItemById(\"Mail.menuBar.mailboxMenu.editSmartMailbox\")"), text)
+        XCTAssertTrue(text.contains("my menuItemEnabled(\"Mail.menuBar.mailboxMenu.editSmartMailbox\")"), text)
         XCTAssertTrue(text.contains("if my titleShowsTarget(windowTitle) and my editItemEnabled() then"), text)
-        let select = position("set selected of row targetIndex of theOutline to true", in: text)
+        let select = position("my selectRow(", in: mainBody(text).description)
+        let selectInText = position("my selectRow(", in: text)
+        XCTAssertNotEqual(select, mainBody(text).description.endIndex)
+        let _ = selectInText
         let confirm = position("and my editItemEnabled() then", in: text)
         let read = position("visible messages of message viewer 1", in: mainBody(text).description)
-        XCTAssertLessThan(select, confirm)
+        XCTAssertLessThan(selectInText, confirm)
         XCTAssertNotEqual(read, mainBody(text).description.endIndex)
+    }
+
+    /// Live bug (2026-11-23): System Events hands back a window reference that resolves the window
+    /// by its title (`window "所有收件匣" of application process "Mail"`), and a viewer retitles
+    /// itself after it opens and after a selection, so a stored window or outline reference went
+    /// stale (-1728) and every row read failed. The script must keep indices only and rebuild
+    /// every element specifier from `window <index>` at the point of use.
+    func testNoUIElementReferenceIsStored() {
+        let text = script()
+        let stored = #"set\s+\w+\s+to\s+(contents of\s+)?(window|outline|row|menu|menu item|menu bar item|splitter group|scroll area|button|UI element|static text|text field)\b"#
+        let matches = text.ranges(of: try! Regex(stored)).map { String(text[$0]) }
+        XCTAssertEqual(matches, [], "a UI element is stored in a variable")
+        XCTAssertFalse(text.contains("a reference to"), text)
+        // Every window specifier is by index variable: the viewer index (wi) or a loop index (i).
+        let windows = text.matches(of: try! Regex(#"\bof window\s+(\w+)"#)).compactMap { $0.output[1].substring.map(String.init) }
+        XCTAssertFalse(windows.isEmpty, text)
+        XCTAssertEqual(Set(windows).subtracting(["wi", "i"]), [], "window specifier not by index")
+        // The outline and its rows are read through handlers that take indices.
+        for handler in ["on viewerIndex()", "on sidebarPath(wi)", "on rowCount(wi, p)", "on rowLevel(wi, p, r)",
+                        "on rowTitle(wi, p, r)", "on rowName(wi, p, r)", "on rowDisclosing(wi, p, r)",
+                        "on setRowDisclosing(wi, p, r, flag)", "on selectRow(wi, p, r)"] {
+            XCTAssertTrue(text.contains(handler), "missing \(handler)")
+        }
+    }
+
+    /// A row whose title cannot be read is counted and reported, never silently a non-match.
+    func testUnreadableRowsAreReportedNotTreatedAsNoMatch() {
+        let text = script()
+        XCTAssertTrue(text.contains("set unreadable to unreadable + 1"), text)
+        XCTAssertTrue(text.contains("rows could not be read"), text)
     }
 
     func testThePassedSectionTitlesAndLimitAreUsed() {

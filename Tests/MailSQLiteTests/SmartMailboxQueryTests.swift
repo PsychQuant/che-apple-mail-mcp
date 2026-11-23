@@ -165,6 +165,26 @@ final class SmartMailboxQueryTests: XCTestCase {
         ]
     }
 
+    // MARK: - Mailboxes of accounts Mail no longer has (#763 task 2.3 live fix)
+
+    /// `unavailable` is excluded whatever include_sent / include_trash say: Mail does not show
+    /// the messages of an account it no longer has.
+    func testUnavailableMailboxesAreAlwaysExcluded() throws {
+        let reader = try makeReader([
+            Row(id: 1, sender: 1, received: 1_795_000_003),
+            Row(id: 2, sender: 1, mailbox: 9, received: 1_795_000_002),
+            Row(id: 3, sender: 1, mailbox: Self.trash, received: 1_795_000_001),
+        ])
+        let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
+                                                        unavailable: [9])
+        for (includeSent, includeTrash, expected) in [(true, true, [1, 3]), (false, false, [1])] {
+            let page = try reader.smartMailboxMessages(
+                mailbox([.text(.from, .contains, "alice")], includeSent: includeSent, includeTrash: includeTrash),
+                exclusions: exclusions, limit: 50, now: Self.now, calendar: Self.calendar)
+            XCTAssertEqual(page.results.compactMap { ($0["id"] as? String).flatMap(Int.init) }, expected)
+        }
+    }
+
     // MARK: - plan: the spec's "evaluation path selection" table
 
     func testPlanFromContainsAndFlaggedIsSQLite() {

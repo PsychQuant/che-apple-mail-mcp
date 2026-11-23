@@ -31,6 +31,8 @@ protocol SmartMailboxMailControl: Sendable {
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func smartMailboxAccessibilityTrusted() async -> Bool
     func runSmartMailboxGuiScript(_ script: String) async throws -> String
+    /// Mail's account list (`list_accounts`); each entry's `id` is the account uuid.
+    func listAccounts() async throws -> [[String: Any]]
 }
 
 extension MailController: SmartMailboxMailControl {
@@ -261,19 +263,44 @@ struct SmartMailboxMessages {
         return perAccountSpecialMailboxes.map(\.key).filter(roles.contains)
     }
 
-    /// For every account with mailboxes in the Envelope Index, the `mailboxes.ROWID`s of
-    /// each needed role, confirmed by Mail (the `get_special_mailboxes` proof: names only
-    /// discover candidates, Mail's own objects confirm them). Any failure, any needed role
-    /// Mail does not name or confirm, on any account, makes the whole set unresolved:
-    /// evaluating with an exclusion missing would list messages Mail does not show.
+    /// The exclusion rows for SQLite evaluation, from the accounts with mailboxes in the
+    /// Envelope Index. Each index account uuid is one of three kinds:
+    ///
+    /// - The On My Mac store: every row is a `local://` URL. It is not an account in Mail's
+    ///   AppleScript list and has no junk / trash / sent role, and Mail shows its mailboxes,
+    ///   so it is neither excluded nor resolved (live, 2026-11-23: its uuid made
+    ///   `get_special_mailboxes` fail with "No account matched account_id").
+    /// - An account Mail no longer lists: its rows outlive it in the index, but Mail does not
+    ///   show those messages anywhere, so all its mailboxes go to `unavailable`.
+    /// - An account Mail lists: each needed role is resolved by `resolveAccount`.
+    ///
+    /// Any read that fails (the index, Mail's account list, an account's special mailbox
+    /// names, the native proof) or a candidate Mail does not confirm makes the whole set
+    /// unresolved: evaluating with an exclusion we could not establish might list messages
+    /// Mail does not show.
     func resolveExclusions(for mailbox: SmartMailbox, reader: EnvelopeIndexReader) async -> ExclusionResolution {
         let roles = Self.neededRoles(for: mailbox)
-        let accounts: [String]
-        do { accounts = try reader.mailboxAccountUUIDs() }
+        let schemes: [String: Set<String>]
+        do { schemes = try reader.mailboxAccountSchemes() }
         catch { return .unresolved("the Envelope Index mailbox list could not be read: \(error.localizedDescription)") }
+        let accounts = schemes.filter { $0.value != ["local"] }.keys.sorted()
+        guard !accounts.isEmpty else { return .resolved(SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [])) }
+
+        let mailAccounts: Set<String>
+        do { mailAccounts = Set(try await control.listAccounts().compactMap { $0["id"] as? String }.filter { !$0.isEmpty }) }
+        catch { return .unresolved("Mail's account list could not be read: \(error.localizedDescription)") }
+        // The account-list parser skips records it cannot read. An empty list would turn every
+        // account into one Mail no longer has and exclude every message, so it is not trusted.
+        guard !mailAccounts.isEmpty else { return .unresolved("Mail's account list is empty") }
 
         var resolved: [String: Set<Int>] = [:]
+        var unavailable: Set<Int> = []
         for account in accounts {
+            guard mailAccounts.contains(account) else {
+                do { unavailable.formUnion(try reader.mailboxRowIds(accountId: account)) }
+                catch { return .unresolved("the Envelope Index mailbox rows could not be read: \(error.localizedDescription)") }
+                continue
+            }
             switch await resolveAccount(account, roles: roles, reader: reader) {
             case .failure(let why): return .unresolved("account \(account): \(why.text)")
             case .success(let rowIds):
@@ -281,23 +308,33 @@ struct SmartMailboxMessages {
             }
         }
         return .resolved(SmartMailboxExclusionMailboxes(junk: resolved["junk"] ?? [], trash: resolved["trash"] ?? [],
-                                                        sent: resolved["sent"] ?? []))
+                                                        sent: resolved["sent"] ?? [], unavailable: unavailable))
     }
 
     struct Unresolved: Error { let text: String }
 
+    /// The `mailboxes.ROWID`s of each needed role on one account Mail lists. Two cases are
+    /// "nothing to exclude for this role", not failures:
+    ///
+    /// (a) Mail names no mailbox for the role: the account has no such mailbox, so no message
+    ///     sits in one.
+    /// (b) Mail names one, but no Envelope Index mailbox of the account matches the name: the
+    ///     index then holds no message in it (a message row needs its mailbox row).
+    ///
+    /// Still failures: the name read, the index read or the proof failing, and a candidate
+    /// existing that Mail does not confirm (we then do not know which mailbox holds the role,
+    /// and an index mailbox may hold its messages).
     private func resolveAccount(_ account: String, roles: [String],
                                 reader: EnvelopeIndexReader) async -> Result<[String: Set<Int>], Unresolved> {
         let names: [String: Any]
         do { names = try await control.getSpecialMailboxes(accountId: account, accountName: nil) }
         catch { return .failure(Unresolved(text: "special mailbox names unavailable: \(error.localizedDescription)")) }
-        var leaves: [(key: String, leaf: String)] = []
-        for role in roles {
-            guard let leaf = names[role] as? String, !leaf.isEmpty else {
-                return .failure(Unresolved(text: "Mail names no \(role) mailbox"))
-            }
-            leaves.append((role, leaf))
+        // (a): a role Mail names no mailbox for contributes no leaf.
+        let leaves: [(key: String, leaf: String)] = roles.compactMap { role in
+            guard let leaf = names[role] as? String, !leaf.isEmpty else { return nil }
+            return (role, leaf)
         }
+        guard !leaves.isEmpty else { return .success([:]) }
         let entries: [(path: String, components: [String])]
         do {
             entries = try reader.listMailboxes(accountId: account).compactMap { row in
@@ -308,13 +345,13 @@ struct SmartMailboxMessages {
             return .failure(Unresolved(text: "the Envelope Index mailbox list could not be read: \(error.localizedDescription)"))
         }
         let candidates = specialMailboxPathCandidates(leaves: leaves, mailboxes: entries)
-        for role in roles where !candidates.contains(where: { $0.key == role }) {
-            return .failure(Unresolved(text: "no Envelope Index mailbox matches the \(role) mailbox"))
-        }
+        // (b): only roles with an index candidate need Mail's confirmation.
+        let provable = roles.filter { role in candidates.contains { $0.key == role } }
+        guard !provable.isEmpty else { return .success([:]) }
         let proof: SpecialMailboxPathProof
         do { proof = try await control.confirmSpecialMailboxPaths(accountId: account, candidates: candidates) }
         catch { return .failure(Unresolved(text: "Mail could not confirm the special mailbox paths: \(error.localizedDescription)")) }
-        switch Self.confirmedRowComponents(roles: roles, candidates: candidates, proof: proof) {
+        switch Self.confirmedRowComponents(roles: provable, candidates: candidates, proof: proof) {
         case .failure(let why): return .failure(why)
         case .success(let components):
             var rowIds: [String: Set<Int>] = [:]

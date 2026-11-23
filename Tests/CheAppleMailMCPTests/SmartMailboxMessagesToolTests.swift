@@ -16,30 +16,43 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
 
     private final class Mail: @unchecked Sendable {
         private let lock = NSLock()
-        private var _names = 0, _proofs = 0, _gui: [String] = [], _other: [String] = []
+        private var _names = 0, _proofs = 0, _accounts = 0, _gui: [String] = [], _other: [String] = []
+        private var _nameScripts: [String] = []
         /// The GUI script's reply; nil makes the GUI script throw.
         var guiReply: String?
         var proofFails = false
+        var proofMatches = true
+        var namesFail = false
+        /// Mail's account list (the `list_accounts` wire format); nil makes the read throw.
+        var accountsReply: String? = "Alice\u{1F}alice@example.com\u{1F}UUID-A\u{1F}alice@example.com\u{1F}true"
         /// The GUI script blocks this long before answering (for the timeout test).
         var guiDelay: TimeInterval = 0
         var namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Junk", "INBOX"]
 
         var names: Int { lock.lock(); defer { lock.unlock() }; return _names }
+        var nameScripts: [String] { lock.lock(); defer { lock.unlock() }; return _nameScripts }
+        var accounts: Int { lock.lock(); defer { lock.unlock() }; return _accounts }
         var proofs: Int { lock.lock(); defer { lock.unlock() }; return _proofs }
         var gui: [String] { lock.lock(); defer { lock.unlock() }; return _gui }
         var other: [String] { lock.lock(); defer { lock.unlock() }; return _other }
 
         func list(_ script: String) throws -> [String] {
-            lock.lock(); _names += 1; lock.unlock()
+            lock.lock(); _names += 1; _nameScripts.append(script); lock.unlock()
+            if namesFail { throw MailError.operationFailed("names stand-in failed") }
             return namesReply
         }
 
         func run(_ script: String) throws -> String {
+            if script.contains("repeat with acc in accounts") {
+                lock.lock(); _accounts += 1; lock.unlock()
+                guard let accountsReply else { throw MailError.operationFailed("accounts stand-in failed") }
+                return accountsReply
+            }
             if script.contains("proofRows") {
                 lock.lock(); _proofs += 1; lock.unlock()
                 if proofFails { throw MailError.operationFailed("proof stand-in failed") }
                 let count = script.components(separatedBy: "forKey:\"index\"").count - 1
-                let results = (0..<count).map { "{\"index\":\($0),\"available\":true,\"matches\":true}" }
+                let results = (0..<count).map { "{\"index\":\($0),\"available\":true,\"matches\":\(self.proofMatches)}" }
                 return "{\"version\":1,\"count\":\(count),\"results\":[\(results.joined(separator: ","))]}"
             }
             if script.contains(SmartMailboxScriptBuilder.sidebarOutlineIdentifier) {
@@ -74,8 +87,10 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         return root
     }
 
-    /// Mailboxes 1 INBOX, 2 Junk, 3 Trash, 4 Sent of UUID-A. Messages: 10 alice/inbox,
-    /// 11 alice/trash, 12 alice/junk, 13 alice/sent, 14 bob/inbox, 15 alice/inbox (older).
+    /// Mailboxes 1 INBOX, 2 Junk, 3 Trash, 4 Sent of UUID-A; 5 INBOX of UUID-R, an account
+    /// Mail no longer lists; 6 Outbox of the On My Mac store (`local://UUID-L`). Messages:
+    /// 10 alice/inbox, 11 alice/trash, 12 alice/junk, 13 alice/sent, 14 bob/inbox,
+    /// 15 alice/inbox (older), 16 alice in UUID-R's inbox, 17 alice in the local Outbox (oldest).
     private func writeIndex(at path: String) throws {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
@@ -94,12 +109,15 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
                                      type INTEGER, position INTEGER);
             CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, attachment_id TEXT, name TEXT);
             INSERT INTO mailboxes (ROWID, url) VALUES (1, 'imap://UUID-A/INBOX'), (2, 'imap://UUID-A/Junk'),
-                                                      (3, 'imap://UUID-A/Trash'), (4, 'imap://UUID-A/Sent');
+                                                      (3, 'imap://UUID-A/Trash'), (4, 'imap://UUID-A/Sent'),
+                                                      (5, 'imap://UUID-R/INBOX'), (6, 'local://UUID-L/Outbox');
             INSERT INTO addresses VALUES (1, 'alice@example.com', 'Alice Smith'), (2, 'bob@test.org', '');
-            INSERT INTO subjects VALUES (10, 's10'), (11, 's11'), (12, 's12'), (13, 's13'), (14, 's14'), (15, 's15');
+            INSERT INTO subjects VALUES (10, 's10'), (11, 's11'), (12, 's12'), (13, 's13'), (14, 's14'), (15, 's15'),
+                                        (16, 's16'), (17, 's17');
             INSERT INTO messages (ROWID, sender, subject, date_received, mailbox) VALUES
                 (10, 1, 10, 1795000000, 1), (11, 1, 11, 1795000000, 3), (12, 1, 12, 1795000000, 2),
-                (13, 1, 13, 1795000000, 4), (14, 2, 14, 1795000000, 1), (15, 1, 15, 1794000000, 1);
+                (13, 1, 13, 1795000000, 4), (14, 2, 14, 1795000000, 1), (15, 1, 15, 1794000000, 1),
+                (16, 1, 16, 1793500000, 5), (17, 1, 17, 1793000000, 6);
             """
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
             throw NSError(domain: "fixture", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
@@ -218,12 +236,15 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let result = try await call(server, ["id": .string("A")])
-        // Trash (11), junk (12) and sent (13) are excluded; bob (14) does not match.
-        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10", "15"])
+        // Trash (11), junk (12) and sent (13) are excluded; bob (14) does not match; UUID-R's
+        // inbox (16) is excluded because Mail no longer has that account; the local Outbox (17) stays.
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10", "15", "17"])
         XCTAssertEqual(result["evaluation"] as? String, "sqlite")
         XCTAssertEqual(result["truncated"] as? Bool, false)
         XCTAssertNil(result["evaluation_reason"])
-        XCTAssertEqual(mail.names, 1, "one special-mailbox name lookup for the one account")
+        XCTAssertEqual(mail.accounts, 1, "one read of Mail's account list")
+        XCTAssertEqual(mail.names, 1, "one special-mailbox name lookup: UUID-A only, not UUID-R or the local store")
+        XCTAssertTrue(mail.nameScripts.allSatisfy { $0.contains("UUID-A") && !$0.contains("UUID-R") && !$0.contains("UUID-L") })
         XCTAssertEqual(mail.proofs, 1, "one native path proof for the one account")
         XCTAssertEqual(mail.gui.count, 0)
 
@@ -238,7 +259,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice],
                                                    excludeTrash: false, excludeSent: false)])
         let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["13", "11", "10", "15"], "same date: newest ROWID first")
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["13", "11", "10", "15", "17"], "same date: newest ROWID first")
         XCTAssertEqual(result["evaluation"] as? String, "sqlite")
         XCTAssertEqual(mail.proofs, 1)
     }
@@ -286,16 +307,69 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertNil(result["ui_restored"])
     }
 
-    func testAnAccountWithoutANeededRoleSendsTheCallToMail() async throws {
+    /// Relaxation (a): Mail names no junk mailbox for the account, so there is no such mailbox
+    /// and nothing to exclude for that role; the junk-named index row 2 is an ordinary mailbox.
+    func testAnAccountWithoutANeededRoleHasNothingToExcludeForIt() async throws {
         let mail = await installMail()
         mail.namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "", "INBOX"]  // no junk
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+        let result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual(result["evaluation"] as? String, "sqlite")
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
+        XCTAssertEqual(mail.proofs, 1, "trash and sent are still proved")
+        XCTAssertEqual(mail.gui.count, 0)
+    }
+
+    /// Relaxation (b): Mail names a junk mailbox the Envelope Index has no row for, so the index
+    /// holds no messages there and there is nothing to exclude.
+    func testANamedRoleWithNoIndexMailboxHasNothingToExclude() async throws {
+        let mail = await installMail()
+        mail.namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Spam", "INBOX"]
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+        let result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual(result["evaluation"] as? String, "sqlite")
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
+    }
+
+    func testACandidateMailDoesNotConfirmIsUnresolved() async throws {
+        let mail = await installMail()
+        mail.proofMatches = false
         mail.guiReply = try guiReply(title: "From alice – 2 messages")
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let result = try await call(server, ["id": .string("A")])
         XCTAssertEqual(result["evaluation"] as? String, "mail")
         XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: account UUID-A: Mail names no junk mailbox")
+                       "special mailboxes unresolved: account UUID-A: Mail did not confirm exactly one sent mailbox path")
+    }
+
+    func testAFailedNameLookupIsUnresolved() async throws {
+        let mail = await installMail()
+        mail.namesFail = true
+        mail.guiReply = try guiReply(title: "From alice – 2 messages")
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+        let result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual(result["evaluation_reason"] as? String,
+                       "special mailboxes unresolved: account UUID-A: special mailbox names unavailable: names stand-in failed")
         XCTAssertEqual(mail.proofs, 0)
+    }
+
+    func testAFailedOrEmptyAccountListIsUnresolved() async throws {
+        let mail = await installMail()
+        mail.guiReply = try guiReply(title: "From alice – 2 messages")
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+
+        mail.accountsReply = nil
+        var result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual(result["evaluation_reason"] as? String,
+                       "special mailboxes unresolved: Mail's account list could not be read: accounts stand-in failed")
+
+        // An empty list would turn every account into one Mail no longer has and exclude
+        // everything, so it is not trusted.
+        mail.accountsReply = ""
+        result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual(result["evaluation_reason"] as? String,
+                       "special mailboxes unresolved: Mail's account list is empty")
+        XCTAssertEqual(mail.names, 0)
     }
 
     func testMissingAccessibilityOnTheMailPathRunsNoGUIScript() async throws {
@@ -412,6 +486,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
             _ = try mail.run("proofRows"); throw MailError.operationFailed("unreachable")
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
+        func listAccounts() async throws -> [[String: Any]] { _ = try mail.run("repeat with acc in accounts"); return [] }
         func runSmartMailboxGuiScript(_ script: String) async throws -> String { try mail.run(script) }
     }
 

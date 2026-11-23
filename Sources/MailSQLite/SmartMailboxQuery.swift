@@ -14,11 +14,16 @@ public struct SmartMailboxExclusionMailboxes: Sendable {
     public var junk: Set<Int>
     public var trash: Set<Int>
     public var sent: Set<Int>
+    /// Every mailbox of an account Mail no longer has (its rows outlive the account in the
+    /// Envelope Index). Always excluded: Mail does not show those messages in any smart
+    /// mailbox, whatever include_sent / include_trash say.
+    public var unavailable: Set<Int>
 
-    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>) {
+    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = []) {
         self.junk = junk
         self.trash = trash
         self.sent = sent
+        self.unavailable = unavailable
     }
 }
 
@@ -185,7 +190,7 @@ extension SmartMailboxQuery {
     /// The whole WHERE clause. Contract:
     ///
     /// - Only `m.deleted = 0` rows.
-    /// - `junk` mailboxes are always excluded; `trash` when `includeTrash` is false;
+    /// - `junk` and `unavailable` mailboxes are always excluded; `trash` when `includeTrash` is false;
     ///   `sent` when `includeSent` is false (by `m.mailbox`; label-style membership in the
     ///   `labels` table is not consulted).
     /// - The criteria are ANDed (`match: all`) or ORed (`match: any`) inside their own
@@ -194,7 +199,7 @@ extension SmartMailboxQuery {
     static func whereClause(_ mailbox: SmartMailbox, exclusions: SmartMailboxExclusionMailboxes, now: Date,
                             calendar: Calendar) throws -> (sql: String, bindings: [SmartMailboxBinding]) {
         var conditions = ["m.deleted = 0"]
-        var excluded = exclusions.junk
+        var excluded = exclusions.junk.union(exclusions.unavailable)
         if !mailbox.includeTrash { excluded.formUnion(exclusions.trash) }
         if !mailbox.includeSent { excluded.formUnion(exclusions.sent) }
         if !excluded.isEmpty {
@@ -320,10 +325,25 @@ extension EnvelopeIndexReader {
         return rows
     }
 
-    /// The accounts that have at least one mailbox in the Envelope Index, sorted: the
-    /// accounts whose special mailboxes a smart mailbox's exclusions must cover.
+    /// The accounts that have at least one mailbox in the Envelope Index, sorted. Includes
+    /// the On My Mac store, whose rows are `local://<uuid>/…` (see `mailboxAccountSchemes`).
     public func mailboxAccountUUIDs() throws -> [String] {
         Set(try decodedMailboxRows().map(\.url.accountUUID)).sorted()
+    }
+
+    /// Each account uuid in `mailboxes` with the URL schemes of its rows. The On My Mac
+    /// store is the uuid whose rows are all `local` (observed 2026-11-23 on macOS 27 /
+    /// Mail V10: `local://<uuid>/Outbox`, `…/SendLater`, recovered and imported folders);
+    /// that uuid is not an account in Mail's AppleScript account list.
+    public func mailboxAccountSchemes() throws -> [String: Set<String>] {
+        var result: [String: Set<String>] = [:]
+        for row in try decodedMailboxRows() { result[row.url.accountUUID, default: []].insert(row.url.scheme) }
+        return result
+    }
+
+    /// Every `mailboxes.ROWID` of `accountId` (compared exactly, never as a LIKE pattern).
+    public func mailboxRowIds(accountId: String) throws -> Set<Int> {
+        Set(try decodedMailboxRows().filter { $0.url.accountUUID == accountId }.map(\.rowId))
     }
 
     /// The `mailboxes.ROWID`s of `accountId`'s mailbox with exactly these path components

@@ -32,7 +32,9 @@ final class SmartMailboxMailboxRowsTests: XCTestCase {
                     (5, 'imap://UUID-A/R%26D/Sent'),
                     (6, 'ews://UUID-B/Junk'),
                     (7, 'imap://UUID-C'),
-                    (8, 'not a mailbox url');
+                    (8, 'not a mailbox url'),
+                    (9, 'local://UUID-L/Outbox'),
+                    (10, 'local://UUID-L/Recovered%20Messages');
                 """
         }
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
@@ -46,7 +48,22 @@ final class SmartMailboxMailboxRowsTests: XCTestCase {
         let reader = try makeIndex()
         // UUID-C has a URL with no mailbox path and row 8 does not decode: neither is an account
         // that has mailboxes.
-        XCTAssertEqual(try reader.mailboxAccountUUIDs(), ["UUID-A", "UUID-B"])
+        XCTAssertEqual(try reader.mailboxAccountUUIDs(), ["UUID-A", "UUID-B", "UUID-L"])
+    }
+
+    /// task 2.3 live fix: On My Mac mailboxes are `local://<uuid>/…` rows. The uuid is not an
+    /// account Mail's AppleScript lists, so callers need the scheme to tell the local store apart.
+    func testAccountSchemesNameTheLocalStore() throws {
+        let reader = try makeIndex()
+        XCTAssertEqual(try reader.mailboxAccountSchemes(),
+                       ["UUID-A": ["imap"], "UUID-B": ["ews"], "UUID-L": ["local"]])
+    }
+
+    func testAllRowIdsOfAnAccount() throws {
+        let reader = try makeIndex()
+        XCTAssertEqual(try reader.mailboxRowIds(accountId: "UUID-A"), [1, 2, 3, 4, 5])
+        XCTAssertEqual(try reader.mailboxRowIds(accountId: "UUID-L"), [9, 10])
+        XCTAssertEqual(try reader.mailboxRowIds(accountId: "UUID-%"), [])
     }
 
     func testRowIdsMatchTheAccountAndTheExactComponents() throws {
@@ -67,6 +84,8 @@ final class SmartMailboxMailboxRowsTests: XCTestCase {
     func testAFailedScanThrowsInsteadOfAnsweringEmpty() throws {
         let reader = try makeIndex(mailboxesTable: false)
         XCTAssertThrowsError(try reader.mailboxAccountUUIDs())
+        XCTAssertThrowsError(try reader.mailboxAccountSchemes())
+        XCTAssertThrowsError(try reader.mailboxRowIds(accountId: "UUID-A"))
         XCTAssertThrowsError(try reader.mailboxRowIds(accountId: "UUID-A", pathComponents: ["Junk"]))
     }
 }
