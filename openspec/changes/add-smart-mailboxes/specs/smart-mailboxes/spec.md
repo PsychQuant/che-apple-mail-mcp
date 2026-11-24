@@ -130,7 +130,7 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 ### Requirement: Select a smart mailbox in the sidebar and restore the window state
 
-Selecting a smart mailbox for `update_smart_mailbox` or for Mail evaluation SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that the window title begins with the target name and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled. After the edit or the read finishes, and not before, the server SHALL collapse the section if it expanded it and close the viewer window if it opened it. When the restore fails the result SHALL carry `ui_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that the window title begins with the target name and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it and close the viewer window if it opened it. When the restore fails the result SHALL carry `ui_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
 
 #### Scenario: Collapsed section and no viewer window
 
@@ -153,27 +153,46 @@ After confirming the editor, the server SHALL poll the plist every 0.25 seconds 
 
 ### Requirement: List the messages of a smart mailbox
 
-`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated`, `evaluation` and, when `evaluation` is `"mail"`, `evaluation_reason`. It SHALL evaluate in SQLite (`evaluation: "sqlite"`) when every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports, plus the include-sent and include-trash exclusions, and the special mailboxes those exclusions need resolve. Otherwise it SHALL ask Mail to evaluate (`evaluation: "mail"`): record the viewer window's selected mailboxes when a viewer window exists, select the smart mailbox in the sidebar, read the message viewer's `visible messages`, restore the recorded selection, and restore the window state, adding `selection_restored: false` or `ui_restored: false` when either restore fails. The SQLite translation SHALL NOT substitute `contains` for a qualifier it does not recognize. When Mail evaluation needs Accessibility and it is not granted, the call SHALL fail with `ACCESSIBILITY_REQUIRED` and return no partial result.
+`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize.
 
-#### Scenario: Entire-message criterion falls back to Mail
+The call SHALL fail, returning no messages, with the first of these that applies, checked in this order:
 
-- **WHEN** the smart mailbox has an `entire_message` criterion
-- **THEN** the result carries `evaluation: "mail"` and an `evaluation_reason` naming `entire_message`
+1. `SMART_MAILBOX_NOT_FOUND` when no smart mailbox has the `id`.
+2. `SMART_MAILBOX_NOT_EVALUABLE` when the smart mailbox is not evaluable. The message SHALL name every criterion that cannot be translated, each with its position in `criteria` and the reason, and SHALL say when the shape is not standard. No Apple Event SHALL be sent in this case.
+3. `ENVELOPE_INDEX_UNAVAILABLE` when the Envelope Index cannot be opened.
+4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox that an applicable exclusion needs cannot be established.
+5. The query's own error, stating that no messages were returned, when the query fails.
 
-##### Example: evaluation path selection
+#### Scenario: Entire-message criterion is refused
 
-| Criteria | Special mailboxes resolve | evaluation |
-| -------- | ------------------------- | ---------- |
-| `from contains`, `flagged` | yes | `sqlite` |
-| `subject begins_with`, `read_status` | yes | `sqlite` |
-| `from contains`, `entire_message contains` | yes | `mail` |
-| `from contains` | no | `mail` |
-| raw header outside the mapping table | yes | `mail` |
+- **WHEN** the smart mailbox has the criteria `from contains` and `entire_message contains`, in that order
+- **THEN** the call fails with `SMART_MAILBOX_NOT_EVALUABLE`, the message names `criteria[1]` and `entire_message`, and no Apple Event is sent
 
-#### Scenario: Both paths agree
+#### Scenario: Every untranslatable criterion is named
 
-- **WHEN** a smart mailbox that qualifies for SQLite evaluation is listed once through SQLite and once through Mail evaluation
-- **THEN** both results contain the same set of message ids
+- **WHEN** the smart mailbox has an `entire_message` criterion at position 0 and a criterion with the raw header `FlaggedStatus` at position 2
+- **THEN** the message of the `SMART_MAILBOX_NOT_EVALUABLE` failure names both `criteria[0]` and `criteria[2]`
+
+#### Scenario: Exclusion mailboxes cannot be established
+
+- **WHEN** every criterion is translatable and Mail does not confirm the junk mailbox of an account
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` and returns no messages
+
+##### Example: evaluation outcome
+
+| Criteria | Exclusion mailboxes established | Outcome |
+| -------- | ------------------------------- | ------- |
+| `from contains`, `flagged` | yes | messages, `evaluation: "sqlite"` |
+| `subject begins_with`, `read_status` | yes | messages, `evaluation: "sqlite"` |
+| `from contains`, `entire_message contains` | yes | `SMART_MAILBOX_NOT_EVALUABLE` |
+| `from contains`, `entire_message contains` | no | `SMART_MAILBOX_NOT_EVALUABLE` |
+| `from contains` | no | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| raw header outside the mapping table | yes | `SMART_MAILBOX_NOT_EVALUABLE` |
+
+#### Scenario: Count matches the count Mail shows
+
+- **WHEN** an evaluable smart mailbox is listed with a `limit` above its size while that smart mailbox is selected in Mail and no mail arrives
+- **THEN** the number of messages returned equals the message count in the title of Mail's viewer window
 
 ### Requirement: Tool access tiers for smart mailbox tools
 
