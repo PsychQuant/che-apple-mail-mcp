@@ -85,9 +85,9 @@ enum ToolAccess: CaseIterable {
         case .prepareMail:
             return ["append_draft", "create_draft", "open_mailto"]
         case .change:
-            return ["create_rule", "delete_email", "delete_mailbox", "delete_rule", "enable_rule", "flag_email",
-                    "import_mailbox", "mark_as_junk", "mark_read", "move_email", "set_background_color",
-                    "set_flag_color"]
+            return ["create_rule", "create_smart_mailbox", "delete_email", "delete_mailbox", "delete_rule",
+                    "enable_rule", "flag_email", "import_mailbox", "mark_as_junk", "mark_read", "move_email",
+                    "set_background_color", "set_flag_color", "update_smart_mailbox"]
         case .replaceDraft:
             return ["update_draft"]
         case .writeFile:

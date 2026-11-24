@@ -11,6 +11,9 @@ public struct SmartMailboxStore: Sendable {
         public var mailbox: SmartMailbox
         /// Mail's own unread count for this smart mailbox; nil when Mail has not stored one.
         public var unreadCount: Int?
+        /// True when the smart mailbox sits inside a smart mailbox folder (its sidebar row is
+        /// then below the top level of the section).
+        public var inFolder: Bool = false
     }
 
     public static let syncedFileName = "SyncedSmartMailboxes.plist"
@@ -41,14 +44,25 @@ public struct SmartMailboxStore: Sendable {
         return result
     }
 
-    private func walk(_ entries: [Any], unread: [String: Int], into result: inout [Listed]) {
+    /// `list()`, except that a plist file that does not exist is an empty store. Mail creates
+    /// the file with the first smart mailbox, so before a create "no file" means "none yet".
+    /// Only a path that is known not to exist (ENOENT) counts: without Full Disk Access the
+    /// lookup fails with a permission error instead, and that still throws.
+    public func listOrEmptyIfAbsent() throws -> [Listed] {
+        let path = (directory as NSString).appendingPathComponent(Self.syncedFileName)
+        var info = stat()
+        if lstat(path, &info) != 0, errno == ENOENT { return [] }
+        return try list()
+    }
+
+    private func walk(_ entries: [Any], unread: [String: Int], inFolder: Bool = false, into result: inout [Listed]) {
         for entry in entries {
             guard let dict = entry as? [String: Any] else { continue }
             if dict["MailboxCriteria"] != nil, let mailbox = SmartMailbox.fromPlist(dict) {
-                result.append(Listed(mailbox: mailbox, unreadCount: unread[mailbox.id]))
+                result.append(Listed(mailbox: mailbox, unreadCount: unread[mailbox.id], inFolder: inFolder))
             }
             if let children = dict["MailboxChildren"] as? [Any], !children.isEmpty {
-                walk(children, unread: unread, into: &result)
+                walk(children, unread: unread, inFolder: true, into: &result)
             }
         }
     }

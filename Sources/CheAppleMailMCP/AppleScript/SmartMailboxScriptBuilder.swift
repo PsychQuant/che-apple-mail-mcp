@@ -18,8 +18,9 @@ import Foundation
 /// Sections of this file:
 /// - Shared identifiers.
 /// - Shared handlers (menu items, the viewer window, the sidebar outline and its rows).
-/// - `messagesScript`: Mail evaluation for `list_smart_mailbox_messages` (task 2.3).
-/// - (task 3.3 adds the editor scripts for create / update here.)
+/// - Panel handlers (the editor panel and the controls of its criterion rows).
+/// - `editorScript`: fills Mail's smart mailbox editor for `create_smart_mailbox` and
+///   `update_smart_mailbox` (tasks 3.3 to 3.5).
 enum SmartMailboxScriptBuilder {
 
     // MARK: - Shared identifiers (task 1.1 calibration, macOS 27 / Mail V10)
@@ -28,6 +29,12 @@ enum SmartMailboxScriptBuilder {
     static let newViewerWindowMenuItem = "Mail.menuBar.fileMenu.newViewerWindow"
     static let sidebarOutlineIdentifier = "MailboxesOutlineView"
     static let editSmartMailboxMenuItem = "Mail.menuBar.mailboxMenu.editSmartMailbox"
+    static let newSmartMailboxMenuItem = "Mail.menuBar.mailboxMenu.newSmartMailbox"
+    static let editorPanelIdentifier = "Mail.smartMailboxPanel"
+    /// The add and remove buttons of a criterion row. Nib object ids: Mail's loctables carry
+    /// no name for them. Every press is checked by the row count changing by exactly one.
+    static let addRowButtonIdentifier = "_NS:22"
+    static let removeRowButtonIdentifier = "_NS:10"
 
     /// Marks the start of the main `try` and the end of its handler; tests use them to check
     /// that the restore block sits after both.
@@ -156,6 +163,9 @@ enum SmartMailboxScriptBuilder {
         end sidebarPath
         """,
         elementHandler("rowCount(wi, p)", "return count of rows of \(outline)"),
+        // One Apple Event for the whole outline; the per-row readers below cost one each.
+        elementHandler("rowLevels(wi, p)", "return value of attribute \"AXDisclosureLevel\" of rows of \(outline)"),
+        elementHandler("rowSelections(wi, p)", "return selected of rows of \(outline)"),
         elementHandler("rowLevel(wi, p, r)",
                        "return (value of attribute \"AXDisclosureLevel\" of row r of \(outline)) as integer"),
         // Section rows carry a static text, smart mailbox rows a text field (observed).
@@ -168,103 +178,54 @@ enum SmartMailboxScriptBuilder {
         elementHandler("selectRow(wi, p, r)", "set selected of row r of \(outline) to true"),
         elementHandler("raiseWindow(wi)", "perform action \"AXRaise\" of window wi"),
         elementHandler("closeWindow(wi)", "click (first button of window wi whose subrole is \"AXCloseButton\")"),
-        """
+        #"""
+        -- AXDisclosureLevel of every row: one Apple Event, or row by row when Mail refuses that.
+        on allRowLevels(wi, p)
+        	try
+        		set bulk to my rowLevels(wi, p)
+        		if (count of bulk) is (my rowCount(wi, p)) then return bulk
+        	end try
+        	set collected to {}
+        	repeat with r from 1 to (my rowCount(wi, p))
+        		set theLevel to -1
+        		try
+        			set theLevel to my rowLevel(wi, p, r)
+        		end try
+        		set end of collected to theLevel
+        	end repeat
+        	return collected
+        end allRowLevels
+
         -- The row number of the one level-0 row titled with a smart mailbox section title.
-        on sectionRowIndex(wi, p)
+        on sectionRowIndex(wi, p, levels)
         	set found to {}
         	set unreadable to 0
         	set lastProblem to ""
-        	set total to my rowCount(wi, p)
-        	repeat with r from 1 to total
-        		try
-        			if my rowLevel(wi, p, r) is 0 then
+        	repeat with r from 1 to count of levels
+        		if (item r of levels) is 0 then
+        			try
         				set rowTitleText to my rowTitle(wi, p, r)
         				considering case
         					if sectionTitles contains rowTitleText then set end of found to r
         				end considering
-        			end if
-        		on error problem
-        			set unreadable to unreadable + 1
-        			set lastProblem to problem
-        		end try
+        			on error problem
+        				set unreadable to unreadable + 1
+        				set lastProblem to problem
+        			end try
+        		end if
         	end repeat
         	if (count of found) is 1 then return item 1 of found
-        	if unreadable > 0 then error "UI_NOT_FOUND: the Smart Mailboxes section of the sidebar (" & (count of found) & " matching rows; " & unreadable & " of " & total & " rows could not be read: " & lastProblem & ")"
-        	error "UI_NOT_FOUND: the Smart Mailboxes section of the sidebar (" & (count of found) & " matching rows of " & total & ")"
+        	if unreadable > 0 then error "UI_NOT_FOUND: the Smart Mailboxes section of the sidebar (" & (count of found) & " matching rows; " & unreadable & " section rows could not be read: " & lastProblem & ")"
+        	error "UI_NOT_FOUND: the Smart Mailboxes section of the sidebar (" & (count of found) & " matching rows of " & (count of levels) & ")"
         end sectionRowIndex
-        """,
-    ].joined(separator: "\n\n")
-
-    // MARK: - Mail evaluation (list_smart_mailbox_messages)
-
-    /// One osascript that selects the smart mailbox `targetName` in a viewer window, reads
-    /// what Mail shows, and puts the window back. In order:
-    ///
-    /// 1. Bring Mail to the front and poll `frontmost` for 2 s; otherwise `MAIL_NOT_FRONTMOST`
-    ///    before any menu is pressed.
-    /// 2. Find a viewer window by AXIdentifier; with none, press `newViewerWindow` and wait
-    ///    3 s (`openedViewer`). With one, raise it and record `selected mailboxes`. Then find
-    ///    the viewer's index again (both steps can reorder windows).
-    /// 3. In the sidebar outline, find the one level-0 row titled with one of `sectionTitles`
-    ///    and expand it if collapsed (`expandedByUs`).
-    /// 4. Under it, find the one level-1 row named `targetName` (`text field 1`), select it,
-    ///    and poll 3 s until the viewer title starts with the name and the
-    ///    `editSmartMailbox` menu item is enabled (it is only while a smart mailbox is selected).
-    /// 5. Read the title and `count of visible messages` until two reads agree (at most 10
-    ///    reads 0.3 s apart), then up to `limit + 1` visible messages.
-    /// 6. Restore, after the main `try` so it also runs on error: reselect the recorded
-    ///    mailboxes, collapse the section if expanded here, close the window if opened here.
-    /// 7. Return JSON (NSJSONSerialization): `status` ("ok" or "error"), `message`,
-    ///    `error_number`, `title`, `visible_count`, `messages` (each `id`, `subject`,
-    ///    `sender`, `date_received` as Unix seconds or null, `mailbox`, `account`),
-    ///    `selection_restored`, `ui_restored`.
-    ///
-    /// Expected failures are `error "<CODE>: …"` inside the main `try`; the handler records
-    /// them, so they come back as JSON with the restore flags rather than as a script error.
-    /// The title/count cross-check, `truncated` and date formatting happen in Swift.
-    static func messagesScript(targetName: String, sectionTitles: [String], limit: Int) -> String {
-        let titles = sectionTitles.map { "\"\(appleScriptEscape($0))\"" }.joined(separator: ", ")
-        return """
-        use framework "Foundation"
-        use scripting additions
-
-        property targetName : "\(appleScriptEscape(targetName))"
-        property sectionTitles : {\(titles)}
-        property fetchLimit : \(max(limit, 0) + 1)
-
-        \(locatorHandlers)
-
-        on viewerTitle()
-        	set wi to my viewerIndex()
-        	if wi is 0 then return ""
-        	tell application "System Events"
-        		tell process "Mail"
-        			set theTitle to name of window wi
-        		end tell
-        	end tell
-        	if theTitle is missing value then return ""
-        	return theTitle as text
-        end viewerTitle
-
-        -- Mail enables "Edit Smart Mailbox" only while a smart mailbox is selected.
-        on editItemEnabled()
-        	return my menuItemEnabled("\(editSmartMailboxMenuItem)")
-        end editItemEnabled
-
-        on titleShowsTarget(theTitle)
-        	considering case
-        		return (theTitle is targetName) or (theTitle starts with (targetName & " "))
-        	end considering
-        end titleShowsTarget
 
         -- The row number of the one level-1 row under the section whose name is the target.
-        on targetRowIndex(wi, p, sectionIndex)
+        on targetRowIndex(wi, p, sectionIndex, levels)
         	set found to {}
         	set unreadable to 0
         	set lastProblem to ""
-        	set total to my rowCount(wi, p)
-        	repeat with r from (sectionIndex + 1) to total
-        		set theLevel to my rowLevel(wi, p, r)
+        	repeat with r from (sectionIndex + 1) to count of levels
+        		set theLevel to item r of levels
         		if theLevel is 0 then exit repeat
         		if theLevel is 1 then
         			try
@@ -283,21 +244,601 @@ enum SmartMailboxScriptBuilder {
         	error "UI_NOT_FOUND: the smart mailbox row in the sidebar (" & (count of found) & " rows named the target under the section)"
         end targetRowIndex
 
+        -- The label of a sidebar row: a section's static text or a mailbox's text field.
+        on rowLabel(wi, p, r)
+        	try
+        		return my rowTitle(wi, p, r)
+        	end try
+        	return my rowName(wi, p, r)
+        end rowLabel
+
+        on viewerTitle()
+        	set wi to my viewerIndex()
+        	if wi is 0 then return ""
+        	tell application "System Events"
+        		tell process "Mail"
+        			set theTitle to name of window wi
+        		end tell
+        	end tell
+        	if theTitle is missing value then return ""
+        	return theTitle as text
+        end viewerTitle
+
+        on titleShowsTarget(theTitle)
+        	considering case
+        		return (theTitle is targetName) or (theTitle starts with (targetName & " "))
+        	end considering
+        end titleShowsTarget
+        """#,
+    ].joined(separator: "\n\n")
+
+    // MARK: - Panel handlers
+
+    /// One handler whose body is a single statement on the editor panel. `pp` is the panel's
+    /// path from `panelPath()`: `{window, sheet}`, with sheet 0 when the panel is the window
+    /// itself (Mail opens it as a window when no viewer window exists).
+    private static func panelHandler(_ signature: String, _ statement: String) -> String {
+        let name = signature.prefix { $0 != "(" }
+        return """
+        on \(signature)
+        	tell application "System Events"
+        		tell process "Mail"
+        			if (item 2 of pp) is 0 then
+        				tell window (item 1 of pp)
+        					\(statement)
+        				end tell
+        			else
+        				tell sheet (item 2 of pp) of window (item 1 of pp)
+        					\(statement)
+        				end tell
+        			end if
+        		end tell
+        	end tell
+        end \(name)
+        """
+    }
+
+    /// The criterion rows live in the panel's one scroll area, flat: Mail gives the controls
+    /// of all rows as siblings, in an order that changes when a row's field changes, so a
+    /// control is addressed as `UI element k` with `k` computed from positions each time.
+    private static let area = "scroll area 1"
+
+    static let panelHandlers: String = [
+        #"""
+        -- {window, sheet} indices of the editor panel, sheet 0 when it is a window; or missing value.
+        on panelPath()
+        	tell application "System Events"
+        		tell process "Mail"
+        			set windowCount to 0
+        			try
+        				set windowCount to count of windows
+        			end try
+        			repeat with w from 1 to windowCount
+        				try
+        					if (value of attribute "AXIdentifier" of window w) is "\#(editorPanelIdentifier)" then return {w, 0}
+        				end try
+        				set sheetCount to 0
+        				try
+        					set sheetCount to count of sheets of window w
+        				end try
+        				repeat with s from 1 to sheetCount
+        					try
+        						if (value of attribute "AXIdentifier" of sheet s of window w) is "\#(editorPanelIdentifier)" then return {w, s}
+        					end try
+        				end repeat
+        			end repeat
+        		end tell
+        	end tell
+        	return missing value
+        end panelPath
+
+        -- The remembered path while it still names the panel, else a fresh search.
+        on currentPanel()
+        	if panelCache is not missing value then
+        		try
+        			if (my panelIdentifier(panelCache)) is "\#(editorPanelIdentifier)" then return panelCache
+        		end try
+        	end if
+        	set panelCache to my panelPath()
+        	if panelCache is missing value then error "UI_NOT_FOUND: the smart mailbox editor is no longer open"
+        	return panelCache
+        end currentPanel
+        """#,
+        panelHandler("panelIdentifier(pp)", "return value of attribute \"AXIdentifier\""),
+        panelHandler("nameFieldCount(pp)", "return count of text fields"),
+        panelHandler("nameValue(pp)", "return (value of text field 1) as text"),
+        panelHandler("focusName(pp)", "set focused of text field 1 to true"),
+        panelHandler("setNameValue(pp, newValue)", "set value of text field 1 to newValue"),
+        panelHandler("matchPopupCount(pp)", "return count of pop up buttons"),
+        panelHandler("matchValue(pp)", "return (value of pop up button 1) as text"),
+        panelHandler("clickMatch(pp)", "click pop up button 1"),
+        panelHandler("matchMenuNames(pp)", "return name of menu items of menu 1 of pop up button 1"),
+        panelHandler("clickMatchItem(pp, m)", "click menu item m of menu 1 of pop up button 1"),
+        panelHandler("checkboxTitles(pp)", "return title of checkboxes"),
+        panelHandler("checkboxValue(pp, k)", "return value of checkbox k"),
+        panelHandler("clickCheckbox(pp, k)", "click checkbox k"),
+        panelHandler("areaRoles(pp)", "return role of UI elements of \(area)"),
+        panelHandler("areaPositions(pp)", "return position of UI elements of \(area)"),
+        panelHandler("elIdentifier(pp, k)", "return value of attribute \"AXIdentifier\" of UI element k of \(area)"),
+        panelHandler("elValue(pp, k)", "return (value of UI element k of \(area)) as text"),
+        panelHandler("clickEl(pp, k)", "click UI element k of \(area)"),
+        panelHandler("elMenuCount(pp, k)", "return count of menus of UI element k of \(area)"),
+        panelHandler("matchMenuCount(pp)", "return count of menus of pop up button 1"),
+        panelHandler("elMenuNames(pp, k)", "return name of menu items of menu 1 of UI element k of \(area)"),
+        panelHandler("clickElMenuItem(pp, k, m)", "click menu item m of menu 1 of UI element k of \(area)"),
+        panelHandler("focusEl(pp, k)", "set focused of UI element k of \(area) to true"),
+        panelHandler("setElValue(pp, k, newValue)", "set value of UI element k of \(area) to newValue"),
+        panelHandler("defaultEnabled(pp)", "return (enabled of (value of attribute \"AXDefaultButton\")) is true"),
+        panelHandler("pressDefault(pp)", "click (value of attribute \"AXDefaultButton\")"),
+        panelHandler("pressCancel(pp)", "click (value of attribute \"AXCancelButton\")"),
+        #"""
+        on sortedNumbers(theNumbers)
+        	set remaining to theNumbers
+        	set ordered to {}
+        	repeat while (count of remaining) > 0
+        		set best to 1
+        		repeat with j from 2 to count of remaining
+        			if (item j of remaining) < (item best of remaining) then set best to j
+        		end repeat
+        		set end of ordered to item best of remaining
+        		set others to {}
+        		repeat with j from 1 to count of remaining
+        			if j is not best then set end of others to item j of remaining
+        		end repeat
+        		set remaining to others
+        	end repeat
+        	return ordered
+        end sortedNumbers
+
+        -- {rowTops, roles, positions}: one criterion row per cluster of pop up button tops.
+        -- Controls of one row differ by a point or two in y (observed); rows are further apart.
+        on areaLayout()
+        	set pp to my currentPanel()
+        	set theRoles to my areaRoles(pp)
+        	set thePositions to my areaPositions(pp)
+        	if (count of theRoles) is not (count of thePositions) then error "UI_MISMATCH: the criterion rows changed while they were read"
+        	set tops to {}
+        	repeat with k from 1 to count of theRoles
+        		if (item k of theRoles) is "AXPopUpButton" then set end of tops to (item 2 of (item k of thePositions))
+        	end repeat
+        	set tops to my sortedNumbers(tops)
+        	set rowTops to {}
+        	repeat with t in tops
+        		set v to contents of t
+        		if (count of rowTops) is 0 then
+        			set end of rowTops to v
+        		else if (v - (item -1 of rowTops)) > 10 then
+        			set end of rowTops to v
+        		end if
+        	end repeat
+        	return {rowTops, theRoles, thePositions}
+        end areaLayout
+
+        on criterionRowCount()
+        	return count of (item 1 of (my areaLayout()))
+        end criterionRowCount
+
+        -- The element indices of criterion row i that have the role, left to right.
+        on rowElements(layout, i, theRole)
+        	set rowTops to item 1 of layout
+        	if i > (count of rowTops) then error "UI_MISMATCH: the editor shows " & (count of rowTops) & " criterion rows where row " & i & " was expected"
+        	set rowTop to item i of rowTops
+        	set lefts to {}
+        	set indices to {}
+        	repeat with k from 1 to count of (item 2 of layout)
+        		if (item k of (item 2 of layout)) is theRole then
+        			set pos to item k of (item 3 of layout)
+        			set dy to (item 2 of pos) - rowTop
+        			if dy < 0 then set dy to -dy
+        			if dy ≤ 6 then
+        				set end of lefts to item 1 of pos
+        				set end of indices to k
+        			end if
+        		end if
+        	end repeat
+        	set ordered to {}
+        	set orderedLefts to my sortedNumbers(lefts)
+        	repeat with leftEdge in orderedLefts
+        		repeat with j from 1 to count of lefts
+        			if (item j of lefts) is (contents of leftEdge) and ordered does not contain (item j of indices) then
+        				set end of ordered to item j of indices
+        				exit repeat
+        			end if
+        		end repeat
+        	end repeat
+        	return ordered
+        end rowElements
+
+        -- The indices of the entries whose name is one of the wanted names (case-sensitive).
+        on menuHits(menuNames, wanted)
+        	set hits to {}
+        	repeat with m from 1 to count of menuNames
+        		set entry to item m of menuNames
+        		if entry is not missing value then
+        			considering case
+        				if wanted contains (entry as text) then set end of hits to m
+        			end considering
+        		end if
+        	end repeat
+        	return hits
+        end menuHits
+
+        -- The entry of an open menu that the popup already shows, so picking it changes nothing; 0 when unclear.
+        on shownEntry(menuNames, shown)
+        	set hits to my menuHits(menuNames, {shown})
+        	if (count of hits) is 1 then return item 1 of hits
+        	return 0
+        end shownEntry
+
+        on pressEscape()
+        	tell application "System Events"
+        		if frontmost of process "Mail" then key code 53
+        	end tell
+        end pressEscape
+
+        -- Clicks the popup and waits for its menu. The menu is not there at once, and Mail
+        -- ignores a click made while the sheet is still sliding open (live: one run in three),
+        -- so the click is repeated, up to 3 times, only while no menu is open.
+        on openElMenu(pp, k, what)
+        	repeat 3 times
+        		my clickEl(pp, k)
+        		repeat 15 times
+        			delay 0.1
+        			try
+        				if (my elMenuCount(pp, k)) > 0 then return my elMenuNames(pp, k)
+        			end try
+        		end repeat
+        	end repeat
+        	error "UI_NOT_FOUND: " & what & ": its menu did not open (3 clicks, 1.5 seconds each)"
+        end openElMenu
+
+        on openMatchMenu(pp)
+        	repeat 3 times
+        		my clickMatch(pp)
+        		repeat 15 times
+        			delay 0.1
+        			try
+        				if (my matchMenuCount(pp)) > 0 then return my matchMenuNames(pp)
+        			end try
+        		end repeat
+        	end repeat
+        	error "UI_NOT_FOUND: the all/any popup: its menu did not open (3 clicks, 1.5 seconds each)"
+        end openMatchMenu
+
+        on popupValueInRow(i, ordinal)
+        	set layout to my areaLayout()
+        	set rowPopups to my rowElements(layout, i, "AXPopUpButton")
+        	if ordinal > (count of rowPopups) then error "UI_MISMATCH: criterion " & i & " shows " & (count of rowPopups) & " popups where popup " & ordinal & " was expected"
+        	return my elValue(my currentPanel(), item ordinal of rowPopups)
+        end popupValueInRow
+
+        on textValueInRow(i)
+        	set layout to my areaLayout()
+        	set rowFields to my rowElements(layout, i, "AXTextField")
+        	if (count of rowFields) is not 1 then error "UI_MISMATCH: criterion " & i & " shows " & (count of rowFields) & " text fields where one was expected"
+        	return my elValue(my currentPanel(), item 1 of rowFields)
+        end textValueInRow
+
+        -- Chooses, in popup number `ordinal` (left to right) of criterion row i, the one menu
+        -- entry named by `wanted`, then reads the popup back.
+        on chooseInRow(i, ordinal, wanted, what)
+        	set layout to my areaLayout()
+        	set rowPopups to my rowElements(layout, i, "AXPopUpButton")
+        	if ordinal > (count of rowPopups) then error "UI_MISMATCH: " & what & ": the row shows " & (count of rowPopups) & " popups where popup " & ordinal & " was expected"
+        	set k to item ordinal of rowPopups
+        	set pp to my currentPanel()
+        	set shown to my elValue(pp, k)
+        	set menuNames to my openElMenu(pp, k, what)
+        	set hits to my menuHits(menuNames, wanted)
+        	if (count of hits) is not 1 then
+        		set keep to my shownEntry(menuNames, shown)
+        		if keep is 0 then
+        			my pressEscape()
+        		else
+        			my clickElMenuItem(pp, k, keep)
+        		end if
+        		error "LOCALIZATION_UNRESOLVED: " & what & ": " & (count of hits) & " menu entries match the name Mail's tables give"
+        	end if
+        	set chosen to (item (item 1 of hits) of menuNames) as text
+        	my clickElMenuItem(pp, k, item 1 of hits)
+        	delay 0.35
+        	set readBack to my popupValueInRow(i, ordinal)
+        	considering case
+        		if readBack is not chosen then error "UI_MISMATCH: " & what & " reads back \"" & readBack & "\" after \"" & chosen & "\" was chosen"
+        	end considering
+        end chooseInRow
+
+        on putTextInRow(i, wantedText, what)
+        	set layout to my areaLayout()
+        	set rowFields to my rowElements(layout, i, "AXTextField")
+        	if (count of rowFields) is not 1 then error "UI_MISMATCH: " & what & ": the row shows " & (count of rowFields) & " text fields where one was expected"
+        	set pp to my currentPanel()
+        	my focusEl(pp, item 1 of rowFields)
+        	my setElValue(pp, item 1 of rowFields, wantedText)
+        	delay 0.2
+        	set readBack to my textValueInRow(i)
+        	considering case
+        		if readBack is not wantedText then error "UI_MISMATCH: " & what & " reads back \"" & readBack & "\""
+        	end considering
+        end putTextInRow
+
+        -- spec: {field item, comparison item or 0, has text, text, unit item or 0}
+        on verifyRow(i, spec)
+        	set layout to my areaLayout()
+        	set rowPopups to my rowElements(layout, i, "AXPopUpButton")
+        	set rowFields to my rowElements(layout, i, "AXTextField")
+        	set expectedPopups to 1
+        	if (item 2 of spec) is not 0 then set expectedPopups to expectedPopups + 1
+        	if (item 5 of spec) is not 0 then set expectedPopups to expectedPopups + 1
+        	set expectedFields to 0
+        	if (item 3 of spec) then set expectedFields to 1
+        	if (count of rowPopups) is not expectedPopups then error "UI_MISMATCH: criterion " & i & " shows " & (count of rowPopups) & " popups where " & expectedPopups & " were expected"
+        	if (count of rowFields) is not expectedFields then error "UI_MISMATCH: criterion " & i & " shows " & (count of rowFields) & " text fields where " & expectedFields & " were expected"
+        	set pp to my currentPanel()
+        	set wantedItems to {item 1 of spec}
+        	if (item 2 of spec) is not 0 then set end of wantedItems to item 2 of spec
+        	if (item 5 of spec) is not 0 then set end of wantedItems to item 5 of spec
+        	repeat with n from 1 to count of wantedItems
+        		set readBack to my elValue(pp, item n of rowPopups)
+        		if (count of (my menuHits({readBack}, item (item n of wantedItems) of itemNames))) is not 1 then error "UI_MISMATCH: popup " & n & " of criterion " & i & " reads \"" & readBack & "\""
+        	end repeat
+        	if (item 3 of spec) then
+        		set readBack to my elValue(pp, item 1 of rowFields)
+        		considering case
+        			if readBack is not (item 4 of spec) then error "UI_MISMATCH: the value of criterion " & i & " reads \"" & readBack & "\""
+        		end considering
+        	end if
+        end verifyRow
+
+        on fillRow(i, spec)
+        	my chooseInRow(i, 1, item (item 1 of spec) of itemNames, "the field of criterion " & i)
+        	if (item 2 of spec) is not 0 then my chooseInRow(i, 2, item (item 2 of spec) of itemNames, "the comparison of criterion " & i)
+        	if (item 3 of spec) then my putTextInRow(i, item 4 of spec, "the value of criterion " & i)
+        	if (item 5 of spec) is not 0 then my chooseInRow(i, 3, item (item 5 of spec) of itemNames, "the unit of criterion " & i)
+        	my verifyRow(i, spec)
+        end fillRow
+
+        -- Presses the add or remove button of criterion row i and waits for the row count.
+        on changeRowCount(i, buttonId, expected)
+        	set layout to my areaLayout()
+        	set rowButtons to my rowElements(layout, i, "AXButton")
+        	set pp to my currentPanel()
+        	set found to {}
+        	repeat with k in rowButtons
+        		try
+        			if (my elIdentifier(pp, contents of k)) is buttonId then set end of found to (contents of k)
+        		end try
+        	end repeat
+        	if (count of found) is not 1 then error "UI_NOT_FOUND: the criterion row button " & buttonId & " (" & (count of found) & " in row " & i & " among " & (count of rowButtons) & " buttons)"
+        	my clickEl(pp, item 1 of found)
+        	set seen to -1
+        	repeat 15 times
+        		delay 0.1
+        		set seen to my criterionRowCount()
+        		if seen is expected then return
+        	end repeat
+        	error "UI_MISMATCH: the editor shows " & seen & " criterion rows after pressing " & buttonId & " where " & expected & " were expected"
+        end changeRowCount
+
+        -- The interface language: the one group whose probe names all appear in the field menu.
+        on detectLanguage()
+        	set layout to my areaLayout()
+        	set rowPopups to my rowElements(layout, 1, "AXPopUpButton")
+        	if (count of rowPopups) is 0 then error "UI_MISMATCH: the first criterion row shows no field popup"
+        	set k to item 1 of rowPopups
+        	set pp to my currentPanel()
+        	set shown to my elValue(pp, k)
+        	set menuNames to my openElMenu(pp, k, "the field popup of the first criterion")
+        	set keep to my shownEntry(menuNames, shown)
+        	if keep is 0 then
+        		my pressEscape()
+        	else
+        		my clickElMenuItem(pp, k, keep)
+        	end if
+        	delay 0.3
+        	set qualifying to {}
+        	repeat with g from 1 to count of languageGroups
+        		set allFound to true
+        		repeat with probe in (item 1 of (item g of languageGroups))
+        			if (count of (my menuHits(menuNames, contents of probe))) is 0 then
+        				set allFound to false
+        				exit repeat
+        			end if
+        		end repeat
+        		if allFound then set end of qualifying to g
+        	end repeat
+        	if (count of qualifying) is not 1 then error "LOCALIZATION_UNRESOLVED: the field menu matches " & (count of qualifying) & " of the " & (count of languageGroups) & " interface languages in Mail's tables"
+        	set itemNames to item 2 of (item (item 1 of qualifying) of languageGroups)
+        end detectLanguage
+
+        on checkName()
+        	set readBack to my nameValue(my currentPanel())
+        	considering case
+        		if readBack is not mailboxName then error "UI_MISMATCH: the name field reads back \"" & readBack & "\""
+        	end considering
+        end checkName
+
+        on setName()
+        	set pp to my currentPanel()
+        	if (my nameFieldCount(pp)) is not 1 then error "UI_MISMATCH: the editor shows " & (my nameFieldCount(pp)) & " text fields outside the criterion rows where one name field was expected"
+        	my focusName(pp)
+        	my setNameValue(pp, mailboxName)
+        	delay 0.2
+        	my checkName()
+        end setName
+
+        on checkMatch()
+        	set readBack to my matchValue(my currentPanel())
+        	if (count of (my menuHits({readBack}, item matchItem of itemNames))) is not 1 then error "UI_MISMATCH: the all/any popup reads \"" & readBack & "\""
+        end checkMatch
+
+        on setMatch()
+        	set pp to my currentPanel()
+        	if (my matchPopupCount(pp)) is not 1 then error "UI_MISMATCH: the editor shows " & (my matchPopupCount(pp)) & " popups outside the criterion rows where the all/any popup was expected"
+        	set shown to my matchValue(pp)
+        	set menuNames to my openMatchMenu(pp)
+        	set hits to my menuHits(menuNames, item matchItem of itemNames)
+        	if (count of hits) is not 1 then
+        		set keep to my shownEntry(menuNames, shown)
+        		if keep is 0 then
+        			my pressEscape()
+        		else
+        			my clickMatchItem(pp, keep)
+        		end if
+        		error "LOCALIZATION_UNRESOLVED: the all/any popup: " & (count of hits) & " menu entries match the name Mail's tables give"
+        	end if
+        	my clickMatchItem(pp, item 1 of hits)
+        	delay 0.35
+        	my checkMatch()
+        end setMatch
+
+        -- The checkbox whose title is the item's name; its index among the panel's checkboxes.
+        on checkboxIndex(itemIndex, what)
+        	set hits to my menuHits(my checkboxTitles(my currentPanel()), item itemIndex of itemNames)
+        	if (count of hits) is not 1 then error "LOCALIZATION_UNRESOLVED: " & what & ": " & (count of hits) & " checkboxes carry the title Mail's tables give"
+        	return item 1 of hits
+        end checkboxIndex
+
+        on checkboxIsOn(k)
+        	return ((my checkboxValue(my currentPanel(), k)) as integer) is 1
+        end checkboxIsOn
+
+        on setCheckbox(itemIndex, wantOn, what)
+        	set k to my checkboxIndex(itemIndex, what)
+        	if (my checkboxIsOn(k)) is not wantOn then
+        		my clickCheckbox(my currentPanel(), k)
+        		delay 0.2
+        	end if
+        	if (my checkboxIsOn(k)) is not wantOn then error "UI_MISMATCH: " & what & " did not take the requested state"
+        end setCheckbox
+
+        on checkCheckbox(itemIndex, wantOn, what)
+        	if (my checkboxIsOn(my checkboxIndex(itemIndex, what))) is not wantOn then error "UI_MISMATCH: " & what & " reads back the other state"
+        end checkCheckbox
+        """#,
+    ].joined(separator: "\n\n")
+
+    // MARK: - Editor (create_smart_mailbox / update_smart_mailbox)
+
+    /// What to put in the editor. Names are not here: every menu entry and checkbox is an
+    /// index into `EditorLanguage.items`, and the script picks the language from what Mail's
+    /// field menu lists (design: Resolve criterion names at runtime from Mail's own loctable).
+    struct EditorPlan: Equatable {
+        struct Row: Equatable {
+            /// 1-based index into `EditorLanguage.items`.
+            var fieldItem: Int
+            /// 1-based index, or 0 when the row has no comparison popup.
+            var qualifierItem: Int = 0
+            /// The text field's content, or nil when the row has no text field.
+            var text: String? = nil
+            /// 1-based index, or 0 when the row has no unit popup.
+            var unitItem: Int = 0
+        }
+
+        /// One interface language, or several that name every item identically.
+        struct Language: Equatable {
+            /// Per probe item, the names it can have. All must appear in the field menu.
+            var probes: [[String]]
+            /// Per item, the names it can have, in the order the plan's indices refer to.
+            var items: [[String]]
+        }
+
+        /// Selecting the existing smart mailbox to edit; nil for a create.
+        struct Target: Equatable {
+            var name: String
+            var sectionTitles: [String]
+        }
+
+        var name: String
+        var matchItem: Int
+        var includeSentItem: Int
+        var includeTrashItem: Int
+        var includeSent: Bool
+        var includeTrash: Bool
+        var rows: [Row]
+        var languages: [Language]
+        var target: Target?
+    }
+
+    private static func stringList(_ strings: [String]) -> String {
+        "{" + strings.map { "\"\(appleScriptEscape($0))\"" }.joined(separator: ", ") + "}"
+    }
+
+    private static func listOfLists(_ lists: [[String]]) -> String {
+        "{" + lists.map(stringList).joined(separator: ", ") + "}"
+    }
+
+    /// One osascript that fills Mail's smart mailbox editor and confirms it. In order:
+    ///
+    /// 1. Bring Mail to the front and poll `frontmost` for 2 s; otherwise `MAIL_NOT_FRONTMOST`
+    ///    before any menu is pressed.
+    /// 2. Update only: find or open a viewer window, record the one selected sidebar row,
+    ///    expand the smart mailbox section if collapsed, select the level-1 row named
+    ///    `target.name`, and poll 3 s until the viewer title starts with the name and the
+    ///    edit menu item is enabled.
+    /// 3. Refuse when an editor panel is already open (it is not ours to cancel). Press the
+    ///    new or edit menu item and wait 4 s for the panel, as a sheet or as a window.
+    /// 4. Read the field menu of the first criterion row and pick the one language whose
+    ///    probe names all appear; otherwise `LOCALIZATION_UNRESOLVED`.
+    /// 5. Remove criterion rows until one is left, add rows up to the requested count, then
+    ///    fill each row left to right, reading every control back after setting it.
+    /// 6. Set and read back the name, the all/any popup and the two checkboxes; read
+    ///    everything once more; only then press the default button and wait 5 s for the
+    ///    panel to close (`confirmed`).
+    /// 7. After the main `try`, so it also runs on error: when the menu item was pressed and
+    ///    the editor was not confirmed, press the cancel button of any open panel; collapse
+    ///    the section if expanded here; reselect the recorded sidebar row when its label is
+    ///    unchanged; close the viewer if opened here.
+    /// 8. Return JSON: `version`, `status` ("ok" or "error"), `message`, `error_number`,
+    ///    `stage`, `confirmed`, `panel_left_open`, `selection_restored`, `ui_restored`.
+    ///
+    /// Expected failures are `error "<CODE>: …"` inside the main `try`.
+    static func editorScript(_ plan: EditorPlan) -> String {
+        let rows = plan.rows.map { row in
+            "{\(row.fieldItem), \(row.qualifierItem), \(row.text == nil ? "false" : "true"), "
+                + "\"\(appleScriptEscape(row.text ?? ""))\", \(row.unitItem)}"
+        }.joined(separator: ", ")
+        let groups = plan.languages.map { "{\(listOfLists($0.probes)), \(listOfLists($0.items))}" }.joined(separator: ", ")
+        let menuItem = plan.target == nil ? newSmartMailboxMenuItem : editSmartMailboxMenuItem
+        return #"""
+        use framework "Foundation"
+        use scripting additions
+
+        property mailboxName : "\#(appleScriptEscape(plan.name))"
+        property matchItem : \#(plan.matchItem)
+        property sentItem : \#(plan.includeSentItem)
+        property trashItem : \#(plan.includeTrashItem)
+        property wantSent : \#(plan.includeSent)
+        property wantTrash : \#(plan.includeTrash)
+        property rowSpecs : {\#(rows)}
+        property languageGroups : {\#(groups)}
+        property isUpdate : \#(plan.target != nil)
+        property targetName : "\#(appleScriptEscape(plan.target?.name ?? ""))"
+        property sectionTitles : \#(stringList(plan.target?.sectionTitles ?? []))
+        property itemNames : {}
+        property panelCache : missing value
+
+        \#(locatorHandlers)
+
+        \#(panelHandlers)
+
         set statusCode to "ok"
         set statusMessage to ""
         set statusNumber to 0
+        set stage to "bring Mail to the front"
+        set menuPressed to false
+        set confirmed to false
+        set panelLeftOpen to false
         set openedViewer to false
         set expandedByUs to false
-        set recordedSelection to missing value
         set selectionChanged to false
+        set recordedRow to 0
+        set recordedLabel to ""
         set selectionRestored to true
         set uiRestored to true
-        set windowTitle to ""
-        set visibleCount to -1
-        set messageRows to current application's NSMutableArray's array()
 
         try
-        	\(mainTryMarker)
+        	\#(mainTryMarker)
         	tell application "System Events"
         		if not (exists process "Mail") then error "UI_NOT_FOUND: Mail is not running"
         		set frontmost of process "Mail" to true
@@ -310,148 +851,206 @@ enum SmartMailboxScriptBuilder {
         	end repeat
         	if not isFront then error "MAIL_NOT_FRONTMOST: Mail did not come to the front within 2 seconds; no menu item was pressed"
 
-        	set wi to my viewerIndex()
-        	if wi is 0 then
-        		if not my pressMenuItem("\(newViewerWindowMenuItem)") then error "UI_NOT_FOUND: the menu item \(newViewerWindowMenuItem)"
-        		set openedViewer to true
+        	if isUpdate then
+        		set stage to "select the smart mailbox in the sidebar"
+        		set wi to my viewerIndex()
+        		if wi is 0 then
+        			if not my pressMenuItem("\#(newViewerWindowMenuItem)") then error "UI_NOT_FOUND: the menu item \#(newViewerWindowMenuItem)"
+        			set openedViewer to true
+        			repeat 30 times
+        				delay 0.1
+        				set wi to my viewerIndex()
+        				if wi is not 0 then exit repeat
+        			end repeat
+        			if wi is 0 then error "UI_NOT_FOUND: no viewer appeared within 3 seconds of pressing \#(newViewerWindowMenuItem)"
+        		else
+        			my raiseWindow(wi)
+        			delay 0.2
+        		end if
+        		-- Opening or raising a viewer can reorder windows: find its index again.
+        		set wi to my viewerIndex()
+        		if wi is 0 then error "UI_NOT_FOUND: the viewer is no longer open"
+        		set p to my sidebarPath(wi)
+        		if p is missing value then error "UI_NOT_FOUND: the sidebar outline \#(sidebarOutlineIdentifier)"
+        		if not openedViewer then
+        			try
+        				set selections to my rowSelections(wi, p)
+        				set selectedRows to {}
+        				repeat with r from 1 to count of selections
+        					if (item r of selections) is true then set end of selectedRows to r
+        				end repeat
+        				if (count of selectedRows) is 1 then
+        					set recordedLabel to my rowLabel(wi, p, item 1 of selectedRows)
+        					set recordedRow to item 1 of selectedRows
+        				end if
+        			end try
+        		end if
+        		set levels to my allRowLevels(wi, p)
+        		set sectionIndex to my sectionRowIndex(wi, p, levels)
+        		if not my rowDisclosing(wi, p, sectionIndex) then
+        			my setRowDisclosing(wi, p, sectionIndex, true)
+        			set expandedByUs to true
+        			delay 0.3
+        			set levels to my allRowLevels(wi, p)
+        		end if
+        		set targetIndex to my targetRowIndex(wi, p, sectionIndex, levels)
+        		my selectRow(wi, p, targetIndex)
+        		set selectionChanged to true
+        		set shownTitle to ""
+        		set targetSelected to false
         		repeat 30 times
         			delay 0.1
-        			set wi to my viewerIndex()
-        			if wi is not 0 then exit repeat
+        			set shownTitle to my viewerTitle()
+        			if my titleShowsTarget(shownTitle) and my menuItemEnabled("\#(editSmartMailboxMenuItem)") then
+        				set targetSelected to true
+        				exit repeat
+        			end if
         		end repeat
-        		if wi is 0 then error "UI_NOT_FOUND: no viewer appeared within 3 seconds of pressing \(newViewerWindowMenuItem)"
-        	else
-        		my raiseWindow(wi)
-        		delay 0.2
-        		try
-        			tell application "Mail" to set recordedSelection to selected mailboxes of message viewer 1
-        		end try
-        	end if
-        	-- Opening or raising a viewer can reorder windows: find its index again.
-        	set wi to my viewerIndex()
-        	if wi is 0 then error "UI_NOT_FOUND: the viewer is no longer open"
-
-        	set p to my sidebarPath(wi)
-        	if p is missing value then error "UI_NOT_FOUND: the sidebar outline \(sidebarOutlineIdentifier)"
-        	set sectionIndex to my sectionRowIndex(wi, p)
-        	if not my rowDisclosing(wi, p, sectionIndex) then
-        		my setRowDisclosing(wi, p, sectionIndex, true)
-        		set expandedByUs to true
-        		delay 0.3
+        		if not targetSelected then error "UI_MISMATCH: after selecting the smart mailbox, the viewer title did not show it or \#(editSmartMailboxMenuItem) stayed disabled (title: " & shownTitle & ")"
         	end if
 
-        	set targetIndex to my targetRowIndex(wi, p, sectionIndex)
-        	my selectRow(wi, p, targetIndex)
-        	set selectionChanged to true
-        	set confirmed to false
-        	repeat 30 times
+        	set stage to "open the editor"
+        	if (my panelPath()) is not missing value then error "UI_MISMATCH: a smart mailbox editor is already open in Mail; it was left as it is and nothing was changed"
+        	if not my pressMenuItem("\#(menuItem)") then error "UI_NOT_FOUND: the menu item \#(menuItem)"
+        	set menuPressed to true
+        	repeat 40 times
         		delay 0.1
-        		set windowTitle to my viewerTitle()
-        		if my titleShowsTarget(windowTitle) and my editItemEnabled() then
+        		set panelCache to my panelPath()
+        		if panelCache is not missing value then exit repeat
+        	end repeat
+        	if panelCache is missing value then error "UI_NOT_FOUND: the smart mailbox editor did not open within 4 seconds of pressing \#(menuItem)"
+        	delay 0.8
+
+        	set stage to "recognise the interface language"
+        	my detectLanguage()
+
+        	set stage to "set the criterion rows"
+        	repeat
+        		set shownRows to my criterionRowCount()
+        		if shownRows ≤ 1 then exit repeat
+        		my changeRowCount(shownRows, "\#(removeRowButtonIdentifier)", shownRows - 1)
+        	end repeat
+        	if (my criterionRowCount()) is not 1 then error "UI_MISMATCH: the editor shows " & (my criterionRowCount()) & " criterion rows where one was expected"
+        	repeat with n from 1 to ((count of rowSpecs) - 1)
+        		my changeRowCount(n, "\#(addRowButtonIdentifier)", n + 1)
+        	end repeat
+        	repeat with i from 1 to count of rowSpecs
+        		set stage to "fill criterion " & i
+        		my fillRow(i, item i of rowSpecs)
+        	end repeat
+
+        	set stage to "set the name and the options"
+        	my setName()
+        	my setMatch()
+        	my setCheckbox(sentItem, wantSent, "the include-sent checkbox")
+        	my setCheckbox(trashItem, wantTrash, "the include-trash checkbox")
+
+        	set stage to "read everything back"
+        	my checkName()
+        	my checkMatch()
+        	my checkCheckbox(sentItem, wantSent, "the include-sent checkbox")
+        	my checkCheckbox(trashItem, wantTrash, "the include-trash checkbox")
+        	if (my criterionRowCount()) is not (count of rowSpecs) then error "UI_MISMATCH: the editor shows " & (my criterionRowCount()) & " criterion rows where " & (count of rowSpecs) & " were set"
+        	repeat with i from 1 to count of rowSpecs
+        		my verifyRow(i, item i of rowSpecs)
+        	end repeat
+        	if not (my defaultEnabled(my currentPanel())) then error "UI_MISMATCH: the editor's default button is disabled"
+
+        	set stage to "confirm"
+        	\#(confirmMarker)
+        	my pressDefault(my currentPanel())
+        	repeat 50 times
+        		delay 0.1
+        		if (my panelPath()) is missing value then
         			set confirmed to true
         			exit repeat
         		end if
         	end repeat
-        	if not confirmed then error "UI_MISMATCH: after selecting the smart mailbox, the viewer title did not show it or \(editSmartMailboxMenuItem) stayed disabled (title: " & windowTitle & ")"
-
-        	set lastCount to -2
-        	set lastTitle to ""
-        	repeat 10 times
-        		tell application "Mail" to set currentCount to count of (visible messages of message viewer 1)
-        		set currentTitle to my viewerTitle()
-        		if currentCount = lastCount and currentTitle = lastTitle then exit repeat
-        		set lastCount to currentCount
-        		set lastTitle to currentTitle
-        		delay 0.3
-        	end repeat
-        	set windowTitle to currentTitle
-        	if not my titleShowsTarget(windowTitle) then error "UI_MISMATCH: the viewer stopped showing the smart mailbox while it was read (title: " & windowTitle & ")"
-
-        	tell application "Mail"
-        		set theMessages to visible messages of message viewer 1
-        		set visibleCount to count of theMessages
-        		set takeCount to visibleCount
-        		if takeCount > fetchLimit then set takeCount to fetchLimit
-        		repeat with i from 1 to takeCount
-        			set theMessage to item i of theMessages
-        			set rowValue to current application's NSMutableDictionary's dictionary()
-        			rowValue's setObject:((id of theMessage) as text) forKey:"id"
-        			set subjectText to ""
-        			try
-        				set rawSubject to subject of theMessage
-        				if rawSubject is not missing value then set subjectText to rawSubject as text
-        			end try
-        			rowValue's setObject:subjectText forKey:"subject"
-        			set senderText to ""
-        			try
-        				set rawSender to sender of theMessage
-        				if rawSender is not missing value then set senderText to rawSender as text
-        			end try
-        			rowValue's setObject:senderText forKey:"sender"
-        			set receivedSeconds to missing value
-        			try
-        				set receivedSeconds to ((current application's NSDate's dateWithTimeInterval:0 sinceDate:(date received of theMessage))'s timeIntervalSince1970()) as real
-        			end try
-        			if receivedSeconds is missing value then
-        				rowValue's setObject:(current application's NSNull's |null|()) forKey:"date_received"
-        			else
-        				rowValue's setObject:receivedSeconds forKey:"date_received"
-        			end if
-        			set mailboxText to ""
-        			set accountText to ""
-        			try
-        				set theMailbox to mailbox of theMessage
-        				set mailboxText to (name of theMailbox) as text
-        				set accountText to (name of account of theMailbox) as text
-        			end try
-        			rowValue's setObject:mailboxText forKey:"mailbox"
-        			rowValue's setObject:accountText forKey:"account"
-        			messageRows's addObject:rowValue
-        		end repeat
-        	end tell
+        	if not confirmed then error "UI_MISMATCH: the editor stayed open after its default button was pressed"
         on error errorMessage number errorNumber
         	set statusCode to "error"
         	set statusMessage to errorMessage as text
         	set statusNumber to errorNumber
         end try
-        \(mainEndMarker)
+        \#(mainEndMarker)
 
-        -- Restore 1: the viewer's recorded selection. Only a viewer that existed before
-        -- had one; a window opened here is closed below instead.
-        if selectionChanged and not openedViewer then
-        	if recordedSelection is missing value then
-        		set selectionRestored to false
-        	else if (count of recordedSelection) is 0 then
-        		set selectionRestored to false
-        	else
+        -- Cancel: an editor this script opened and did not confirm is never left open.
+        if menuPressed and not confirmed then
+        	repeat 3 times
         		try
-        			tell application "Mail" to set selected mailboxes of message viewer 1 to recordedSelection
+        			set leftover to my panelPath()
+        			if leftover is missing value then exit repeat
+        			my pressCancel(leftover)
         		on error
-        			set selectionRestored to false
+        			-- An open menu can block the button: dismiss it and try again.
+        			try
+        				my pressEscape()
+        			end try
         		end try
-        	end if
+        		delay 0.4
+        	end repeat
+        	try
+        		set panelLeftOpen to ((my panelPath()) is not missing value)
+        	on error
+        		set panelLeftOpen to true
+        	end try
         end if
-        -- Restore 2: collapse the section, after reading (collapsing deselects). Indices are
-        -- found again: the selection changes have retitled the window.
+        -- Restore 1: collapse the section expanded here (collapsing deselects, so it comes
+        -- after the edit). Indices are found again: selecting retitled the window.
         if expandedByUs then
         	try
         		set wi to my viewerIndex()
         		set p to my sidebarPath(wi)
         		if p is missing value then error "UI_NOT_FOUND: the sidebar outline"
-        		my setRowDisclosing(wi, p, my sectionRowIndex(wi, p), false)
+        		my setRowDisclosing(wi, p, my sectionRowIndex(wi, p, my allRowLevels(wi, p)), false)
+        		delay 0.2
         	on error
         		set uiRestored to false
         	end try
         end if
+        -- Restore 2: the sidebar row that was selected, when the row at that position still
+        -- carries the same label. A viewer opened here had no selection to restore.
+        if selectionChanged and not openedViewer then
+        	set selectionRestored to false
+        	if recordedRow is not 0 then
+        		try
+        			set wi to my viewerIndex()
+        			set p to my sidebarPath(wi)
+        			considering case
+        				if (my rowLabel(wi, p, recordedRow)) is recordedLabel then
+        					my selectRow(wi, p, recordedRow)
+        					set selectionRestored to true
+        				end if
+        			end considering
+        		end try
+        	end if
+        end if
         -- Restore 3: close the viewer opened here (the only viewer, since none existed).
+        -- The click is confirmed by the viewer going away: Mail ignores it while the editor
+        -- sheet is still sliding shut (live: the click returned and the window stayed).
         if openedViewer then
-        	try
-        		set wi to my viewerIndex()
-        		if wi is 0 then error "UI_NOT_FOUND: the opened viewer is gone"
-        		my closeWindow(wi)
-        	on error
-        		set uiRestored to false
-        	end try
+        	set viewerClosed to false
+        	repeat 4 times
+        		try
+        			set wi to my viewerIndex()
+        			if wi is 0 then
+        				set viewerClosed to true
+        				exit repeat
+        			end if
+        			my closeWindow(wi)
+        		end try
+        		repeat 10 times
+        			delay 0.1
+        			try
+        				if (my viewerIndex()) is 0 then
+        					set viewerClosed to true
+        					exit repeat
+        				end if
+        			end try
+        		end repeat
+        		if viewerClosed then exit repeat
+        	end repeat
+        	if not viewerClosed then set uiRestored to false
         end if
 
         set payload to current application's NSMutableDictionary's dictionary()
@@ -459,14 +1058,18 @@ enum SmartMailboxScriptBuilder {
         payload's setObject:statusCode forKey:"status"
         payload's setObject:statusMessage forKey:"message"
         payload's setObject:statusNumber forKey:"error_number"
-        payload's setObject:windowTitle forKey:"title"
-        payload's setObject:visibleCount forKey:"visible_count"
-        payload's setObject:messageRows forKey:"messages"
+        payload's setObject:stage forKey:"stage"
+        payload's setObject:confirmed forKey:"confirmed"
+        payload's setObject:panelLeftOpen forKey:"panel_left_open"
         payload's setObject:selectionRestored forKey:"selection_restored"
         payload's setObject:uiRestored forKey:"ui_restored"
         set jsonData to current application's NSJSONSerialization's dataWithJSONObject:payload options:0 |error|:(missing value)
-        if jsonData is missing value then error "smart mailbox evaluation output could not be serialized"
+        if jsonData is missing value then error "the smart mailbox editor result could not be serialized"
         return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as string
-        """
+        """#
     }
+
+    /// Marks the one place the default button is pressed; tests check that every setting
+    /// and every read-back sits before it.
+    static let confirmMarker = "-- confirm: every control was set and read back"
 }

@@ -69,6 +69,20 @@ final class ToolAccessTests: XCTestCase {
         }
     }
 
+    // spec-example: smart-mailboxes / Tier lookup
+    func testSmartMailboxToolTiers() throws {
+        XCTAssertEqual(ToolAccess.of("list_smart_mailboxes"), .readLocal)
+        XCTAssertEqual(ToolAccess.of("list_smart_mailbox_messages"), .readMail)
+        XCTAssertEqual(ToolAccess.of("create_smart_mailbox"), .change)
+        XCTAssertEqual(ToolAccess.of("update_smart_mailbox"), .change)
+        for name in ["create_smart_mailbox", "update_smart_mailbox"] {
+            XCTAssertEqual(Self.hints(try tool(name).annotations), [false, true, false, false],
+                           "\(name): an update replaces the whole definition, and a repeated create adds another")
+        }
+        XCTAssertEqual(Self.hints(try tool("list_smart_mailboxes").annotations), [true, false, true, false])
+        XCTAssertEqual(Self.hints(try tool("list_smart_mailbox_messages").annotations), [true, false, true, true])
+    }
+
     func testToolsThatReturnMailAreOpenWorld() throws {
         for name in ["get_email", "get_email_source", "get_emails_batch", "search_emails", "list_emails",
                      "list_vip_senders"] {

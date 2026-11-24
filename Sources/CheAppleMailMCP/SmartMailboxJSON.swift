@@ -16,6 +16,7 @@ enum SmartMailboxJSON {
             "include_trash": mailbox.includeTrash,
             "editable": mailbox.editable,
             "unread_count": entry.unreadCount.map { $0 as Any } ?? NSNull(),
+            "in_folder": entry.inFolder,
             "criteria": mailbox.criteria.map(criterion),
         ]
     }

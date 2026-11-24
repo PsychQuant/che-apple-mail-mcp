@@ -32,6 +32,8 @@
 - `list_vip_senders`
 - `list_signatures` / `list_smtp_servers` (plist 直讀)
 - `list_rules` (plist 直讀,如可)
+- `list_smart_mailboxes` (plist 直讀:`SyncedSmartMailboxes.plist`,#763)
+- `list_smart_mailbox_messages` (Envelope Index 求值;排除條件需要的垃圾郵件／垃圾桶／寄件備份信箱辨識,沿用 `get_special_mailboxes` 已記載的 AppleScript 路徑,不是新的例外,#763)
 
 ## C/U/D 路徑 — AppleScript IPC 為主(不適用本規則)
 
@@ -40,6 +42,7 @@
 - move_email / copy_email / delete_email
 - create/delete mailbox / rule
 - check_for_new_mail / synchronize_account
+- create_smart_mailbox / update_smart_mailbox(經 Mail 自己的編輯視窗,以 Accessibility 操作;絕不直接寫入 plist,#763)
 
 ### 不經 Mail 寫到伺服器的 send_draft(#742)與 append_draft(#744)不是這裡的例外
 

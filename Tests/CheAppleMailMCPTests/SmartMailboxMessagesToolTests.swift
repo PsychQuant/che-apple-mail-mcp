@@ -365,16 +365,38 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let mail = await installMail(scriptTimeout: 0.3)
         mail.guiDelay = 1.5
         do {
-            let output = try await MailController.shared.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.sidebarOutlineIdentifier)
+            let output = try await MailController.shared.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.sidebarOutlineIdentifier, timeout: 90)
             XCTFail("expected a timeout, got \(output)")
         } catch {
             let message = error.localizedDescription
             XCTAssertTrue(message.hasPrefix("The smart mailbox GUI script did not return within"), message)
             XCTAssertTrue(message.contains("may be left as they are"), message)
+            for needle in ["editor may be left open with partly filled criteria", "cancelled by hand in Mail",
+                           "Whether the smart mailbox was created or changed is unknown", "list_smart_mailboxes",
+                           "Not retrying"] {
+                XCTAssertTrue(message.contains(needle), "\(needle): \(message)")
+            }
             for stale in ["evaluation", "messages were returned", "sending"] {
                 XCTAssertFalse(message.contains(stale), "\(stale): \(message)")
             }
         }
+    }
+
+    /// The caller's deadline reaches the transport: without it a long edit would be stopped
+    /// at the default GUI deadline with the editor still open.
+    func testTheGuiScriptUsesTheCallersDeadline() async throws {
+        let mail = await installMail()  // no scriptTimeout override
+        mail.guiDelay = 3
+        let started = Date()
+        do {
+            let output = try await MailController.shared.runSmartMailboxGuiScript(
+                SmartMailboxScriptBuilder.sidebarOutlineIdentifier, timeout: 1)
+            XCTFail("expected a timeout, got \(output)")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.hasPrefix("The smart mailbox GUI script did not return within 1s"),
+                          error.localizedDescription)
+        }
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5, "stopped at the caller's 1 s, not at the stand-in's 3 s")
     }
 
     // MARK: - Pure pieces
@@ -408,7 +430,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
         func listAccounts() async throws -> [[String: Any]] { _ = try mail.run("repeat with acc in accounts"); return [] }
-        func runSmartMailboxGuiScript(_ script: String) async throws -> String {
+        func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) async throws -> String {
             try mail.run(SmartMailboxScriptBuilder.sidebarOutlineIdentifier)
         }
     }

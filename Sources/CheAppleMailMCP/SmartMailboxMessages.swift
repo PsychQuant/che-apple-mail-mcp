@@ -17,6 +17,7 @@ struct SmartMailboxToolError: Error, LocalizedError, Equatable {
     static let envelopeIndexUnavailable = "ENVELOPE_INDEX_UNAVAILABLE"
     static let exclusionsUnresolved = "SMART_MAILBOX_EXCLUSIONS_UNRESOLVED"
     static let nameAmbiguous = "SMART_MAILBOX_NAME_AMBIGUOUS"
+    static let notEditable = "SMART_MAILBOX_NOT_EDITABLE"
     static let accessibilityRequired = "ACCESSIBILITY_REQUIRED"
     static let mailNotFrontmost = "MAIL_NOT_FRONTMOST"
     static let uiNotFound = "UI_NOT_FOUND"
@@ -34,23 +35,28 @@ protocol SmartMailboxMailControl: Sendable {
     func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any]
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func smartMailboxAccessibilityTrusted() async -> Bool
-    func runSmartMailboxGuiScript(_ script: String) async throws -> String
+    /// Runs one GUI script with a deadline of `timeout` seconds. Never retried by callers.
+    func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) async throws -> String
     /// Mail's account list (`list_accounts`); each entry's `id` is the account uuid.
     func listAccounts() async throws -> [[String: Any]]
 }
 
 extension MailController: SmartMailboxMailControl {
-    /// The GUI transport: cancellable osascript with the 90 s GUI deadline.
-    /// A timeout is rephrased: the generic subprocess text talks about saving or sending,
-    /// and here the script was killed before its restore block could run.
-    func runSmartMailboxGuiScript(_ script: String) throws -> String {
+    /// The GUI transport: cancellable osascript with the caller's deadline.
+    /// A timeout is rephrased: the generic subprocess text talks about saving or sending a
+    /// message, and here the script was stopped before its cancel and restore blocks could
+    /// run, possibly after it pressed the editor's default button.
+    func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) throws -> String {
         do {
-            return try runGuiScript(script)
+            return try runGuiScript(script, timeout: timeout)
         } catch MailError.scriptTimedOut(let seconds, _, _) {
             throw MailError.operationFailed(
-                "The smart mailbox GUI script did not return within \(seconds)s and was stopped; "
-                + "it was stopped before it could restore Mail's window, so the viewer's mailbox selection, "
-                + "an expanded Smart Mailboxes section or a viewer window it opened may be left as they are.")
+                "The smart mailbox GUI script did not return within \(seconds)s and was stopped. "
+                + "It was stopped before it could cancel the editor or restore Mail's window: Mail's smart mailbox "
+                + "editor may be left open with partly filled criteria, and should be cancelled by hand in Mail; "
+                + "the sidebar selection, an expanded Smart Mailboxes section or a viewer window it opened "
+                + "may be left as they are. Whether the smart mailbox was created or changed is unknown: "
+                + "check list_smart_mailboxes. Not retrying.")
         }
     }
 }

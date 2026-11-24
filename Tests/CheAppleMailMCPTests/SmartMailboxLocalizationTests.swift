@@ -102,6 +102,42 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         XCTAssertEqual(loc.allSectionTitles(), ["Smart Mailboxes", "Boîtes aux lettres intelligentes"])
     }
 
+    // MARK: - editorLanguages (what the editor script is given)
+
+    func testEditorLanguagesCollapseIdenticalLanguagesIntoOneEntry() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "en_GB": "E", "fr": "F"])
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        XCTAssertEqual(languages.count, 2, "en and en_GB name every item identically")
+        XCTAssertEqual(Set(languages.map { $0.probes.first ?? [] }), [["E-fieldFrom"], ["F-fieldFrom"]])
+    }
+
+    func testEditorLanguagesLeaveOutALanguageMissingAnItem() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "fr": "F", "de": "D"],
+                                                omitting: ["fr": [.qualifierEndsWith], "de": [.sectionTitle]])
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["E-fieldFrom"]],
+                       "a language without an editor item, or without the section title, is not offered")
+
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["fr": "F"], omitting: ["fr": [.unitWeeks]])
+        XCTAssertTrue(try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages().isEmpty)
+    }
+
+    func testEditorLanguageItemsFollowEditorItemsOrder() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E"],
+                                                extraNames: ["en": [.unitDays: "E-days-alt"]])
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        let language = try XCTUnwrap(languages.first)
+        XCTAssertEqual(languages.count, 1)
+        XCTAssertEqual(language.items.count, SmartMailboxUIString.editorItems.count)
+        XCTAssertFalse(SmartMailboxUIString.editorItems.contains(.sectionTitle), "the section title is not a menu entry")
+        for (offset, item) in SmartMailboxUIString.editorItems.enumerated() {
+            let expected = item == .unitDays ? ["E-days-alt", "E-unitDays"] : ["E-\(item)"]
+            XCTAssertEqual(language.items[offset], expected, "\(item)")
+            XCTAssertEqual(item.editorIndex, offset + 1, "indices are 1-based positions in editorItems")
+        }
+        XCTAssertEqual(language.probes, SmartMailboxUIString.languageProbes.map { ["E-\($0)"] })
+    }
+
     /// The installed Mail.app, with the field menu names read live on 2026-11-23 (macOS 27, zh_TW UI).
     func testInstalledMailTraditionalChinese() throws {
         guard FileManager.default.fileExists(atPath: SmartMailboxLocalization.defaultMailAppPath

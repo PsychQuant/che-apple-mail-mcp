@@ -73,6 +73,47 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertEqual(try SmartMailboxCriterion.parse(["field": "has_attachment"]), .hasAttachment)
     }
 
+    // MARK: - Control characters (the editor's text fields cannot hold one)
+
+    private func definitionMessage(_ dict: [String: Any]) -> String {
+        do {
+            _ = try SmartMailboxDefinition.parse(dict)
+            return "accepted"
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    // spec-example: smart-mailboxes / Control character in a value
+    func testControlCharactersAreRefusedNamingTheField() {
+        let fine: [String: Any] = ["field": "from", "qualifier": "contains", "value": "a"]
+        let newline: [String: Any] = ["field": "subject", "qualifier": "contains", "value": "line one\nline two"]
+        let message = definitionMessage(["name": "x", "match": "all", "criteria": [fine, newline]])
+        XCTAssertTrue(message.hasPrefix("INVALID_DEFINITION: criteria[1]: "), message)
+        XCTAssertTrue(message.contains("subject"), message)
+        XCTAssertTrue(message.contains("control character"), message)
+
+        for bad in ["a\tb", "a\rb", "a\u{0}b", "a\u{7F}b", "a\u{85}b", "a\u{1B}b"] {
+            let value: [String: Any] = ["field": "entire_message", "qualifier": "is_equal_to", "value": bad]
+            XCTAssertTrue(definitionMessage(["name": "x", "match": "all", "criteria": [value]])
+                .hasPrefix("INVALID_DEFINITION: criteria[0]: the entire_message value"), bad.debugDescription)
+            let named = definitionMessage(["name": "n" + bad, "match": "all", "criteria": [fine]])
+            XCTAssertEqual(named, "INVALID_DEFINITION: name must not contain a control character (newline and tab included)")
+        }
+        // Checked before trimming: a trailing newline is refused, not silently dropped.
+        XCTAssertTrue(definitionMessage(["name": "x\n", "match": "all", "criteria": [fine]]).contains("control character"))
+        // Not control characters: spaces (including U+00A0 and U+3000), CJK, emoji, combining marks.
+        let ok: [String: Any] = ["field": "subject", "qualifier": "contains", "value": "a b\u{A0}c\u{3000}測試 🙂 e\u{301}"]
+        XCTAssertEqual(definitionMessage(["name": "測試 763 🙂", "match": "all", "criteria": [ok]]), "accepted")
+    }
+
+    func testCriterionErrorsNameThePosition() {
+        let fine: [String: Any] = ["field": "has_attachment"]
+        let bad: [String: Any] = ["field": "account", "qualifier": "is_equal_to", "value": "iCloud"]
+        XCTAssertEqual(definitionMessage(["name": "x", "match": "all", "criteria": [fine, fine, bad]]),
+                       "UNSUPPORTED_CRITERION: criteria[2]: field \"account\" is not supported")
+    }
+
     // MARK: - Definition validation (spec: Validate a smart mailbox definition before any GUI action)
 
     private func definitionCode(_ dict: [String: Any]) -> String {

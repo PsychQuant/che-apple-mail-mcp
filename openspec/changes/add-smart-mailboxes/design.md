@@ -165,7 +165,7 @@
 | `SMART_MAILBOX_NOT_EVALUABLE` | 列信時有條件翻不成 Envelope Index 查詢，或外殼不是標準形狀；訊息列出每一個原因 |
 | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` | 列信時排除條件需要的特殊信箱確認不了 |
 | `ENVELOPE_INDEX_UNAVAILABLE` | 列信時 Envelope Index 開不了（Full Disk Access） |
-| `SMART_MAILBOX_NOT_EDITABLE` | 修改的目標含有本版不支援編輯的條件（整組取代會丟掉它們） |
+| `SMART_MAILBOX_NOT_EDITABLE` | 修改的目標含有本版不支援編輯的條件（整組取代會丟掉它們），或位在智慧型信箱資料夾裡（側邊欄只找區段下第一層的列） |
 | `UNSUPPORTED_CRITERION` | 要求的 `field` 或 `qualifier` 不在封閉清單 |
 | `INVALID_DEFINITION` | 名稱空白、`criteria` 為空或超過 20 筆、值的型別不符 |
 | `ACCESSIBILITY_REQUIRED` | 寫入時沒有 Accessibility |

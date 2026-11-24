@@ -88,6 +88,33 @@ final class SmartMailboxStoreTests: XCTestCase {
         XCTAssertEqual(try SmartMailboxStore(directory: dir.path).list().count, 0)
     }
 
+    // MARK: - listOrEmptyIfAbsent (the snapshot before a create)
+
+    func testAnAbsentPlistIsAnEmptyStoreBeforeACreate() throws {
+        XCTAssertEqual(try SmartMailboxStore(directory: dir.path).listOrEmptyIfAbsent().count, 0, "no file yet")
+        let missingDirectory = dir.appendingPathComponent("never-created").path
+        XCTAssertEqual(try SmartMailboxStore(directory: missingDirectory).listOrEmptyIfAbsent().count, 0)
+
+        try write([mailbox("A", "a", [["Header": "subject", "Expression": "x"]])], "SyncedSmartMailboxes.plist")
+        XCTAssertEqual(try SmartMailboxStore(directory: dir.path).listOrEmptyIfAbsent().map(\.mailbox.id), ["A"])
+    }
+
+    func testOnlyAnAbsentFileIsEmptyOtherFailuresStillThrow() throws {
+        try Data("not a plist".utf8).write(to: dir.appendingPathComponent("SyncedSmartMailboxes.plist"))
+        XCTAssertThrowsError(try SmartMailboxStore(directory: dir.path).listOrEmptyIfAbsent()) { error in
+            XCTAssertEqual((error as? SmartMailboxError)?.code, "SMART_MAILBOX_STORE_UNREADABLE")
+        }
+        try XCTSkipIf(getuid() == 0, "root reads through permission bits")
+        // A directory that cannot be searched: the file's existence is unknown, not "absent".
+        try write([Any](), "SyncedSmartMailboxes.plist")
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: dir.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path) }
+        XCTAssertThrowsError(try SmartMailboxStore(directory: dir.path).listOrEmptyIfAbsent()) { error in
+            XCTAssertEqual((error as? SmartMailboxError)?.code, "SMART_MAILBOX_STORE_UNREADABLE")
+            XCTAssertTrue(error.localizedDescription.contains("Full Disk Access"), error.localizedDescription)
+        }
+    }
+
     func testDefaultDirectoryFollowsMailStoragePath() {
         XCTAssertEqual(SmartMailboxStore.defaultDirectory, EnvelopeIndexReader.mailStoragePath + "/MailData")
     }

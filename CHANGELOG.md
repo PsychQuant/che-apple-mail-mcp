@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Smart mailboxes: list them, list their messages, create and replace them**
+  ([#763](https://github.com/PsychQuant/che-apple-mail-mcp/issues/763)).
+  Mail's AppleScript has no smart mailboxes and the Envelope Index has no rows
+  for them; they exist only in Mail's `SyncedSmartMailboxes.plist` and in
+  Mail's window. Four tools (65 in total):
+  - `list_smart_mailboxes` reads the plist directly (Full Disk Access) and
+    returns each definition. Criteria outside the supported mapping are listed
+    raw with `editable: false`.
+  - `list_smart_mailbox_messages` evaluates a definition as an Envelope Index
+    query and never opens or selects anything in Mail. A smart mailbox it
+    cannot evaluate (an `entire_message` criterion, a raw criterion, a
+    non-standard shape) fails with `SMART_MAILBOX_NOT_EVALUABLE` naming every
+    such criterion, and returns no messages.
+  - `create_smart_mailbox` and `update_smart_mailbox` fill Mail's own smart
+    mailbox editor through Accessibility. Mail comes to the front and the
+    editor is open for several seconds to a few minutes (about 36 s for a
+    create with three criteria, about 50 s for an update); Mail
+    does not quit, and the plist is never written directly. They need
+    Accessibility, Automation and Full Disk Access. Nine criterion fields are
+    supported, a closed list: `from`, `any_recipient`, `subject`,
+    `entire_message`, `date_received`, `date_last_viewed` (only "in the last
+    N days or weeks"), `flagged`, `read_status`, `has_attachment`. Menu entries
+    are chosen by the names Mail's own localization tables give for the
+    interface language, never by position. Every control is read back before
+    the editor is confirmed, and any difference cancels the editor.
+    `update_smart_mailbox` replaces the whole definition, and refuses a target
+    that holds a criterion it cannot write, or whose name another smart
+    mailbox shares.
+  - After confirming, the plist is read back for up to 5 seconds. The result's
+    `verified` is `true`, `false` with a `diff`, or `"pending"` when the store
+    did not show the change in time. Nothing is deleted, reverted or retried
+    in any case; after `"pending"`, a script timeout or malformed script
+    output, check `list_smart_mailboxes` before calling again.
+  - Changes sync through iCloud to the user's other devices. The two writing
+    tools were verified on macOS 27 / Mail V10 only: the editor's add and
+    remove buttons are found by nib identifiers that another Mail version may
+    renumber, in which case the tools stop and cancel instead of guessing.
+    There is no delete tool.
+
 ## [5.0.0] - 2026-11-23
 
 ### Fixed

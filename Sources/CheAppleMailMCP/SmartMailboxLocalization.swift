@@ -94,6 +94,9 @@ struct SmartMailboxLocalization {
         self.tables = tables
     }
 
+    /// The language codes of the criterion table.
+    var languageCodes: [String] { tables[Self.criterionTable].map { Array($0.keys) } ?? [] }
+
     /// Every displayed string the item can have in `language`.
     func names(_ item: SmartMailboxUIString, language: String) throws -> Set<String> {
         let (table, keys) = item.source
@@ -166,6 +169,40 @@ struct SmartMailboxLocalization {
         var result: [SmartMailboxUIString: Set<String>] = [:]
         for item in SmartMailboxUIString.allCases {
             result[item] = (try? names(item, language: language)) ?? []
+        }
+        return result
+    }
+}
+
+extension SmartMailboxUIString {
+    /// The items the editor script can pick, in the order `EditorPlan` indices refer to.
+    static let editorItems: [SmartMailboxUIString] = allCases.filter { $0 != .sectionTitle }
+
+    /// 1-based position in `editorItems` (AppleScript lists are 1-based).
+    var editorIndex: Int { (Self.editorItems.firstIndex(of: self) ?? -1) + 1 }
+}
+
+extension SmartMailboxLocalization {
+    /// The interface languages the editor script can recognise: one entry per distinct way
+    /// of naming the editor. A language missing any item is left out (Mail in that language
+    /// then matches nothing and the script stops); languages that name every item
+    /// identically collapse into one entry.
+    func editorLanguages() -> [SmartMailboxScriptBuilder.EditorPlan.Language] {
+        var seen: Set<[[String]]> = []
+        var result: [SmartMailboxScriptBuilder.EditorPlan.Language] = []
+        for language in languageCodes.sorted() {
+            var all: [[String]] = []
+            var complete = true
+            for item in SmartMailboxUIString.allCases {
+                guard let found = try? names(item, language: language) else { complete = false; break }
+                all.append(found.sorted())
+            }
+            guard complete, seen.insert(all).inserted else { continue }
+            func sorted(_ item: SmartMailboxUIString) -> [String] {
+                ((try? names(item, language: language)) ?? []).sorted()
+            }
+            result.append(.init(probes: SmartMailboxUIString.languageProbes.map(sorted),
+                                items: SmartMailboxUIString.editorItems.map(sorted)))
         }
         return result
     }

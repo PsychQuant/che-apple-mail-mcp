@@ -165,6 +165,10 @@ extension SmartMailboxCriterion {
                   !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw SmartMailboxError.invalidDefinition("\(rawField) needs a non-empty string value")
             }
+            guard !SmartMailboxDefinition.containsControlCharacter(text) else {
+                throw SmartMailboxError.invalidDefinition(
+                    "the \(rawField) value must not contain a control character (newline and tab included)")
+            }
             return .text(field, textQualifier, text)
         }
 
@@ -228,6 +232,10 @@ extension SmartMailboxDefinition {
         guard !name.isEmpty else {
             throw SmartMailboxError.invalidDefinition("name must not be empty")
         }
+        // Checked on the name as given, before trimming: a trailing newline is refused, not dropped.
+        guard !containsControlCharacter(rawName) else {
+            throw SmartMailboxError.invalidDefinition("name must not contain a control character (newline and tab included)")
+        }
         guard let rawMatch = dict["match"] as? String, let match = SmartMailboxMatch(rawValue: rawMatch) else {
             throw SmartMailboxError.invalidDefinition("match must be \"all\" or \"any\"")
         }
@@ -244,10 +252,22 @@ extension SmartMailboxDefinition {
             guard let object = element as? [String: Any] else {
                 throw SmartMailboxError.invalidDefinition("criteria[\(index)] is not an object")
             }
-            criteria.append(try SmartMailboxCriterion.parse(object))
+            do {
+                criteria.append(try SmartMailboxCriterion.parse(object))
+            } catch SmartMailboxError.invalidDefinition(let detail) {
+                throw SmartMailboxError.invalidDefinition("criteria[\(index)]: \(detail)")
+            } catch SmartMailboxError.unsupportedCriterion(let detail) {
+                throw SmartMailboxError.unsupportedCriterion("criteria[\(index)]: \(detail)")
+            }
         }
         return SmartMailboxDefinition(name: name, match: match, includeSent: includeSent,
                                       includeTrash: includeTrash, criteria: criteria)
+    }
+
+    /// Mail's editor text fields cannot hold a control character (Unicode general category
+    /// Cc, which includes newline and tab), so a name or text value with one is refused.
+    static func containsControlCharacter(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     private static func optionalBool(_ value: Any?, _ key: String) throws -> Bool {

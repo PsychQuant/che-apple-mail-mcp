@@ -32,6 +32,12 @@ class CheAppleMailMCPServer {
     /// The `MailData` directory `list_smart_mailboxes` reads; nil in production, where the
     /// store resolves the active `~/Library/Mail/V*/MailData` on each call (#763).
     private let smartMailboxDirectory: String?
+    /// The Mail.app whose loctables name the smart mailbox editor's menu entries; nil in
+    /// production (the installed Mail.app). A test passes a synthetic bundle (#763).
+    private let smartMailboxMailAppPath: String?
+    /// What `create_smart_mailbox` and `update_smart_mailbox` ask of Mail; nil in production
+    /// (`MailController`). A test passes a stand-in so no script can reach Mail (#763).
+    private let smartMailboxControl: (any SmartMailboxMailControl)?
 
     init(databasePath: String = EnvelopeIndexReader.defaultDatabasePath,
          initialSync: Bool = true,
@@ -40,9 +46,13 @@ class CheAppleMailMCPServer {
          accountMapping: [String: String]? = nil,
          vipMailboxesPath: String? = nil,
          messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil,
-         smartMailboxDirectory: String? = nil) async throws {
+         smartMailboxDirectory: String? = nil,
+         smartMailboxMailAppPath: String? = nil,
+         smartMailboxControl: (any SmartMailboxMailControl)? = nil) async throws {
         self.accountMapping = accountMapping
         self.smartMailboxDirectory = smartMailboxDirectory
+        self.smartMailboxMailAppPath = smartMailboxMailAppPath
+        self.smartMailboxControl = smartMailboxControl
         self.messageIDLookupFactory = messageIDLookupFactory
         self.classificationStore = ClassificationPolicyStore(directory: classificationDirectory)
         self.classificationEngine = ClassificationPlanEngine(store: self.classificationStore)
@@ -497,7 +507,7 @@ class CheAppleMailMCPServer {
             // Smart Mailbox Tools (#763)
             Tool(
                 name: "list_smart_mailboxes",
-                description: "List Mail's smart mailboxes, including those inside smart mailbox folders (the folders themselves are not listed). Reads Mail's SyncedSmartMailboxes.plist directly, never AppleScript (Mail's AppleScript has no smart mailboxes), so it needs Full Disk Access; an unreadable or missing store fails with SMART_MAILBOX_STORE_UNREADABLE. Each entry: id, name, match (\"all\"|\"any\"), include_sent, include_trash, editable, unread_count (Mail's stored count, or null), criteria. A criterion in the supported mapping is listed as field, qualifier, value with editable:true; a criterion outside the supported mapping is listed raw (field:null, header, qualifier_raw, expression_raw) with editable:false, and a smart mailbox is editable only when every criterion is.",
+                description: "List Mail's smart mailboxes, including those inside smart mailbox folders (the folders themselves are not listed). Reads Mail's SyncedSmartMailboxes.plist directly, never AppleScript (Mail's AppleScript has no smart mailboxes), so it needs Full Disk Access; an unreadable or missing store fails with SMART_MAILBOX_STORE_UNREADABLE. Each entry: id, name, match (\"all\"|\"any\"), include_sent, include_trash, editable, unread_count (Mail's stored count, or null), in_folder (true when it sits inside a smart mailbox folder; update_smart_mailbox refuses those), criteria. A criterion in the supported mapping is listed as field, qualifier, value with editable:true; a criterion outside the supported mapping is listed raw (field:null, header, qualifier_raw, expression_raw) with editable:false, and a smart mailbox is editable only when every criterion is.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
 
@@ -511,6 +521,63 @@ class CheAppleMailMCPServer {
                         "limit": .object(["type": .string("integer"), "minimum": .int(1), "maximum": .int(500), "description": .string("Maximum number of messages to return, 1-500 (default: 50). Any other value is refused, not clamped.")])
                     ]),
                     "required": .array([.string("id")])
+                ])
+            ),
+
+            Tool(
+                name: "create_smart_mailbox",
+                description: "Create a smart mailbox. This drives Mail's own smart mailbox editor through Accessibility; Mail does not quit and Mail's plist is never written directly. On screen: Mail comes to the front and its editor opens for several seconds to a few minutes (longer with more criteria). Do not use Mail meanwhile. Needs Accessibility (check_accessibility), Automation (check_automation) and Full Disk Access (the store is read before and after). Arguments: name (non-empty, no control characters), match (\"all\" | \"any\"), include_sent and include_trash (default false: messages in Sent / Trash are left out), criteria (1-20). Criterion fields are a closed list of nine. from, any_recipient, subject, entire_message: qualifier contains | does_not_contain | begins_with | ends_with | is_equal_to, value a non-empty string without control characters. date_received, date_last_viewed: qualifier in_last, value {amount: 1-9999, unit: \"days\" | \"weeks\"}. flagged: value true | false, no qualifier. read_status: value \"read\" | \"unread\", no qualifier. has_attachment: neither qualifier nor value. Any other field, qualifier or unit is refused with UNSUPPORTED_CRITERION, any malformed value or unknown argument key with INVALID_DEFINITION, before Mail is touched. Every control is read back before the editor is confirmed; on any difference the editor is cancelled and the call fails with a named error (UI_MISMATCH, UI_NOT_FOUND, LOCALIZATION_UNRESOLVED when Mail's own tables do not name the editor's menu entries for the interface language, MAIL_NOT_FRONTMOST when Mail did not come to the front; ACCESSIBILITY_REQUIRED and SMART_MAILBOX_STORE_UNREADABLE are raised before anything opens). After confirming, Mail's store is read back for up to 5 seconds. Result: id, name, verified. verified true: the stored definition equals the request. verified false: the smart mailbox was created but the stored definition differs; diff lists each difference, and nothing is deleted or reverted. verified \"pending\": the new smart mailbox did not show in the store in time (id is null); it may exist, so check list_smart_mailboxes before calling again, because another call can create a second one. A script timeout or malformed script output also leaves the outcome unknown, and the error says so. Nothing is retried. The change syncs through iCloud to the user's other devices. Verified on macOS 27 / Mail V10 only. There is no delete tool: delete a smart mailbox in Mail.",
+                inputSchema: .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "name": .object(["type": .string("string"), "description": .string("The smart mailbox name: non-empty after trimming, no control characters (newline and tab included)")]),
+                        "match": .object(["type": .string("string"), "enum": .array([.string("all"), .string("any")]), "description": .string("Whether a message must meet all criteria or any of them")]),
+                        "include_sent": .object(["type": .string("boolean"), "description": .string("Include messages in Sent (default: false)")]),
+                        "include_trash": .object(["type": .string("boolean"), "description": .string("Include messages in Trash (default: false)")]),
+                        "criteria": .object([
+                            "type": .string("array"), "minItems": .int(1), "maxItems": .int(20),
+                            "description": .string("1-20 criteria. Each: {field, qualifier?, value?}. Text fields (from, any_recipient, subject, entire_message): qualifier contains | does_not_contain | begins_with | ends_with | is_equal_to, value a non-empty string. Date fields (date_received, date_last_viewed): qualifier in_last, value {amount: 1-9999, unit: days | weeks}. flagged: value true | false. read_status: value read | unread. has_attachment: field only."),
+                            "items": .object([
+                                "type": .string("object"),
+                                "properties": .object([
+                                    "field": .object(["type": .string("string"), "enum": .array([.string("from"), .string("any_recipient"), .string("subject"), .string("entire_message"), .string("date_received"), .string("date_last_viewed"), .string("flagged"), .string("read_status"), .string("has_attachment")])]),
+                                    "qualifier": .object(["type": .string("string"), "enum": .array([.string("contains"), .string("does_not_contain"), .string("begins_with"), .string("ends_with"), .string("is_equal_to"), .string("in_last")]), "description": .string("Text and date fields only")]),
+                                    "value": .object(["description": .string("String (text fields), {amount, unit} (date fields), boolean (flagged), \"read\" | \"unread\" (read_status); omitted for has_attachment")])
+                                ]),
+                                "required": .array([.string("field")])
+                            ])
+                        ])
+                    ]),
+                    "required": .array([.string("name"), .string("match"), .string("criteria")])
+                ])
+            ),
+
+            Tool(
+                name: "update_smart_mailbox",
+                description: "Replace the whole definition of an existing smart mailbox (id from list_smart_mailboxes). This drives Mail's own smart mailbox editor through Accessibility; Mail does not quit and Mail's plist is never written directly. On screen: Mail comes to the front and its editor opens for several seconds to a few minutes (longer with more criteria). Do not use Mail meanwhile. For an update Mail also opens a viewer window when none exists, expands the Smart Mailboxes section of the sidebar when it is collapsed, and selects the smart mailbox there; afterwards it puts the section, the previously selected sidebar row and the window back. Needs Accessibility (check_accessibility), Automation (check_automation) and Full Disk Access (the store is read before and after). Arguments: id, plus the same complete definition as create_smart_mailbox: name (non-empty, no control characters), match (\"all\" | \"any\"), include_sent and include_trash (default false), criteria (1-20). The whole definition is replaced: name, match, both include options and every criterion; a single criterion cannot be added or removed in place. Refused before Mail is touched: SMART_MAILBOX_NOT_FOUND (unknown id); SMART_MAILBOX_NAME_AMBIGUOUS (more than one smart mailbox carries the target's current name, and the sidebar row is found by name); SMART_MAILBOX_NOT_EDITABLE (the target holds a criterion list_smart_mailboxes shows with editable:false; replacing the definition would drop it). Criterion fields are a closed list of nine. from, any_recipient, subject, entire_message: qualifier contains | does_not_contain | begins_with | ends_with | is_equal_to, value a non-empty string without control characters. date_received, date_last_viewed: qualifier in_last, value {amount: 1-9999, unit: \"days\" | \"weeks\"}. flagged: value true | false, no qualifier. read_status: value \"read\" | \"unread\", no qualifier. has_attachment: neither qualifier nor value. Any other field, qualifier or unit is refused with UNSUPPORTED_CRITERION, any malformed value or unknown argument key with INVALID_DEFINITION, before Mail is touched. Every control is read back before the editor is confirmed; on any difference the editor is cancelled and the call fails with a named error (UI_MISMATCH, UI_NOT_FOUND, LOCALIZATION_UNRESOLVED when Mail's own tables do not name the editor's menu entries for the interface language, MAIL_NOT_FRONTMOST when Mail did not come to the front; ACCESSIBILITY_REQUIRED and SMART_MAILBOX_STORE_UNREADABLE are raised before anything opens). After confirming, Mail's store is read back for up to 5 seconds. Result: id, name, verified. verified true: the stored definition equals the request. verified false: the smart mailbox was changed but the stored definition differs; diff lists each difference, and nothing is deleted or reverted. verified \"pending\": the stored definition did not change in time (id is null); it may still change, so check list_smart_mailboxes before calling again. A script timeout or malformed script output also leaves the outcome unknown, and the error says so. Nothing is retried. The result also carries selection_restored:false when the previously selected sidebar row could not be reselected, and ui_restored:false when the section could not be collapsed again or the opened window closed; both are absent otherwise. The change syncs through iCloud to the user's other devices. Verified on macOS 27 / Mail V10 only. There is no delete tool: delete a smart mailbox in Mail.",
+                inputSchema: .object([
+                    "type": .string("object"),
+                    "properties": .object([
+                        "id": .object(["type": .string("string"), "description": .string("The smart mailbox id (MailboxID) from list_smart_mailboxes")]),
+                        "name": .object(["type": .string("string"), "description": .string("The smart mailbox name: non-empty after trimming, no control characters (newline and tab included)")]),
+                        "match": .object(["type": .string("string"), "enum": .array([.string("all"), .string("any")]), "description": .string("Whether a message must meet all criteria or any of them")]),
+                        "include_sent": .object(["type": .string("boolean"), "description": .string("Include messages in Sent (default: false)")]),
+                        "include_trash": .object(["type": .string("boolean"), "description": .string("Include messages in Trash (default: false)")]),
+                        "criteria": .object([
+                            "type": .string("array"), "minItems": .int(1), "maxItems": .int(20),
+                            "description": .string("1-20 criteria. Each: {field, qualifier?, value?}. Text fields (from, any_recipient, subject, entire_message): qualifier contains | does_not_contain | begins_with | ends_with | is_equal_to, value a non-empty string. Date fields (date_received, date_last_viewed): qualifier in_last, value {amount: 1-9999, unit: days | weeks}. flagged: value true | false. read_status: value read | unread. has_attachment: field only."),
+                            "items": .object([
+                                "type": .string("object"),
+                                "properties": .object([
+                                    "field": .object(["type": .string("string"), "enum": .array([.string("from"), .string("any_recipient"), .string("subject"), .string("entire_message"), .string("date_received"), .string("date_last_viewed"), .string("flagged"), .string("read_status"), .string("has_attachment")])]),
+                                    "qualifier": .object(["type": .string("string"), "enum": .array([.string("contains"), .string("does_not_contain"), .string("begins_with"), .string("ends_with"), .string("is_equal_to"), .string("in_last")]), "description": .string("Text and date fields only")]),
+                                    "value": .object(["description": .string("String (text fields), {amount, unit} (date fields), boolean (flagged), \"read\" | \"unread\" (read_status); omitted for has_attachment")])
+                                ]),
+                                "required": .array([.string("field")])
+                            ])
+                        ])
+                    ]),
+                    "required": .array([.string("id"), .string("name"), .string("match"), .string("criteria")])
                 ])
             ),
 
@@ -1884,6 +1951,13 @@ class CheAppleMailMCPServer {
                 store: SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory),
                 reader: indexReader, control: mailController)
             return formatJSON(try await smartMessages.run(id: smartId, limit: smartLimit))
+
+        case "create_smart_mailbox", "update_smart_mailbox":
+            let smartEditor = SmartMailboxEditor(
+                store: SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory),
+                control: smartMailboxControl ?? mailController,
+                mailAppPath: smartMailboxMailAppPath ?? SmartMailboxLocalization.defaultMailAppPath)
+            return formatJSON(try await smartEditor.run(update: invokedTool == "update_smart_mailbox", arguments: arguments))
 
         // Rule Tools
         case "list_rules":

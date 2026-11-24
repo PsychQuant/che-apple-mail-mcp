@@ -131,7 +131,7 @@ final class SmartMailboxToolTests: XCTestCase {
         let expected: [[String: Any]] = [
             [
                 "id": "AAAA-1111", "name": "Work recent", "match": "any",
-                "include_sent": true, "include_trash": false, "editable": true, "unread_count": 4,
+                "include_sent": true, "include_trash": false, "editable": true, "unread_count": 4, "in_folder": false,
                 "criteria": [
                     ["field": "from", "qualifier": "contains", "value": "boss@example.invalid", "editable": true],
                     ["field": "subject", "qualifier": "begins_with", "value": "Re:", "editable": true],
@@ -144,7 +144,7 @@ final class SmartMailboxToolTests: XCTestCase {
             ],
             [
                 "id": "BBBB-2222", "name": "Mixed", "match": "all",
-                "include_sent": false, "include_trash": true, "editable": false, "unread_count": NSNull(),
+                "include_sent": false, "include_trash": true, "editable": false, "unread_count": NSNull(), "in_folder": true,
                 "criteria": [
                     ["field": "from", "qualifier": "contains", "value": "a@example.invalid", "editable": true],
                     ["field": NSNull(), "header": "Priority", "qualifier_raw": "IsGreaterThan",
@@ -177,7 +177,7 @@ final class SmartMailboxToolTests: XCTestCase {
         let decoded = try JSONSerialization.jsonObject(with: Data(text.utf8))
         let expected: [[String: Any]] = [[
             "id": "CCCC-3333", "name": "Odd", "match": "all",
-            "include_sent": true, "include_trash": true, "editable": false, "unread_count": NSNull(),
+            "include_sent": true, "include_trash": true, "editable": false, "unread_count": NSNull(), "in_folder": false,
             "criteria": [["field": NSNull(), "header": "IsVIP", "qualifier_raw": NSNull(),
                           "expression_raw": NSNull(), "editable": false]] as [Any],
         ]]
