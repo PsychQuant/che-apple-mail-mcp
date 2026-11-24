@@ -230,7 +230,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | 工具 | 說明 |
 |------|------|
 | `list_smart_mailboxes` | 從 Mail 的 `SyncedSmartMailboxes.plist` 列出智慧型信箱（含智慧型信箱資料夾裡的），需要 Full Disk Access。不在支援對應表內的條件以原始值列出，`editable: false` |
-| `list_smart_mailbox_messages` | 列出智慧型信箱裡的信。所有條件都能翻譯、且 Mail 確認了排除條件需要的特殊信箱時，用 Envelope Index 求值（`evaluation: "sqlite"`）；否則由 Mail 求值（`evaluation: "mail"`，附 `evaluation_reason`）：需要 Accessibility，會把 Mail 帶到前景、可能開一個檢視器視窗並展開側邊欄的智慧型信箱區段、以名稱選中該智慧型信箱，結束後還原選取與視窗 |
+| `list_smart_mailbox_messages` | 列出智慧型信箱裡的信：把它的定義拿到 Envelope Index 求值（需要 Full Disk Access；Automation 只用來問 Mail 哪些信箱是垃圾郵件、垃圾桶、寄件備份）。不會在 Mail 裡開啟或選取任何東西。無法求值的智慧型信箱以具名錯誤失敗、不回傳任何信：`SMART_MAILBOX_NOT_EVALUABLE`（有 from、any_recipient、subject、date_received、date_last_viewed、flagged、read_status、has_attachment 以外的條件；訊息會列出每一個這樣的條件）、`ENVELOPE_INDEX_UNAVAILABLE`，或 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`（Mail 沒有確認垃圾郵件、垃圾桶、寄件備份信箱）|
 
 </details>
 

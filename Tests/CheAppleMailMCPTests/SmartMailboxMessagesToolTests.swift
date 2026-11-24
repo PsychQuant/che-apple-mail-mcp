@@ -7,9 +7,10 @@ import XCTest
 
 /// add-smart-mailboxes (#763) task 2.3: `list_smart_mailbox_messages` end to end through
 /// `executeToolCall`, over a synthetic `MailData` store and a synthetic Envelope Index. Mail
-/// is replaced by the script seams: the special-mailbox name lookup (list runner), the native
-/// path proof and the GUI evaluation script (script runner, told apart by their text). Every
-/// test counts each kind, so "no Apple Event" and "no GUI script" are asserted, not assumed.
+/// is replaced by the script seams: the special-mailbox name lookup (list runner), the account
+/// list and the native path proof (script runner, told apart by their text). Every script is
+/// counted by kind, including a GUI script (`gui`) and anything unrecognised (`other`), so
+/// "no Apple Event" and "nothing opened or selected in Mail" are asserted, not assumed.
 final class SmartMailboxMessagesToolTests: XCTestCase {
 
     // MARK: - Seams
@@ -18,14 +19,12 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         private let lock = NSLock()
         private var _names = 0, _proofs = 0, _accounts = 0, _gui: [String] = [], _other: [String] = []
         private var _nameScripts: [String] = []
-        /// The GUI script's reply; nil makes the GUI script throw.
-        var guiReply: String?
         var proofFails = false
         var proofMatches = true
         var namesFail = false
         /// Mail's account list (the `list_accounts` wire format); nil makes the read throw.
         var accountsReply: String? = "Alice\u{1F}alice@example.com\u{1F}UUID-A\u{1F}alice@example.com\u{1F}true"
-        /// The GUI script blocks this long before answering (for the timeout test).
+        /// A GUI script blocks this long before failing (for the timeout test).
         var guiDelay: TimeInterval = 0
         var namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Junk", "INBOX"]
 
@@ -35,6 +34,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         var proofs: Int { lock.lock(); defer { lock.unlock() }; return _proofs }
         var gui: [String] { lock.lock(); defer { lock.unlock() }; return _gui }
         var other: [String] { lock.lock(); defer { lock.unlock() }; return _other }
+        /// Every script of any kind.
+        var total: Int { names + accounts + proofs + gui.count + other.count }
 
         func list(_ script: String) throws -> [String] {
             lock.lock(); _names += 1; _nameScripts.append(script); lock.unlock()
@@ -58,8 +59,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
             if script.contains(SmartMailboxScriptBuilder.sidebarOutlineIdentifier) {
                 lock.lock(); _gui.append(script); lock.unlock()
                 if guiDelay > 0 { Thread.sleep(forTimeInterval: guiDelay) }
-                guard let guiReply else { throw MailError.operationFailed("GUI stand-in failed") }
-                return guiReply
+                throw MailError.operationFailed("GUI stand-in: no tool in this file may send a GUI script")
             }
             lock.lock(); _other.append(script); lock.unlock()
             throw MailError.operationFailed("unexpected script")
@@ -91,7 +91,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     /// Mail no longer lists; 6 Outbox of the On My Mac store (`local://UUID-L`). Messages:
     /// 10 alice/inbox, 11 alice/trash, 12 alice/junk, 13 alice/sent, 14 bob/inbox,
     /// 15 alice/inbox (older), 16 alice in UUID-R's inbox, 17 alice in the local Outbox (oldest).
-    private func writeIndex(at path: String) throws {
+    /// `recipients: false` leaves the `recipients` table out, so an any_recipient query fails.
+    private func writeIndex(at path: String, recipients: Bool = true) throws {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         guard sqlite3_open(path, &db) == SQLITE_OK else { throw NSError(domain: "fixture", code: 1) }
@@ -105,8 +106,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
                                    subject INTEGER NOT NULL, date_received INTEGER, mailbox INTEGER NOT NULL,
                                    read INTEGER NOT NULL DEFAULT 0, flagged INTEGER NOT NULL DEFAULT 0,
                                    deleted INTEGER NOT NULL DEFAULT 0, date_last_viewed INTEGER);
-            CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL,
-                                     type INTEGER, position INTEGER);
+            \(recipients ? "CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL, type INTEGER, position INTEGER);" : "")
             CREATE TABLE attachments (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, attachment_id TEXT, name TEXT);
             INSERT INTO mailboxes (ROWID, url) VALUES (1, 'imap://UUID-A/INBOX'), (2, 'imap://UUID-A/Junk'),
                                                       (3, 'imap://UUID-A/Trash'), (4, 'imap://UUID-A/Sent'),
@@ -137,19 +137,18 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     private let fromAlice: [String: Any] = ["Header": "from", "Expression": "alice"]
     private let bodyHello: [String: Any] = ["Header": "Body", "Expression": "hello"]
 
-    private func makeServer(_ mailboxes: [[String: Any]], sectionTitles: Set<String> = ["Smart Mailboxes"]) async throws -> CheAppleMailMCPServer {
+    private func makeServer(_ mailboxes: [[String: Any]], recipients: Bool = true) async throws -> CheAppleMailMCPServer {
         let root = try makeRoot()
         let mailData = root.appendingPathComponent("MailData", isDirectory: true)
         try FileManager.default.createDirectory(at: mailData, withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: mailboxes, format: .binary, options: 0)
             .write(to: mailData.appendingPathComponent("SyncedSmartMailboxes.plist"))
         let index = root.appendingPathComponent("Envelope Index").path
-        try writeIndex(at: index)
+        try writeIndex(at: index, recipients: recipients)
         return try await CheAppleMailMCPServer(
             databasePath: index, initialSync: false,
             classificationDirectory: root.appendingPathComponent("classification", isDirectory: true),
-            accountMapping: ["UUID-A": "Alice"], smartMailboxDirectory: mailData.path,
-            smartMailboxSectionTitles: { sectionTitles })
+            accountMapping: ["UUID-A": "Alice"], smartMailboxDirectory: mailData.path)
     }
 
     private func call(_ server: CheAppleMailMCPServer, _ arguments: [String: Value]) async throws -> [String: Any] {
@@ -172,50 +171,14 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         String(decoding: try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), as: UTF8.self)
     }
 
-    /// A GUI reply in the script's output shape.
-    private func guiReply(status: String = "ok", message: String = "", number: Int = 0,
-                          title: String = "Body hello – 2 messages", visible: Int = 2,
-                          rows: [[String: Any]]? = nil, selectionRestored: Bool = true,
-                          uiRestored: Bool = true) throws -> String {
-        let defaultRows: [[String: Any]] = [
-            ["id": "101", "subject": "Hello", "sender": "Alice <alice@example.com>", "date_received": 1795000000.5,
-             "mailbox": "INBOX", "account": "Alice"],
-            ["id": "102", "subject": "", "sender": "", "date_received": NSNull(), "mailbox": "", "account": ""],
-        ]
-        let payload: [String: Any] = [
-            "version": 1, "status": status, "message": message, "error_number": number, "title": title,
-            "visible_count": visible, "messages": rows ?? (status == "ok" ? defaultRows : []),
-            "selection_restored": selectionRestored, "ui_restored": uiRestored,
-        ]
-        return String(decoding: try JSONSerialization.data(withJSONObject: payload), as: UTF8.self)
-    }
-
     // MARK: - Lookup and arguments
 
     func testAnUnknownIdFailsBeforeAnyScript() async throws {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let message = await callError(server, ["id": .string("NOPE")])
-        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_NOT_FOUND"), message)
-        XCTAssertEqual(mail.names + mail.proofs + mail.gui.count + mail.other.count, 0)
-    }
-
-    func testADuplicateNameOnTheMailPathFailsBeforeAnyScript() async throws {
-        let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Same", criteria: [bodyHello]),
-                                           mailbox("B", "Same", criteria: [fromAlice])])
-        let message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_NAME_AMBIGUOUS"), message)
-        XCTAssertEqual(mail.names + mail.proofs + mail.gui.count + mail.other.count, 0)
-    }
-
-    func testADuplicateNameDoesNotBlockTheSQLitePath() async throws {
-        let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Same", criteria: [fromAlice]),
-                                           mailbox("B", "Same", criteria: [bodyHello])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation"] as? String, "sqlite")
-        XCTAssertEqual(mail.gui.count, 0)
+        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_NOT_FOUND: "), message)
+        XCTAssertEqual(mail.total, 0)
     }
 
     func testLimitOutsideOneToFiveHundredOrNotAnIntegerIsRefused() async throws {
@@ -227,7 +190,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         }
         let missing = await callError(server, [:])
         XCTAssertTrue(missing.hasPrefix("Invalid parameter: id"), missing)
-        XCTAssertEqual(mail.names + mail.proofs + mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.total, 0)
     }
 
     // MARK: - SQLite path
@@ -241,12 +204,12 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10", "15", "17"])
         XCTAssertEqual(result["evaluation"] as? String, "sqlite")
         XCTAssertEqual(result["truncated"] as? Bool, false)
-        XCTAssertNil(result["evaluation_reason"])
+        XCTAssertEqual(Set(result.keys), ["messages", "truncated", "evaluation"])
         XCTAssertEqual(mail.accounts, 1, "one read of Mail's account list")
         XCTAssertEqual(mail.names, 1, "one special-mailbox name lookup: UUID-A only, not UUID-R or the local store")
         XCTAssertTrue(mail.nameScripts.allSatisfy { $0.contains("UUID-A") && !$0.contains("UUID-R") && !$0.contains("UUID-L") })
         XCTAssertEqual(mail.proofs, 1, "one native path proof for the one account")
-        XCTAssertEqual(mail.gui.count, 0)
+        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
 
         let limited = try await call(server, ["id": .string("A"), "limit": .int(1)])
         XCTAssertEqual((limited["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10"])
@@ -264,47 +227,64 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.proofs, 1)
     }
 
-    // MARK: - Mail path
+    // MARK: - A smart mailbox that cannot be evaluated
 
-    // spec-example: smart-mailboxes / Entire-message criterion falls back to Mail
-    func testEntireMessageGoesToMailWithoutAnySpecialMailboxAppleEvent() async throws {
+    private let rawFlaggedStatus: [String: Any] = ["Header": "FlaggedStatus", "Expression": "1"]
+
+    // spec-example: smart-mailboxes / Entire-message criterion is refused
+    func testAnEntireMessageCriterionIsNotEvaluableAndNothingIsAskedOfMail() async throws {
         let mail = await installMail()
-        mail.guiReply = try guiReply(selectionRestored: false)
         let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-        let result = try await call(server, ["id": .string("A"), "limit": .int(1)])
-
-        let expected: [String: Any] = [
-            "evaluation": "mail",
-            "evaluation_reason": "untranslatable criterion: entire_message (the Envelope Index has no message text)",
-            "truncated": true,
-            "count_crosscheck": "passed",
-            "selection_restored": false,
-            "messages": [["id": "101", "subject": "Hello", "sender": "Alice <alice@example.com>",
-                          "date_received": "2026-11-18T11:06:40Z", "mailbox": "INBOX", "account_name": "Alice"]],
-        ]
-        XCTAssertEqual(try canonical(result), try canonical(expected))
-        XCTAssertEqual(mail.names, 0)
-        XCTAssertEqual(mail.proofs, 0)
-        XCTAssertEqual(mail.gui.count, 1)
-        let script = try XCTUnwrap(mail.gui.first)
-        XCTAssertTrue(script.contains("property targetName : \"Body hello\""), script)
-        XCTAssertTrue(script.contains("property sectionTitles : {\"Smart Mailboxes\"}"), script)
-        XCTAssertTrue(script.contains("property fetchLimit : 2"), script)
+        let message = await callError(server, ["id": .string("A"), "limit": .int(1)])
+        XCTAssertEqual(message,
+                       "SMART_MAILBOX_NOT_EVALUABLE: smart mailbox A cannot be evaluated against the Envelope Index: "
+                       + "criteria[0]: entire_message (the Envelope Index has no message text). "
+                       + "The messages of this smart mailbox cannot be listed by this version; Mail shows them in its window.")
+        XCTAssertEqual(mail.total, 0)
     }
 
-    func testAFailedSpecialMailboxProofSendsTheCallToMailWithTheReason() async throws {
+    // spec-example: smart-mailboxes / Every untranslatable criterion is named
+    func testEveryUntranslatableCriterionIsNamedWithItsIndex() async throws {
+        let mail = await installMail()
+        let server = try await makeServer([mailbox("A", "Mixed", criteria: [bodyHello, fromAlice, rawFlaggedStatus])])
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_NOT_EVALUABLE: "), message)
+        XCTAssertTrue(message.contains("criteria[0]: entire_message (the Envelope Index has no message text); "
+                                       + "criteria[2]: header FlaggedStatus. The messages"), message)
+        XCTAssertFalse(message.contains("criteria[1]"), message)
+        XCTAssertFalse(message.contains("non-standard"), "a raw criterion is not also a shape problem: \(message)")
+        XCTAssertEqual(mail.total, 0)
+    }
+
+    func testANonStandardShapeIsNotEvaluable() async throws {
+        let mail = await installMail()
+        // No junk exclusion and no "user criteria" compound: not the shape Mail writes.
+        let odd: [String: Any] = ["MailboxID": "A", "MailboxName": "Odd", "MailboxAllCriteriaMustBeSatisfied": true,
+                                  "MailboxCriteria": [fromAlice]]
+        let server = try await makeServer([odd])
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_NOT_EVALUABLE: "), message)
+        XCTAssertTrue(message.contains("non-standard smart mailbox shape"), message)
+        XCTAssertTrue(message.hasSuffix("cannot be listed by this version; Mail shows them in its window."), message)
+        XCTAssertEqual(mail.total, 0)
+    }
+
+    // MARK: - Exclusions
+
+    /// The whole message of a call whose exclusions were not established.
+    private func unresolved(_ why: String) -> String {
+        "SMART_MAILBOX_EXCLUSIONS_UNRESOLVED: \(why). Listing without the exclusion could include junk, trash or sent "
+            + "messages Mail does not show in this smart mailbox, so nothing was returned."
+    }
+
+    // spec-example: smart-mailboxes / Exclusion mailboxes cannot be established
+    func testAFailedSpecialMailboxProofIsUnresolvedAndReturnsNothing() async throws {
         let mail = await installMail()
         mail.proofFails = true
-        mail.guiReply = try guiReply(title: "From alice – 2 messages")
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation"] as? String, "mail")
-        let reason = try XCTUnwrap(result["evaluation_reason"] as? String)
-        XCTAssertTrue(reason.hasPrefix("special mailboxes unresolved: account UUID-A: "), reason)
-        XCTAssertTrue(reason.contains("proof stand-in failed"), reason)
-        XCTAssertEqual(mail.gui.count, 1)
-        XCTAssertNil(result["selection_restored"])
-        XCTAssertNil(result["ui_restored"])
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: Mail could not confirm the special mailbox paths: proof stand-in failed"))
+        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
     }
 
     /// Relaxation (a): Mail names no junk mailbox for the account, so there is no such mailbox
@@ -317,7 +297,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(result["evaluation"] as? String, "sqlite")
         XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
         XCTAssertEqual(mail.proofs, 1, "trash and sent are still proved")
-        XCTAssertEqual(mail.gui.count, 0)
+        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
     }
 
     /// Relaxation (b): Mail names a junk mailbox the Envelope Index has no row for, so the index
@@ -334,144 +314,85 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     func testACandidateMailDoesNotConfirmIsUnresolved() async throws {
         let mail = await installMail()
         mail.proofMatches = false
-        mail.guiReply = try guiReply(title: "From alice – 2 messages")
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation"] as? String, "mail")
-        XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: account UUID-A: Mail did not confirm exactly one sent mailbox path")
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: Mail did not confirm exactly one sent mailbox path"))
+        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
     }
 
     func testAFailedNameLookupIsUnresolved() async throws {
         let mail = await installMail()
         mail.namesFail = true
-        mail.guiReply = try guiReply(title: "From alice – 2 messages")
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: account UUID-A: special mailbox names unavailable: names stand-in failed")
-        XCTAssertEqual(mail.proofs, 0)
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: special mailbox names unavailable: names stand-in failed"))
+        XCTAssertEqual(mail.proofs + mail.gui.count + mail.other.count, 0)
     }
 
     func testAFailedOrEmptyAccountListIsUnresolved() async throws {
         let mail = await installMail()
-        mail.guiReply = try guiReply(title: "From alice – 2 messages")
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
 
         mail.accountsReply = nil
-        var result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: Mail's account list could not be read: accounts stand-in failed")
+        var message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("Mail's account list could not be read: accounts stand-in failed"))
 
         // An empty list would turn every account into one Mail no longer has and exclude
         // everything, so it is not trusted.
         mail.accountsReply = ""
-        result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: Mail's account list is empty")
-        XCTAssertEqual(mail.names, 0)
-    }
-
-    func testMissingAccessibilityOnTheMailPathRunsNoGUIScript() async throws {
-        let mail = await installMail(accessibility: false)
-        mail.guiReply = try guiReply()
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-        let message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("ACCESSIBILITY_REQUIRED"), message)
+        message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("Mail's account list is empty"))
         XCTAssertEqual(mail.names + mail.proofs + mail.gui.count + mail.other.count, 0)
     }
 
-    func testMalformedGUIOutputIsAnError() async throws {
+    // MARK: - A failed query
+
+    func testAFailedSQLiteQueryIsAnErrorWithNoMessages() async throws {
         let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-        for reply in ["not json", "{\"version\":1}", try guiReply(visible: 5)] {
-            mail.guiReply = reply
-            let message = await callError(server, ["id": .string("A")])
-            XCTAssertTrue(message.contains("malformed"), "\(reply): \(message)")
+        let anyRecipient: [String: Any] = ["Header": "AnyRecipient", "Expression": "alice"]
+        let server = try await makeServer([mailbox("A", "To alice", criteria: [anyRecipient])], recipients: false)
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertTrue(message.hasPrefix("SQLite evaluation of smart mailbox A failed: "), message)
+        XCTAssertTrue(message.contains("recipients"), message)
+        XCTAssertTrue(message.hasSuffix("; no messages were returned."), message)
+        XCTAssertEqual(mail.proofs, 1, "the exclusions were resolved before the query ran")
+        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
+    }
+
+    // MARK: - The GUI transport (kept for the tools that change a smart mailbox)
+
+    func testAGuiScriptTimeoutSaysTheWindowMayNotHaveBeenRestored() async throws {
+        let mail = await installMail(scriptTimeout: 0.3)
+        mail.guiDelay = 1.5
+        do {
+            let output = try await MailController.shared.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.sidebarOutlineIdentifier)
+            XCTFail("expected a timeout, got \(output)")
+        } catch {
+            let message = error.localizedDescription
+            XCTAssertTrue(message.hasPrefix("The smart mailbox GUI script did not return within"), message)
+            XCTAssertTrue(message.contains("may be left as they are"), message)
+            for stale in ["evaluation", "messages were returned", "sending"] {
+                XCTAssertFalse(message.contains(stale), "\(stale): \(message)")
+            }
         }
     }
 
-    func testAScriptFailureCarriesItsCodeAndTheRestoreFlags() async throws {
-        let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-
-        mail.guiReply = try guiReply(status: "error", message: "UI_NOT_FOUND: the smart mailbox row in the sidebar (0 rows)",
-                                     number: -2700, uiRestored: false)
-        var message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("UI_NOT_FOUND: the smart mailbox row"), message)
-        XCTAssertTrue(message.contains("ui_restored: false"), message)
-
-        mail.guiReply = try guiReply(status: "error", message: "MAIL_NOT_FRONTMOST: Mail did not come to the front", number: -2700)
-        message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("MAIL_NOT_FRONTMOST"), message)
-        XCTAssertFalse(message.contains("restored"), message)
-
-        mail.guiReply = try guiReply(status: "error", message: "System Events got an error: not allowed assistive access.",
-                                     number: -25211)
-        message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("ACCESSIBILITY_REQUIRED"), message)
-
-        // -1719 is the generic invalid-index error (a missing element), not a TCC denial.
-        mail.guiReply = try guiReply(status: "error", message: "System Events got an error: Can’t get row 9.",
-                                     number: -1719, selectionRestored: false)
-        message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("AppleScript error (-1719): smart mailbox evaluation in Mail failed"), message)
-        XCTAssertTrue(message.contains("selection_restored: false"), message)
-
-        // -1743 (Automation denied) keeps the Automation guidance scriptFailed renders.
-        mail.guiReply = try guiReply(status: "error", message: "Not authorized to send Apple events to Mail.", number: -1743)
-        message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("AppleScript error (-1743)"), message)
-        XCTAssertTrue(message.contains(AutomationHelp.guidance), message)
-    }
-
-    func testATimeoutSaysTheWindowMayNotHaveBeenRestored() async throws {
-        let mail = await installMail(scriptTimeout: 0.3)
-        mail.guiReply = try guiReply()
-        mail.guiDelay = 1.5
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-        let message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("The smart mailbox evaluation in Mail did not return within"), message)
-        XCTAssertTrue(message.contains("no messages were returned"), message)
-        XCTAssertTrue(message.contains("may be left as they are"), message)
-        XCTAssertFalse(message.contains("sending"), message)
-    }
-
-    func testTheTitleCountMustAgreeWithTheVisibleMessages() async throws {
-        let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
-
-        mail.guiReply = try guiReply(title: "Body hello – 3 messages", selectionRestored: false)
-        let message = await callError(server, ["id": .string("A")])
-        XCTAssertTrue(message.hasPrefix("UI_MISMATCH"), message)
-        XCTAssertTrue(message.contains("selection_restored: false"), message)
-
-        mail.guiReply = try guiReply(title: "Body hello")
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["count_crosscheck"] as? String, "unavailable")
-        XCTAssertEqual(result["truncated"] as? Bool, false)
-    }
-
     // MARK: - Pure pieces
-
-    func testTitleCountParsing() {
-        let parse = SmartMailboxMailEvaluation.titleCount
-        XCTAssertEqual(parse("Work – 12 封郵件", "Work"), 12)
-        XCTAssertEqual(parse("Work – 1,234 messages", "Work"), 1234)
-        XCTAssertEqual(parse("Work – 1\u{202F}234 messages", "Work"), 1234)
-        XCTAssertEqual(parse("Q4-2026 – 7 messages", "Q4-2026"), 7, "digits in the name are not the count")
-        XCTAssertNil(parse("Work", "Work"))
-        XCTAssertNil(parse("Work – no messages", "Work"))
-        XCTAssertNil(parse("Other – 3 messages", "Work"))
-    }
 
     func testTheToolIsRegisteredReadOnlyInTheReadMailTier() throws {
         let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "list_smart_mailbox_messages" })
         XCTAssertEqual(ToolAccess.of("list_smart_mailbox_messages"), .readMail)
         XCTAssertEqual(tool.annotations.readOnlyHint, true)
         let description = tool.description ?? ""
-        for needle in ["evaluation", "Accessibility", "front", "viewer window", "restores", "SQLite"] {
+        for needle in ["SMART_MAILBOX_NOT_FOUND", "SMART_MAILBOX_NOT_EVALUABLE", "ENVELOPE_INDEX_UNAVAILABLE",
+                       "SMART_MAILBOX_EXCLUSIONS_UNRESOLVED", "never opens, selects or changes anything in Mail",
+                       "Full Disk Access", "check_fda", "Automation",
+                       "from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment"] {
             XCTAssertTrue(description.contains(needle), "description lacks \(needle): \(description)")
+        }
+        for stale in ["evaluation_reason", "count_crosscheck", "selection_restored", "ui_restored", "Accessibility",
+                      "viewer window", "evaluation \"mail\"", "UI_NOT_FOUND", "MAIL_NOT_FRONTMOST"] {
+            XCTAssertFalse(description.contains(stale), "description still mentions \(stale): \(description)")
         }
     }
 
@@ -487,24 +408,52 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
         func listAccounts() async throws -> [[String: Any]] { _ = try mail.run("repeat with acc in accounts"); return [] }
-        func runSmartMailboxGuiScript(_ script: String) async throws -> String { try mail.run(script) }
+        func runSmartMailboxGuiScript(_ script: String) async throws -> String {
+            try mail.run(SmartMailboxScriptBuilder.sidebarOutlineIdentifier)
+        }
     }
 
-    func testWithoutAnEnvelopeIndexATranslatableMailboxGoesToMail() async throws {
-        let mail = Mail()
-        mail.guiReply = try guiReply(title: "From alice – 2 messages")
+    private func directTool(_ mailboxes: [[String: Any]], mail: Mail) throws -> SmartMailboxMessages {
         let root = try makeRoot()
-        try PropertyListSerialization.data(fromPropertyList: [mailbox("A", "From alice", criteria: [fromAlice])],
-                                           format: .binary, options: 0)
+        try PropertyListSerialization.data(fromPropertyList: mailboxes, format: .binary, options: 0)
             .write(to: root.appendingPathComponent("SyncedSmartMailboxes.plist"))
-        let tool = SmartMailboxMessages(store: SmartMailboxStore(directory: root.path), reader: nil,
-                                        control: StandIn(mail: mail), sectionTitles: { ["Smart Mailboxes"] })
-        let result = try await tool.run(id: "A", limit: 50)
-        XCTAssertEqual(result["evaluation"] as? String, "mail")
-        XCTAssertEqual(result["evaluation_reason"] as? String,
-                       "special mailboxes unresolved: the Envelope Index is not available (Full Disk Access)")
-        XCTAssertEqual(mail.names + mail.proofs, 0, "no special-mailbox Apple Event without an index")
-        XCTAssertEqual(mail.gui.count, 1)
+        return SmartMailboxMessages(store: SmartMailboxStore(directory: root.path), reader: nil, control: StandIn(mail: mail))
+    }
+
+    private func toolError(_ tool: SmartMailboxMessages, id: String,
+                           file: StaticString = #filePath, line: UInt = #line) async -> SmartMailboxToolError? {
+        do {
+            let result = try await tool.run(id: id, limit: 50)
+            XCTFail("expected an error, got \(result)", file: file, line: line)
+            return nil
+        } catch {
+            XCTAssertTrue(error is SmartMailboxToolError, "\(error)", file: file, line: line)
+            return error as? SmartMailboxToolError
+        }
+    }
+
+    func testWithoutAnEnvelopeIndexTheCallFailsAndNothingIsAskedOfMail() async throws {
+        let mail = Mail()
+        let tool = try directTool([mailbox("A", "From alice", criteria: [fromAlice])], mail: mail)
+        let error = await toolError(tool, id: "A")
+        XCTAssertEqual(error?.code, "ENVELOPE_INDEX_UNAVAILABLE")
+        let message = error?.localizedDescription ?? ""
+        XCTAssertTrue(message.hasPrefix("ENVELOPE_INDEX_UNAVAILABLE: "), message)
+        XCTAssertTrue(message.contains("Full Disk Access"), message)
+        XCTAssertTrue(message.contains("check_fda"), message)
+        XCTAssertTrue(message.contains("no messages were returned"), message)
+        XCTAssertEqual(mail.total, 0, "no Apple Event without an index")
+    }
+
+    /// The order of the checks: an unevaluable definition is reported before the missing index.
+    func testNotEvaluableIsReportedBeforeTheMissingIndex() async throws {
+        let mail = Mail()
+        let tool = try directTool([mailbox("A", "Body hello", criteria: [bodyHello])], mail: mail)
+        let notEvaluable = await toolError(tool, id: "A")
+        XCTAssertEqual(notEvaluable?.code, "SMART_MAILBOX_NOT_EVALUABLE")
+        let notFound = await toolError(tool, id: "NOPE")
+        XCTAssertEqual(notFound?.code, "SMART_MAILBOX_NOT_FOUND")
+        XCTAssertEqual(mail.total, 0)
     }
 
     func testAProofMustConfirmExactlyOneCandidatePerRole() {

@@ -185,7 +185,7 @@ final class SmartMailboxQueryTests: XCTestCase {
         }
     }
 
-    // MARK: - plan: the spec's "evaluation path selection" table
+    // MARK: - plan: the spec's "evaluation outcome" table
 
     func testPlanFromContainsAndFlaggedIsSQLite() {
         let box = mailbox([.text(.from, .contains, "a"), .flagged(true)])
@@ -197,25 +197,24 @@ final class SmartMailboxQueryTests: XCTestCase {
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), .sqlite)
     }
 
-    func testPlanEntireMessageFallsBackToMailNamingTheField() {
+    func testPlanEntireMessageIsNotEvaluableNamingTheCriterion() {
         let box = mailbox([.text(.from, .contains, "a"), .text(.entireMessage, .contains, "b")])
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "untranslatable criterion: entire_message (the Envelope Index has no message text)"))
+                       .notEvaluable(reasons: ["criteria[1]: entire_message (the Envelope Index has no message text)"]))
     }
 
-    func testPlanUnresolvedSpecialMailboxesFallsBackToMail() {
+    func testPlanWithoutExclusionsIsItsOwnOutcome() {
         let box = mailbox([.text(.from, .contains, "a")])
-        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil),
-                       .mail(reason: "special mailboxes unresolved"))
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil), .exclusionsUnresolved)
     }
 
-    func testPlanRawHeaderFallsBackToMailNamingTheHeader() {
+    func testPlanRawHeaderIsNotEvaluableNamingTheHeader() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.editable(.flagged(true)),
                                           .raw(header: "Priority", qualifier: "IsEqualTo", expression: "1")],
                                editable: false)
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "untranslatable criterion: header \"Priority\""))
+                       .notEvaluable(reasons: ["criteria[1]: header Priority"]))
     }
 
     func testPlanRawNestedCompoundNamesItsName() {
@@ -223,38 +222,49 @@ final class SmartMailboxQueryTests: XCTestCase {
                                criteria: [.raw(header: "Compound", qualifier: nil, expression: "today")],
                                editable: false)
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "untranslatable criterion: header \"Compound\" (\"today\")"))
+                       .notEvaluable(reasons: ["criteria[0]: header Compound (\"today\")"]))
     }
 
     func testPlanRawWithoutHeader() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.raw(header: nil, qualifier: nil, expression: nil)], editable: false)
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "untranslatable criterion: header (none)"))
+                       .notEvaluable(reasons: ["criteria[0]: header (none)"]))
     }
 
-    func testPlanFirstUntranslatableCriterionWins() {
+    /// Every untranslatable criterion is named, in plist order, with its index in `criteria`;
+    /// a mailbox with a raw criterion gets no separate shape reason; and an unevaluable
+    /// definition wins over missing exclusions.
+    func testPlanNamesEveryUntranslatableCriterionInPlistOrder() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.editable(.text(.entireMessage, .contains, "x")),
-                                          .raw(header: "Priority", qualifier: nil, expression: nil)],
+                                          .editable(.flagged(true)),
+                                          .raw(header: "FlaggedStatus", qualifier: nil, expression: nil)],
                                editable: false)
-        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil),
-                       .mail(reason: "untranslatable criterion: entire_message (the Envelope Index has no message text)"))
+        let expected = SmartMailboxEvaluationPlan.notEvaluable(reasons: [
+            "criteria[0]: entire_message (the Envelope Index has no message text)",
+            "criteria[2]: header FlaggedStatus",
+        ])
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil), expected)
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), expected)
     }
 
-    func testPlanNonStandardShapeFallsBackToMail() {
+    func testPlanNonStandardShapeIsNotEvaluable() {
         // Every criterion is editable, but the plist did not have the shape Mail writes.
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.editable(.flagged(true))], editable: false)
-        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "non-standard smart mailbox shape"))
+        let expected = SmartMailboxEvaluationPlan.notEvaluable(reasons: [
+            "non-standard smart mailbox shape (the plist is not the shape Mail writes, so its outer structure is unknown)",
+        ])
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), expected)
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil), expected, "the shape wins over missing exclusions")
     }
 
     func testPlanNoCriteriaIsNonStandard() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [], editable: false)
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
-                       .mail(reason: "non-standard smart mailbox shape"))
+                       .notEvaluable(reasons: [SmartMailboxQuery.nonStandardReason]))
     }
 
     // MARK: - from

@@ -1,13 +1,13 @@
 import Foundation
 import SQLite3
 
-// add-smart-mailboxes (#763) task 2.2: decide how a smart mailbox's messages are
-// evaluated, and evaluate it against the Envelope Index when that is possible.
+// add-smart-mailboxes (#763) task 2.2: decide whether a smart mailbox's messages can be
+// evaluated against the Envelope Index, and evaluate it when they can.
 //
-// design.md, "Evaluate smart mailbox messages in SQLite first and fall back to Mail":
-// only the closed list of translatable fields is translated. Anything else goes to
-// Mail. Mail itself silently treats an unsupported qualifier as "contains"; this
-// translation never does (spec: "SHALL NOT substitute contains").
+// Only the closed list of translatable fields is translated; a smart mailbox with any
+// other criterion is not evaluated at all. Mail itself silently treats an unsupported
+// qualifier as "contains"; this translation never does (spec: "SHALL NOT substitute
+// contains").
 
 /// The Envelope Index `mailboxes.ROWID`s that the standard exclusions remove.
 public struct SmartMailboxExclusionMailboxes: Sendable {
@@ -28,10 +28,16 @@ public struct SmartMailboxExclusionMailboxes: Sendable {
 }
 
 public enum SmartMailboxEvaluationPlan: Equatable, Sendable {
-    /// Every criterion is translatable and the exclusions resolved.
+    /// Every criterion is translatable, the mailbox has the standard shape and the
+    /// exclusions are resolved.
     case sqlite
-    /// `reason` names the first criterion or condition that forced the fallback.
-    case mail(reason: String)
+    /// The definition itself cannot be evaluated against the Envelope Index. `reasons`
+    /// has one entry per untranslatable criterion, in plist order, each starting with
+    /// `criteria[<0-based index>]: `; a mailbox whose criteria are all translatable but
+    /// whose shape is not the one Mail writes has the single shape reason. Never empty.
+    case notEvaluable(reasons: [String])
+    /// The definition is evaluable, but no exclusion mailboxes were given.
+    case exclusionsUnresolved
 }
 
 public enum SmartMailboxQuery {
@@ -41,38 +47,44 @@ public enum SmartMailboxQuery {
         .from, .anyRecipient, .subject, .dateReceived, .dateLastViewed, .flagged, .readStatus, .hasAttachment,
     ]
 
-    static let entireMessageReason = "untranslatable criterion: entire_message (the Envelope Index has no message text)"
-    static let unresolvedReason = "special mailboxes unresolved"
-    static let nonStandardReason = "non-standard smart mailbox shape"
+    static let entireMessageReason = "entire_message (the Envelope Index has no message text)"
+    static let nonStandardReason =
+        "non-standard smart mailbox shape (the plist is not the shape Mail writes, so its outer structure is unknown)"
 
-    /// Chooses the evaluation path. Checks, in this order: each criterion in plist order
-    /// (the first raw or untranslatable one names the reason), then the exclusion
-    /// mailboxes, then the mailbox's shape (`editable` false with every criterion editable
-    /// means the plist was not the shape Mail writes, so its outer structure is unknown).
+    /// Decides whether `mailbox` can be evaluated against the Envelope Index. Checks, in
+    /// this order:
+    ///
+    /// 1. Every criterion, in plist order: each raw or untranslatable one adds
+    ///    `criteria[<index>]: <reason>` (the index is the criterion's position in
+    ///    `mailbox.criteria`, which is what `list_smart_mailboxes` shows).
+    /// 2. The mailbox's shape, when step 1 found nothing: `editable` false with every
+    ///    criterion editable means the plist was not the shape Mail writes.
+    /// 3. The exclusion mailboxes: nil is `.exclusionsUnresolved`.
     public static func plan(for mailbox: SmartMailbox,
                             exclusions: SmartMailboxExclusionMailboxes?) -> SmartMailboxEvaluationPlan {
-        for listed in mailbox.criteria {
-            if let reason = untranslatableReason(listed) { return .mail(reason: reason) }
+        var reasons: [String] = []
+        for (index, listed) in mailbox.criteria.enumerated() {
+            if let reason = untranslatableReason(listed) { reasons.append("criteria[\(index)]: \(reason)") }
         }
-        guard exclusions != nil else { return .mail(reason: unresolvedReason) }
-        guard mailbox.editable else { return .mail(reason: nonStandardReason) }
+        if reasons.isEmpty, !mailbox.editable { reasons.append(nonStandardReason) }
+        guard reasons.isEmpty else { return .notEvaluable(reasons: reasons) }
+        guard exclusions != nil else { return .exclusionsUnresolved }
         return .sqlite
     }
 
+    /// Why one criterion cannot be translated, or nil when it can.
     static func untranslatableReason(_ listed: SmartMailboxListedCriterion) -> String? {
         switch listed {
         case .raw(let header, _, let expression):
-            guard let header else { return "untranslatable criterion: header (none)" }
+            guard let header else { return "header (none)" }
             // A nested compound (for example "is today") is identified by its name.
             if header == "Compound", let expression {
-                return "untranslatable criterion: header \"Compound\" (\"\(expression)\")"
+                return "header Compound (\"\(expression)\")"
             }
-            return "untranslatable criterion: header \"\(header)\""
+            return "header \(header)"
         case .editable(let criterion):
             if criterion.field == .entireMessage { return entireMessageReason }
-            guard translatableFields.contains(criterion.field) else {
-                return "untranslatable criterion: \(criterion.field.rawValue)"
-            }
+            guard translatableFields.contains(criterion.field) else { return criterion.field.rawValue }
             return nil
         }
     }
@@ -213,7 +225,7 @@ extension SmartMailboxQuery {
         var bindings: [SmartMailboxBinding] = []
         for listed in mailbox.criteria {
             if let reason = untranslatableReason(listed) {
-                throw MailSQLiteError.queryFailed("smart mailbox \(mailbox.id): \(reason)")
+                throw MailSQLiteError.queryFailed("smart mailbox \(mailbox.id): untranslatable criterion: \(reason)")
             }
             guard case .editable(let criterion) = listed else { continue }  // unreachable: raw has a reason
             let part = try condition(criterion, now: now, calendar: calendar)
@@ -241,8 +253,9 @@ extension EnvelopeIndexReader {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
         // Enforce the precondition: a non-standard shape has every criterion translatable
         // but an unknown outer structure, and evaluating it here would be silently wrong.
-        if case .mail(let reason) = SmartMailboxQuery.plan(for: mailbox, exclusions: exclusions) {
-            throw MailSQLiteError.queryFailed("smart mailbox \(mailbox.id) needs Mail evaluation: \(reason)")
+        if case .notEvaluable(let reasons) = SmartMailboxQuery.plan(for: mailbox, exclusions: exclusions) {
+            throw MailSQLiteError.queryFailed(
+                "smart mailbox \(mailbox.id) cannot be evaluated in SQLite: \(reasons.joined(separator: "; "))")
         }
         let limit = min(max(limit, 1), SmartMailboxQuery.maxLimit)
         let (whereSQL, bindings) = try SmartMailboxQuery.whereClause(mailbox, exclusions: exclusions,

@@ -315,7 +315,7 @@ reply_email(
 | Tool | Description |
 |------|-------------|
 | `list_smart_mailboxes` | List smart mailboxes (including those in smart mailbox folders) from Mail's `SyncedSmartMailboxes.plist`; needs Full Disk Access. Criteria outside the supported mapping are listed raw with `editable: false` |
-| `list_smart_mailbox_messages` | List the messages in a smart mailbox. Evaluated against the Envelope Index (`evaluation: "sqlite"`) when every criterion is translatable and Mail confirms the special mailboxes the exclusions need; otherwise Mail evaluates it (`evaluation: "mail"`, with `evaluation_reason`): needs Accessibility, brings Mail to the front, may open a viewer window and expand the Smart Mailboxes sidebar section, selects the smart mailbox by name, and restores the selection and window afterwards |
+| `list_smart_mailbox_messages` | List the messages in a smart mailbox by evaluating its definition against the Envelope Index (needs Full Disk Access; Automation is used only to ask Mail which mailboxes are junk, trash and sent). It never opens or selects anything in Mail. A smart mailbox it cannot evaluate fails with a named error and returns no messages: `SMART_MAILBOX_NOT_EVALUABLE` (a criterion other than from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment; every such criterion is named), `ENVELOPE_INDEX_UNAVAILABLE`, or `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` (Mail did not establish the junk / trash / sent mailboxes) |
 
 </details>
 

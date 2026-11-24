@@ -32,9 +32,6 @@ class CheAppleMailMCPServer {
     /// The `MailData` directory `list_smart_mailboxes` reads; nil in production, where the
     /// store resolves the active `~/Library/Mail/V*/MailData` on each call (#763).
     private let smartMailboxDirectory: String?
-    /// The smart mailbox sidebar section titles `list_smart_mailbox_messages` looks for when
-    /// Mail evaluates; nil in production, where they come from Mail's own loctable (#763).
-    private let smartMailboxSectionTitles: (@Sendable () throws -> Set<String>)?
 
     init(databasePath: String = EnvelopeIndexReader.defaultDatabasePath,
          initialSync: Bool = true,
@@ -43,11 +40,9 @@ class CheAppleMailMCPServer {
          accountMapping: [String: String]? = nil,
          vipMailboxesPath: String? = nil,
          messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil,
-         smartMailboxDirectory: String? = nil,
-         smartMailboxSectionTitles: (@Sendable () throws -> Set<String>)? = nil) async throws {
+         smartMailboxDirectory: String? = nil) async throws {
         self.accountMapping = accountMapping
         self.smartMailboxDirectory = smartMailboxDirectory
-        self.smartMailboxSectionTitles = smartMailboxSectionTitles
         self.messageIDLookupFactory = messageIDLookupFactory
         self.classificationStore = ClassificationPolicyStore(directory: classificationDirectory)
         self.classificationEngine = ClassificationPlanEngine(store: self.classificationStore)
@@ -508,7 +503,7 @@ class CheAppleMailMCPServer {
 
             Tool(
                 name: "list_smart_mailbox_messages",
-                description: "List the messages a smart mailbox (by id from list_smart_mailboxes) contains. Two paths; the result's evaluation field says which ran. evaluation \"sqlite\": when every criterion is translatable (from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment) and the special mailboxes the exclusions need are established for every account (junk, plus trash / sent when the smart mailbox excludes them, each confirmed by Mail; a role Mail has no mailbox for excludes nothing; every mailbox of an account Mail no longer lists is excluded; On My Mac mailboxes are kept), the definition is evaluated against the Envelope Index (Full Disk Access); this asks Mail for its account list plus up to two short read-only AppleScript questions per account. evaluation \"mail\": otherwise (an entire_message criterion, a criterion outside the supported mapping, an unconfirmed special mailbox, or a failed SQLite read) Mail evaluates it, and evaluation_reason names why. The Mail path needs Accessibility (ACCESSIBILITY_REQUIRED otherwise, nothing opened) and drives Mail's window: it brings Mail to the front (MAIL_NOT_FRONTMOST if Mail does not come to the front within 2 seconds; no menu is pressed), may open a viewer window, may expand the Smart Mailboxes section of the sidebar, selects the smart mailbox by name, reads the messages Mail shows, and then restores the previous mailbox selection, collapses the section and closes the window it opened; a restore step that fails is reported as selection_restored: false or ui_restored: false. Mail evaluation refuses a smart mailbox whose name is shared with another (SMART_MAILBOX_NAME_AMBIGUOUS) and fails with UI_NOT_FOUND when the sidebar row is not found (smart mailboxes inside a smart mailbox folder are not found) and UI_MISMATCH when the viewer does not show it or its title count disagrees with the visible messages (count_crosscheck: \"passed\" or \"unavailable\" when the title has no count). Result: messages, truncated, evaluation, evaluation_reason (Mail path). SQLite rows have the list_emails shape plus date_received (ISO 8601), mailbox (path) and account_name; Mail rows have id, subject, sender, date_received (ISO 8601 or null), mailbox (Mail's mailbox name, not its path) and account_name. limit: 1-500, default 50; any other value is refused. Unknown id: SMART_MAILBOX_NOT_FOUND.",
+                description: "List the messages a smart mailbox (by id from list_smart_mailboxes) contains, by evaluating its definition against the Envelope Index. That is the only path: this tool never opens, selects or changes anything in Mail, and a smart mailbox it cannot evaluate fails with a named error and returns no messages. Translatable criteria (closed list): from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment. Named failures, checked in this order: SMART_MAILBOX_NOT_FOUND (unknown id); SMART_MAILBOX_NOT_EVALUABLE (a criterion outside that list, such as entire_message or one list_smart_mailboxes shows raw, or a smart mailbox without the standard shape; the message names every such criterion as criteria[<0-based index>] with its reason; Mail is not asked anything; Mail shows these messages in its window); ENVELOPE_INDEX_UNAVAILABLE (the index could not be opened: grant Full Disk Access, see check_fda); SMART_MAILBOX_EXCLUSIONS_UNRESOLVED (Mail did not establish which mailboxes are junk, trash or sent, so a listing could include messages Mail does not show). A failed SQLite read is also an error, never a partial list. Needs Full Disk Access. Uses Automation only to ask Mail which mailboxes are junk, trash and sent: its account list plus up to two short read-only AppleScript questions per account. Exclusions: junk always, plus trash / sent when the smart mailbox excludes them, each confirmed by Mail; a role Mail has no mailbox for excludes nothing; every mailbox of an account Mail no longer lists is excluded; On My Mac mailboxes are kept. Result: messages (the list_emails shape plus date_received (ISO 8601 or null), mailbox (path) and account_name), newest first; truncated; evaluation (always \"sqlite\"). limit: 1-500, default 50; any other value is refused.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -1875,7 +1870,7 @@ class CheAppleMailMCPServer {
             let vips = try await mailController.listVIPSenders()
             return formatJSON(vips)
 
-        // Smart Mailbox Tools (#763): plist store only; there is no AppleScript fallback.
+        // Smart Mailbox Tools (#763): the plist store and the Envelope Index; Mail's AppleScript has no smart mailboxes.
         case "list_smart_mailboxes":
             let store = SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory)
             return formatJSON(try store.list().map(SmartMailboxJSON.listed))
@@ -1885,10 +1880,9 @@ class CheAppleMailMCPServer {
                 throw MailError.invalidParameter("id is required (a smart mailbox id from list_smart_mailboxes)")
             }
             let smartLimit = try SmartMailboxMessages.limit(from: arguments["limit"])
-            let smartTitles = smartMailboxSectionTitles ?? { try SmartMailboxLocalization().allSectionTitles() }
             let smartMessages = SmartMailboxMessages(
                 store: SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory),
-                reader: indexReader, control: mailController, sectionTitles: smartTitles)
+                reader: indexReader, control: mailController)
             return formatJSON(try await smartMessages.run(id: smartId, limit: smartLimit))
 
         // Rule Tools
