@@ -1,0 +1,99 @@
+# 存取路徑（Path 0–4）：討論與設計時用的共同名稱
+
+## 規則
+
+這個 server 碰到郵件資料的方式只有下列五條路徑。討論、issue、spec、design 與 commit 訊息裡，
+用「Path N」指稱做法，不要每次重新描述。這是封閉列舉，**只有這五條，不得依性質相似類推第六條**；
+出現放不進任何一條的做法時，先改本檔再實作。
+
+| Path | 做法 | 碰到什麼 | 需要的權限 |
+|---|---|---|---|
+| **0** | 直接讀寫本機底層 | Envelope Index（SQLite）、`.emlx`、Mail 的 plist | Full Disk Access |
+| **1** | Mail 的 AppleScript 字典 | 送 Apple Event 給 Mail，由 Mail 自己讀寫 | Automation |
+| **2** | 操作 Mail 的介面 | 經 System Events 與 Accessibility 按選單、填欄位、貼上 | Accessibility ＋ Automation |
+| **3** | 交給系統開啟 | `mailto:` 經 LaunchServices，開出 Mail 的撰寫視窗 | 無 |
+| **4** | 不經 Mail、直接對伺服器 | IMAP 與 SMTP 連線 | 伺服器自己的 keychain 項目、網路 |
+
+編號由近到遠：Path 0 離本機資料最近，Path 4 完全不經過這台機器上的 Mail。編號不是優先順序，
+選哪一條看下面兩節。
+
+## 每條路徑現在用在哪裡
+
+- **Path 0**
+  - 讀：所有讀取工具的預設路徑（`r-must-direct-db.md` 的 R 清單），包括 `list_smart_mailboxes`
+    （plist）與 `list_smart_mailbox_messages`（Envelope Index）。
+  - 寫：只有一處，`create_draft` 的 opt-in 直接寫入（`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`）。
+    這是 `r-must-direct-db.md` 記載的唯一例外，保證見 `direct-write-transaction-safety.md`。
+- **Path 1**
+  - 寫：標記、旗標、搬移、複製、刪除、信箱與規則的建立刪除、收信與同步。
+  - 讀：只在 Path 0 讀不到的地方，各自記在 `r-must-direct-db.md` 的例外段（特殊信箱的辨識、
+    `list_drafts` 的草稿匣辨識、`classify_emails` 的信件來源、EWS 帳號）。
+  - 直接寫入草稿之後，觸發 Mail 上傳的已讀切換也是 Path 1。
+- **Path 2**
+  - 寫信：`compose_email`、`create_draft`、`update_draft`、`reply_email`、`forward_email` 的內文都由
+    Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
+  - 智慧型信箱：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯視窗（#763）。
+- **Path 3**
+  - `open_mailto`：只開出撰寫視窗，存檔與寄出由使用者自己做。
+  - `compose_email` 與 `create_draft` 的第一步也是 Path 3（開出視窗），之後的操作是 Path 2。
+- **Path 4**
+  - `send_draft`、`append_draft`（`direct-transport.md`）。
+
+一個工具可以依序用到不只一條路徑。描述時把每一步各自標出來，例如「Path 3 開視窗，Path 2 貼上內文」，
+不要只標其中一條。
+
+不屬於這五條的：`get_mail_log_events` 讀的是 macOS unified log 裡 Mail 寫的**事件**，不是郵件狀態，
+不能當狀態來源（`r-must-direct-db.md`），所以不編號。
+
+## 讀取選哪一條
+
+1. **先 Path 0。** 讀取一律先走 Path 0（`r-must-direct-db.md`）。
+2. **Path 0 沒有這份資料時才用 Path 1**，並把原因記進 `r-must-direct-db.md` 的例外段。
+3. **讀取不用 Path 2。** 目前沒有任何讀取走 Path 2，要加之前先改本檔與 `r-must-direct-db.md`。
+   #763 曾規劃用 Path 2 選中智慧型信箱、再用 Path 1 讀內容，實測 Path 1 讀不出來
+   （`visible messages` 回 -10000），所以改成只用 Path 0、翻不出的條件具名拒絕。
+
+## 寫入選哪一條
+
+寫入沒有單一的預設，依「誰擁有這份資料」決定：
+
+- **Mail 擁有、而且字典裡有對應動作** → Path 1。
+- **Mail 擁有、但字典裡沒有對應物件或動作，或字典的動作會產生錯誤結果** → Path 2。
+  智慧型信箱在字典裡沒有物件；信件內文經字典注入會被包成引文（`compose-wrapper-free.md`）。
+- **Path 0 的寫入不得新增。** 現有的一處是以實驗證據換來的例外；要加第二處，先拿出同等的證據、
+  寫進 `r-must-direct-db.md`，不得拿現有那一處當前例。
+- **Path 4 只限設定過的帳號**，而且沒有退回其他路徑的後路（`direct-transport.md`）。
+
+## 每條路徑壞掉時的樣子
+
+選路徑時把失敗的方式一起算進去：
+
+| Path | 典型的失敗 | 看得見嗎 |
+|---|---|---|
+| 0（讀） | 沒有 Full Disk Access、資料還沒寫進索引 | 看得見：具名錯誤；索引落後時結果可能少幾筆 |
+| 0（寫） | 與 Mail 的狀態分岔 | **安靜**，所以只留一處、保證寫死 |
+| 1 | 沒有 Automation（-1743）、Mail 不回應、逾時 | 看得見；逾時後結果未知（`timeout-outcome-boundary.md`） |
+| 2 | 沒有 Accessibility、Mail 不在前景、介面改版後找不到元素、使用者同時在操作 | 看得見，但會打斷使用者；逾時後畫面可能停在半途 |
+| 3 | 網址過長、不能帶附件 | 看得見：事前拒絕 |
+| 4 | 連線中斷、伺服器拒絕 | 看得見；送出之後斷線的結果未知 |
+
+Path 2 的每一步都要讀回比對，失敗時取消並還原畫面；它的實測只能動測試用的資料，
+而且要先確認使用者沒有在操作 Mail。
+
+## 為什麼
+
+同一件事在這個專案常有兩三種做法，各自的權限、速度與壞掉的方式都不同。沒有共同的名稱時，
+每次討論都要重新描述一次，容易把「用 AppleScript」說成一件事，實際上 Path 1（問 Mail）與
+Path 2（操作介面）的代價差很多。維護者在 2026-11-24 討論 #763 的列信做法時提出要分成幾條路徑，
+並指定 Path 0 是直接修改底層；其餘四條的分法由實作者依現有做法擬定，維護者同意。
+
+## 相關
+
+- `r-must-direct-db.md`：讀取的預設與例外、Path 0 寫入的唯一例外
+- `direct-write-transaction-safety.md`：Path 0 寫入的保證
+- `compose-wrapper-free.md`：寫信為什麼走 Path 3 與 Path 2
+- `direct-transport.md`：Path 4 的保證
+- `timeout-outcome-boundary.md`：Path 1 與 Path 2 逾時之後能說什麼
+
+本規則只放在本 repo 的 `.claude/rules/`，不複製到 `plugin/rules/` 或全域鏡像：它約束的是維護者
+怎麼設計與討論，不是呼叫端怎麼使用這個 MCP。
