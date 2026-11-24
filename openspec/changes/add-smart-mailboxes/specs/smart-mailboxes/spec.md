@@ -65,7 +65,12 @@ The server SHALL convert between the criterion model and the plist using exactly
 
 ### Requirement: Validate a smart mailbox definition before any GUI action
 
-`create_smart_mailbox` and `update_smart_mailbox` SHALL validate the whole definition before activating Mail. The name SHALL be non-empty after trimming, `criteria` SHALL contain 1 to 20 entries, and `match` SHALL be `"all"` or `"any"`. `include_sent` and `include_trash` SHALL default to false when omitted. A failed validation SHALL return `INVALID_DEFINITION` or `UNSUPPORTED_CRITERION` and SHALL NOT activate Mail.
+`create_smart_mailbox` and `update_smart_mailbox` SHALL validate the whole definition before activating Mail. The name SHALL be non-empty after trimming, `criteria` SHALL contain 1 to 20 entries, and `match` SHALL be `"all"` or `"any"`. The name and every text value SHALL NOT contain a control character (Unicode general category Cc, which includes newline and tab), because the editor's text fields cannot hold one. `include_sent` and `include_trash` SHALL default to false when omitted. A failed validation SHALL return `INVALID_DEFINITION` or `UNSUPPORTED_CRITERION` and SHALL NOT activate Mail.
+
+#### Scenario: Control character in a value
+
+- **WHEN** `create_smart_mailbox` is called with a `subject contains` criterion whose value contains a newline
+- **THEN** the call fails with `INVALID_DEFINITION` naming the criterion, and Mail is not activated
 
 #### Scenario: Too many criteria
 
@@ -130,7 +135,12 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 ### Requirement: Select a smart mailbox in the sidebar and restore the window state
 
-Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that the window title begins with the target name and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it and close the viewer window if it opened it. When the restore fails the result SHALL carry `ui_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that the window title begins with the target name and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label, and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+
+#### Scenario: Existing viewer with one selected row
+
+- **WHEN** a viewer window exists with one mailbox selected in the sidebar and the Smart Mailboxes section is expanded
+- **THEN** after the edit the server reselects that row and the result carries neither `selection_restored: false` nor `ui_restored: false`
 
 #### Scenario: Collapsed section and no viewer window
 
