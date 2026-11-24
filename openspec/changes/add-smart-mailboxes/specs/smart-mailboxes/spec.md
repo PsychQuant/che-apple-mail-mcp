@@ -149,12 +149,17 @@ Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in
 
 ### Requirement: Read back the plist after every write
 
-After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. For a create it SHALL look for a MailboxID absent before the write whose name matches; for an update it SHALL look at the same MailboxID. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"` and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
+After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"` and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
 
 #### Scenario: Stored definition differs
 
 - **WHEN** after a create the stored entry's second criterion has a different qualifier from the request
 - **THEN** the result carries `verified: false` and a `diff` naming that criterion, and the smart mailbox is kept
+
+#### Scenario: Update read before Mail has written
+
+- **WHEN** after an update the first read still shows the definition that was stored before the write, and a later read within 5 seconds shows the requested definition
+- **THEN** the result carries `verified: true`, not a `diff` against the old definition
 
 #### Scenario: Plist not updated within the limit
 
