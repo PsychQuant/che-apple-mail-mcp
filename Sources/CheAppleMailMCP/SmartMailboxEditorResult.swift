@@ -103,7 +103,7 @@ struct SmartMailboxEditorScriptResult: Equatable {
     /// The error for a script that failed without confirming the editor.
     var failure: Error {
         for code in [SmartMailboxToolError.uiNotFound, SmartMailboxToolError.uiMismatch,
-                     SmartMailboxToolError.mailNotFrontmost] where message.hasPrefix(code + ": ") {
+                     SmartMailboxToolError.mailNotFrontmost, SmartMailboxToolError.mailBusy] where message.hasPrefix(code + ": ") {
             return SmartMailboxToolError(code: code, detail: String(message.dropFirst(code.count + 2)) + " " + aftermath)
         }
         let localization = SmartMailboxLocalizationError(detail: "").code

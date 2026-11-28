@@ -738,7 +738,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
                            "contains | does_not_contain | begins_with | ends_with | is_equal_to",
                            "date_received, date_last_viewed", "in_last", "amount: 1-9999", "flagged", "read_status",
                            "has_attachment", "UNSUPPORTED_CRITERION", "INVALID_DEFINITION", "UI_MISMATCH", "UI_NOT_FOUND",
-                           "LOCALIZATION_UNRESOLVED", "MAIL_NOT_FRONTMOST", "ACCESSIBILITY_REQUIRED",
+                           "LOCALIZATION_UNRESOLVED", "MAIL_NOT_FRONTMOST", "MAIL_BUSY", "ACCESSIBILITY_REQUIRED",
                            "verified true", "verified false", "verified \"pending\"", "list_smart_mailboxes",
                            "nothing is deleted or reverted", "iCloud", "macOS 27 / Mail V10 only", "There is no delete tool"] {
                 XCTAssertTrue(description.contains(needle), "\(name) lacks \(needle): \(description)")

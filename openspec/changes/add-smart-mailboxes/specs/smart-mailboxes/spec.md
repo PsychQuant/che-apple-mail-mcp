@@ -102,12 +102,17 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 ### Requirement: Create a smart mailbox through Mail's editor
 
-`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail is not frontmost within 2 seconds of requesting it, the call SHALL fail with `MAIL_NOT_FRONTMOST` without pressing any menu item. When the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, the server SHALL search both places for an open panel and press its cancel button.
+`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before bringing Mail forward and before pressing any menu item. The server SHALL NOT send any keyboard event while filling the editor; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not frontmost within 2 seconds of requesting it, the call SHALL fail with `MAIL_NOT_FRONTMOST` without pressing any menu item. When the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, the server SHALL search both places for an open panel and press its cancel button.
 
 #### Scenario: Panel opens as a standalone window
 
 - **WHEN** Mail has no viewer window and the new-smart-mailbox menu item is pressed
 - **THEN** the server finds the panel as a standalone window and fills it the same way as a sheet
+
+#### Scenario: Another Mail window is open
+
+- **WHEN** Mail has a window in which a message is being written
+- **THEN** the call fails with `MAIL_BUSY`, Mail is not brought forward, no menu item is pressed, and that window is untouched
 
 #### Scenario: Another application keeps focus
 

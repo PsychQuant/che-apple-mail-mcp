@@ -362,6 +362,8 @@ enum SmartMailboxScriptBuilder {
         panelHandler("elIdentifier(pp, k)", "return value of attribute \"AXIdentifier\" of UI element k of \(area)"),
         panelHandler("elValue(pp, k)", "return (value of UI element k of \(area)) as text"),
         panelHandler("clickEl(pp, k)", "click UI element k of \(area)"),
+        panelHandler("cancelElMenu(pp, k)", "perform action \"AXCancel\" of menu 1 of UI element k of \(area)"),
+        panelHandler("cancelMatchMenu(pp)", "perform action \"AXCancel\" of menu 1 of pop up button 1"),
         panelHandler("elMenuCount(pp, k)", "return count of menus of UI element k of \(area)"),
         panelHandler("matchMenuCount(pp)", "return count of menus of pop up button 1"),
         panelHandler("elMenuNames(pp, k)", "return name of menu items of menu 1 of UI element k of \(area)"),
@@ -470,16 +472,51 @@ enum SmartMailboxScriptBuilder {
         	return 0
         end shownEntry
 
-        on pressEscape()
+        -- Closes a popup menu this script opened and could not pick from, by the menu's own
+        -- AXCancel action. No keyboard event is ever sent: a key goes to whatever window has
+        -- the focus, which need not be the editor.
+        on dismissMenu()
+        	if openMenu is 0 then return
+        	try
+        		set pp to my currentPanel()
+        		if openMenu < 0 then
+        			if (my matchMenuCount(pp)) > 0 then my cancelMatchMenu(pp)
+        		else
+        			if (my elMenuCount(pp, openMenu)) > 0 then my cancelElMenu(pp, openMenu)
+        		end if
+        	end try
+        	set openMenu to 0
+        end dismissMenu
+
+        -- Mail windows that are not plain viewer windows: any window without the viewer
+        -- identifier (a message being written, a message window, settings), and any viewer
+        -- window that carries a sheet.
+        on busyWindowCount()
+        	set busy to 0
         	tell application "System Events"
-        		if frontmost of process "Mail" then key code 53
+        		tell process "Mail"
+        			set windowCount to count of windows
+        			repeat with i from 1 to windowCount
+        				set theId to ""
+        				try
+        					set theId to (value of attribute "AXIdentifier" of window i) as text
+        				end try
+        				if theId does not start with "\#(viewerWindowIdentifierPrefix)" then
+        					set busy to busy + 1
+        				else if (count of sheets of window i) > 0 then
+        					set busy to busy + 1
+        				end if
+        			end repeat
+        		end tell
         	end tell
-        end pressEscape
+        	return busy
+        end busyWindowCount
 
         -- Clicks the popup and waits for its menu. The menu is not there at once, and Mail
         -- ignores a click made while the sheet is still sliding open (live: one run in three),
         -- so the click is repeated, up to 3 times, only while no menu is open.
         on openElMenu(pp, k, what)
+        	set openMenu to k
         	repeat 3 times
         		my clickEl(pp, k)
         		repeat 15 times
@@ -493,6 +530,7 @@ enum SmartMailboxScriptBuilder {
         end openElMenu
 
         on openMatchMenu(pp)
+        	set openMenu to -1
         	repeat 3 times
         		my clickMatch(pp)
         		repeat 15 times
@@ -533,7 +571,7 @@ enum SmartMailboxScriptBuilder {
         	if (count of hits) is not 1 then
         		set keep to my shownEntry(menuNames, shown)
         		if keep is 0 then
-        			my pressEscape()
+        			my dismissMenu()
         		else
         			my clickElMenuItem(pp, k, keep)
         		end if
@@ -554,7 +592,9 @@ enum SmartMailboxScriptBuilder {
         	if (count of rowFields) is not 1 then error "UI_MISMATCH: " & what & ": the row shows " & (count of rowFields) & " text fields where one was expected"
         	set pp to my currentPanel()
         	my focusEl(pp, item 1 of rowFields)
-        	my setElValue(pp, item 1 of rowFields, wantedText)
+        	-- See setName: the panel's window can be renumbered by the focus change.
+        	delay 0.1
+        	my setElValue(my currentPanel(), item 1 of rowFields, wantedText)
         	delay 0.2
         	set readBack to my textValueInRow(i)
         	considering case
@@ -631,7 +671,7 @@ enum SmartMailboxScriptBuilder {
         	set menuNames to my openElMenu(pp, k, "the field popup of the first criterion")
         	set keep to my shownEntry(menuNames, shown)
         	if keep is 0 then
-        		my pressEscape()
+        		my dismissMenu()
         	else
         		my clickElMenuItem(pp, k, keep)
         	end if
@@ -662,7 +702,10 @@ enum SmartMailboxScriptBuilder {
         	set pp to my currentPanel()
         	if (my nameFieldCount(pp)) is not 1 then error "UI_MISMATCH: the editor shows " & (my nameFieldCount(pp)) & " text fields outside the criterion rows where one name field was expected"
         	my focusName(pp)
-        	my setNameValue(pp, mailboxName)
+        	-- Focusing a field can bring the panel's window forward and so renumber the
+        	-- windows (live, with a second Mail window open): find the panel again.
+        	delay 0.1
+        	my setNameValue(my currentPanel(), mailboxName)
         	delay 0.2
         	my checkName()
         end setName
@@ -681,7 +724,7 @@ enum SmartMailboxScriptBuilder {
         	if (count of hits) is not 1 then
         		set keep to my shownEntry(menuNames, shown)
         		if keep is 0 then
-        			my pressEscape()
+        			my dismissMenu()
         		else
         			my clickMatchItem(pp, keep)
         		end if
@@ -770,8 +813,9 @@ enum SmartMailboxScriptBuilder {
 
     /// One osascript that fills Mail's smart mailbox editor and confirms it. In order:
     ///
-    /// 1. Bring Mail to the front and poll `frontmost` for 2 s; otherwise `MAIL_NOT_FRONTMOST`
-    ///    before any menu is pressed.
+    /// 1. Refuse with `MAIL_BUSY`, before Mail is brought forward, when Mail has a window
+    ///    that is not a plain viewer window. Then bring Mail to the front and poll
+    ///    `frontmost` for 2 s; otherwise `MAIL_NOT_FRONTMOST` before any menu is pressed.
     /// 2. Update only: find or open a viewer window, record the one selected sidebar row,
     ///    expand the smart mailbox section if collapsed, select the level-1 row named
     ///    `target.name`, and poll 3 s until the viewer title starts with the name and the
@@ -817,6 +861,7 @@ enum SmartMailboxScriptBuilder {
         property sectionTitles : \#(stringList(plan.target?.sectionTitles ?? []))
         property itemNames : {}
         property panelCache : missing value
+        property openMenu : 0
 
         \#(locatorHandlers)
 
@@ -841,6 +886,10 @@ enum SmartMailboxScriptBuilder {
         	\#(mainTryMarker)
         	tell application "System Events"
         		if not (exists process "Mail") then error "UI_NOT_FOUND: Mail is not running"
+        	end tell
+        	set busyWindows to my busyWindowCount()
+        	if busyWindows > 0 then error "MAIL_BUSY: Mail has " & busyWindows & " open window(s) that are not plain viewer windows (a message being written, a message window, settings, or a sheet). Filling the editor beside them can act on the wrong window, so Mail was not brought forward and nothing was opened or changed. Finish or close them and try again."
+        	tell application "System Events"
         		set frontmost of process "Mail" to true
         	end tell
         	set isFront to false
@@ -867,10 +916,21 @@ enum SmartMailboxScriptBuilder {
         			my raiseWindow(wi)
         			delay 0.2
         		end if
-        		-- Opening or raising a viewer can reorder windows: find its index again.
-        		set wi to my viewerIndex()
+        		-- Opening or raising a viewer reorders windows, and the order can still be
+        		-- settling: find the viewer and its sidebar together, again, for up to 2 s
+        		-- (live: with a second Mail window open, one run in six read the other window).
+        		set p to missing value
+        		repeat 10 times
+        			set wi to my viewerIndex()
+        			if wi is not 0 then
+        				try
+        					set p to my sidebarPath(wi)
+        				end try
+        			end if
+        			if p is not missing value then exit repeat
+        			delay 0.2
+        		end repeat
         		if wi is 0 then error "UI_NOT_FOUND: the viewer is no longer open"
-        		set p to my sidebarPath(wi)
         		if p is missing value then error "UI_NOT_FOUND: the sidebar outline \#(sidebarOutlineIdentifier)"
         		if not openedViewer then
         			try
@@ -983,9 +1043,7 @@ enum SmartMailboxScriptBuilder {
         			my pressCancel(leftover)
         		on error
         			-- An open menu can block the button: dismiss it and try again.
-        			try
-        				my pressEscape()
-        			end try
+        			my dismissMenu()
         		end try
         		delay 0.4
         	end repeat

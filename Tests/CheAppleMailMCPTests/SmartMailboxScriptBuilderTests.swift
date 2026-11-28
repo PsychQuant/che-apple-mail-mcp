@@ -150,6 +150,30 @@ final class SmartMailboxScriptBuilderTests: XCTestCase {
         }
     }
 
+    /// A key event goes to whatever window has the focus, which need not be the editor
+    /// (live, 2026-11-27: a send alert was open on a message being written).
+    func testNoKeyboardEventIsEverSent() {
+        for (label, text) in both {
+            for needle in ["key code", "keystroke"] {
+                XCTAssertFalse(text.lowercased().contains(needle), "\(label) sends \(needle)")
+            }
+            XCTAssertTrue(text.contains("perform action \"AXCancel\" of menu 1"), "\(label): an open menu is closed by its own action")
+        }
+    }
+
+    // spec-example: smart-mailboxes / Another Mail window is open
+    func testABusyMailIsRefusedBeforeMailIsBroughtForward() {
+        for (label, text) in both {
+            let main = mainBody(text)
+            let refusal = position("error \"MAIL_BUSY: ", in: main)
+            let front = position("set frontmost of process \"Mail\" to true", in: main)
+            let firstPress = occurrences(of: "my pressMenuItem(", in: main).first ?? main.endIndex
+            XCTAssertLessThan(position("my busyWindowCount()", in: main), refusal, label)
+            XCTAssertLessThan(refusal, front, label)
+            XCTAssertLessThan(refusal, firstPress, label)
+        }
+    }
+
     func testFrontmostIsPolledBeforeAnyMenuItemIsPressed() {
         for (label, text) in both {
             let main = mainBody(text)

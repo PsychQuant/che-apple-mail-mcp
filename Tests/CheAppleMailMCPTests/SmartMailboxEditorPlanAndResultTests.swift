@@ -125,7 +125,7 @@ final class SmartMailboxEditorPlanAndResultTests: XCTestCase {
     }
 
     func testScriptErrorsMapToTheirCodes() throws {
-        for code in ["UI_NOT_FOUND", "UI_MISMATCH", "MAIL_NOT_FRONTMOST"] {
+        for code in ["UI_NOT_FOUND", "UI_MISMATCH", "MAIL_NOT_FRONTMOST", "MAIL_BUSY"] {
             let error = try failure(message: "\(code): what the script saw")
             XCTAssertEqual((error as? SmartMailboxToolError)?.code, code)
             XCTAssertEqual(error.localizedDescription,

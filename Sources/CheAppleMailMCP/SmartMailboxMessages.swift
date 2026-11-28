@@ -20,6 +20,7 @@ struct SmartMailboxToolError: Error, LocalizedError, Equatable {
     static let notEditable = "SMART_MAILBOX_NOT_EDITABLE"
     static let accessibilityRequired = "ACCESSIBILITY_REQUIRED"
     static let mailNotFrontmost = "MAIL_NOT_FRONTMOST"
+    static let mailBusy = "MAIL_BUSY"
     static let uiNotFound = "UI_NOT_FOUND"
     static let uiMismatch = "UI_MISMATCH"
 
