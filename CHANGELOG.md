@@ -24,8 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     such criterion, and returns no messages.
   - `create_smart_mailbox` and `update_smart_mailbox` fill Mail's own smart
     mailbox editor through Accessibility. Mail comes to the front and the
-    editor is open for several seconds to a few minutes (about 36 s for a
-    create with three criteria, about 50 s for an update); Mail
+    editor is open for several seconds to a few minutes (20 to 50 s for one to
+    three criteria, about 42 s for eight, in live runs); Mail
     does not quit, and the plist is never written directly. They need
     Accessibility, Automation and Full Disk Access. Nine criterion fields are
     supported, a closed list: `from`, `any_recipient`, `subject`,
@@ -36,7 +36,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the editor is confirmed, and any difference cancels the editor.
     `update_smart_mailbox` replaces the whole definition, and refuses a target
     that holds a criterion it cannot write, or whose name another smart
-    mailbox shares.
+    mailbox shares, or that sits inside a smart mailbox folder
+    (`list_smart_mailboxes` shows `in_folder: true`).
+  - Both writing tools refuse with `MAIL_BUSY`, before Mail is brought
+    forward, when Mail has an open window that is not a plain viewer window: a
+    message being written, a message window, settings, or a viewer carrying a
+    sheet. They send no keyboard events; a popup menu they opened and cannot
+    pick from is closed with the menu's own cancel action. In live runs with
+    two compose windows open and Mail in use, 4 of 13 updates stopped midway
+    (none changed anything), which is what the refusal now prevents. The
+    refusal and the menu cancel action have not yet been run against Mail.
   - After confirming, the plist is read back for up to 5 seconds. The result's
     `verified` is `true`, `false` with a `diff`, or `"pending"` when the store
     did not show the change in time. Nothing is deleted, reverted or retried
