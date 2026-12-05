@@ -5,10 +5,12 @@
 這個 server 碰到郵件資料的方式只有下列五條路徑。討論、issue、spec、design 與 commit 訊息裡，
 用「Path N」指稱做法，不要每次重新描述。這是封閉列舉，**只有這五條，不得依性質相似類推第六條**；
 出現放不進任何一條的做法時，先改本檔再實作。
+「碰到什麼」這一欄同樣是封閉列舉：一條路徑用到表上沒列的來源（例如 Path 0 讀到一種新的本機檔案），
+也先補進本檔再實作。既有的做法若發現沒列在表上或下一節，在發現的那個改動裡就補上，不留到之後。
 
 | Path | 做法 | 碰到什麼 | 需要的權限 |
 |---|---|---|---|
-| **0** | 直接讀寫本機底層 | Envelope Index（SQLite）、`.emlx`、Mail 的 plist | Full Disk Access |
+| **0** | 直接讀寫本機底層 | Envelope Index（SQLite）、`.emlx`、Mail 的附件快取（`Attachments/<rowid>/<部分>/`）、Mail 的 plist | Full Disk Access |
 | **1** | Mail 的 AppleScript 字典 | 送 Apple Event 給 Mail，由 Mail 自己讀寫 | Automation |
 | **2** | 操作 Mail 的介面 | 經 System Events 與 Accessibility 按選單、填欄位、貼上 | Accessibility ＋ Automation |
 | **3** | 交給系統開啟 | `mailto:` 經 LaunchServices，開出 Mail 的撰寫視窗 | 無 |
@@ -24,11 +26,16 @@
     （plist）與 `list_smart_mailbox_messages`（Envelope Index）。
   - 寫：只有一處，`create_draft` 的 opt-in 直接寫入（`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`）。
     這是 `r-must-direct-db.md` 記載的唯一例外，保證見 `direct-write-transaction-safety.md`。
+  - 附件：`list_attachments`、`save_attachment`、`batch_export_emails_markdown` 的附件，讀 `.emlx`
+    裡的 MIME 內容，內容不在 `.emlx` 時讀附件快取（#66；不靠名稱的部分資料夾探測是 #183）。
+    兩者都是 Path 0；這兩步在同一條路徑裡的先後見 #774。
 - **Path 1**
   - 寫：標記、旗標、搬移、複製、刪除、信箱與規則的建立刪除、收信與同步。
   - 讀：只在 Path 0 讀不到的地方，各自記在 `r-must-direct-db.md` 的例外段（特殊信箱的辨識、
     `list_drafts` 的草稿匣辨識、`classify_emails` 的信件來源、EWS 帳號）。
   - 直接寫入草稿之後，觸發 Mail 上傳的已讀切換也是 Path 1。
+  - 附件：Path 0 取不到時，`save_attachment` 退回 Mail 的 `save`；`download_if_missing` 請 Mail
+    抓整封信再重試（#272）。
 - **Path 2**
   - 寫信：`compose_email`、`create_draft`、`update_draft`、`reply_email`、`forward_email` 的內文都由
     Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
@@ -88,6 +95,9 @@ Path 2 的每一步都要讀回比對，失敗時取消並還原畫面；它的�
 每次討論都要重新描述一次，容易把「用 AppleScript」說成一件事，實際上 Path 1（問 Mail）與
 Path 2（操作介面）的代價差很多。維護者在 2026-11-24 討論 #763 的列信做法時提出要分成幾條路徑，
 並指定 Path 0 是直接修改底層；其餘四條的分法由實作者依現有做法擬定，維護者同意。
+2026-12-05 處理 #774 時發現 Path 0 的「碰到什麼」漏列附件快取，`save_attachment` 與 `list_attachments`
+也沒有列在上一節，討論時一度把讀快取說成一條新路徑。維護者要求從 Path 0 開始逐條對照、漏掉的補進來，
+並把「漏列要補」寫成規則。分法不變：附件快取的權限與失敗方式都和 Path 0 相同。
 
 ## 相關
 
