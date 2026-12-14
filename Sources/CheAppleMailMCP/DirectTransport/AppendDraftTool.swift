@@ -180,30 +180,30 @@ enum AppendDraftTool {
             throw MailError.operationFailed("direct transport is not configured for \(printable(accountID ?? accountName ?? "this account")). Nothing was appended, and no Mail path is used instead")
         }
 
-        let content = Content(fromName: fromName?.isEmpty == true ? nil : fromName, to: to, cc: cc, bcc: bcc,
-                              subject: subject, body: body)
+        return try await append(account: account, environment) {
+            DraftMessage.build(fromName: fromName?.isEmpty == true ? nil : fromName,
+                               fromAddress: account.address, to: to, cc: cc, bcc: bcc, subject: subject, body: body,
+                               date: environment.now(), messageIDLocalPart: environment.newID())
+        }
+    }
+
+    /// Both draft tools construct their own message. Everything that can touch
+    /// credentials or the network stays behind the same submission lock.
+    static func append(account: DirectTransportConfig.Account, _ environment: Environment,
+                       build: () throws -> DraftMessage.Built) async throws -> String {
         let records = SendRecordStore(directory: environment.stateDirectory)
         do {
             // The lock `send_draft` holds: one direct-transport call at a time.
             return try await records.withSubmissionLock {
-                try await runHoldingTheLock(content, account: account, environment)
+                try await runHoldingTheLock(account: account, environment, build: build)
             }
         } catch is SendRecordStore.Busy {
             throw MailError.operationFailed("another send_draft or append_draft call is running; nothing was appended. Try again when it has finished")
         }
     }
 
-    struct Content {
-        let fromName: String?
-        let to: [String]
-        let cc: [String]
-        let bcc: [String]
-        let subject: String
-        let body: String
-    }
-
-    private static func runHoldingTheLock(_ content: Content, account: DirectTransportConfig.Account,
-                                          _ environment: Environment) async throws -> String {
+    private static func runHoldingTheLock(account: DirectTransportConfig.Account, _ environment: Environment,
+                                          build: () throws -> DraftMessage.Built) async throws -> String {
         let password: String
         do {
             guard let stored = try environment.password(account.address) else {
@@ -215,9 +215,7 @@ enum AppendDraftTool {
         }
         // Built only once the call holds the lock and has a credential, so a call
         // that is refused pays nothing for a large body.
-        let built = DraftMessage.build(fromName: content.fromName, fromAddress: account.address, to: content.to,
-                                       cc: content.cc, bcc: content.bcc, subject: content.subject, body: content.body,
-                                       date: environment.now(), messageIDLocalPart: environment.newID())
+        let built = try build()
         // Every error text below is redacted again here, whatever its source did:
         // the result is the boundary the password must not cross.
         func scrubbed(_ result: AppendDraftResult) -> String {
@@ -317,7 +315,7 @@ enum AppendDraftTool {
     }
 
     /// A string argument, nil when absent; any other value, JSON null included, is refused by name.
-    private static func string(_ arguments: [String: Value], _ key: String) throws -> String? {
+    static func string(_ arguments: [String: Value], _ key: String) throws -> String? {
         guard let value = arguments[key] else { return nil }
         guard case .string(let text) = value else {
             throw MailError.invalidParameter("'\(key)' must be a string")
@@ -326,7 +324,7 @@ enum AppendDraftTool {
     }
 
     /// A list-of-strings argument, empty when absent; anything else is refused by name.
-    private static func strings(_ arguments: [String: Value], _ key: String) throws -> [String] {
+    static func strings(_ arguments: [String: Value], _ key: String) throws -> [String] {
         guard let value = arguments[key] else { return [] }
         guard case .array(let items) = value else {
             throw MailError.invalidParameter("'\(key)' must be a list of strings")

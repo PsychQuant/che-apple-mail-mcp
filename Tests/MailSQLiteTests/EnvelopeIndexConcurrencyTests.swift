@@ -200,6 +200,7 @@ final class EnvelopeIndexConcurrencyTests: XCTestCase {
     /// SQLite must guard the shared connection itself. Under NOMUTEX
     /// `sqlite3_db_mutex` is NULL, so two handlers can step the same
     /// connection at once.
+    // spectra-scenario: sqlite-query-engine / Successful database connection
     func testConnectionIsSerialized() throws {
         try XCTSkipIf(sqlite3_threadsafe() == 0, "SQLite was built without thread support")
         let reader = try EnvelopeIndexReader(databasePath: try makeEmptyDB(), accountMapping: [:])
@@ -208,6 +209,7 @@ final class EnvelopeIndexConcurrencyTests: XCTestCase {
     }
 
     /// A reader that meets a locked database should wait, not fail at once.
+    // spectra-scenario: sqlite-query-engine / Successful database connection
     func testBusyTimeoutIsConfigured() throws {
         let reader = try EnvelopeIndexReader(databasePath: try makeEmptyDB(), accountMapping: [:])
         XCTAssertEqual(reader.busyTimeoutMilliseconds, EnvelopeIndexReader.busyTimeoutMilliseconds,
@@ -220,6 +222,7 @@ final class EnvelopeIndexConcurrencyTests: XCTestCase {
     /// 12 threads hammer one reader with the mix of reads the tools issue.
     /// Every result must equal the single-threaded baseline. With the
     /// connection unserialized this crashed the process in synthetic runs.
+    // spectra-scenario: sqlite-query-engine / Concurrent read tools share the connection safely
     func testConcurrentMixedReadsCompleteWithCorrectResults() throws {
         let reader = try EnvelopeIndexReader(databasePath: try makeFixtureDB(),
                                              accountMapping: Self.accountMapping)

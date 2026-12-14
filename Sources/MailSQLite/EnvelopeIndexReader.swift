@@ -21,7 +21,7 @@ public final class EnvelopeIndexReader {
     // Built once during initialization from the schema, which does not change
     // while the reader is open. Mailbox names are data and are read by every
     // query through `che_drafts_folder` (#374 verify).
-    private var draftStatusSQL = "NULL"
+    private(set) var draftStatusSQL = "NULL"
 
     // MARK: - Constants
 
@@ -85,7 +85,7 @@ public final class EnvelopeIndexReader {
 
     // MARK: - Properties
 
-    private var db: OpaquePointer?
+    private(set) var db: OpaquePointer?
 
     /// Mapping from account UUID to human-readable account name. Guarded by
     /// `mappingLock`: the server shares one reader between concurrent request
@@ -378,7 +378,7 @@ public final class EnvelopeIndexReader {
         return "(CASE WHEN \(isDraft) THEN 1 WHEN \(known) THEN 0 ELSE NULL END)"
     }
 
-    private static func draftFlag(_ statement: OpaquePointer?, column: Int32) -> Bool? {
+    static func draftFlag(_ statement: OpaquePointer?, column: Int32) -> Bool? {
         guard sqlite3_column_type(statement, column) == SQLITE_INTEGER else { return nil }
         switch sqlite3_column_int64(statement, column) {
         case 0: return false
@@ -526,57 +526,58 @@ public final class EnvelopeIndexReader {
         return rev
     }
 
-    /// Build account mapping by scanning the mail storage directory
-    /// for UUID-formatted subdirectories. This is a filesystem-only
-    /// fallback that uses UUIDs as names.
-    public static func scanAccountUUIDs(
-        storagePath: String? = nil
-    ) -> [String] {
-        let basePath = storagePath ?? mailStoragePath
+    /// A readable empty directory is meaningful. Preserve errors for callers
+    /// deciding whether they need a native listing. attributesOfItem returns
+    /// the link's own type, so a UUID-named symlink never becomes an account.
+    private static func accountDirectoryIDs(at path: String) throws -> [String] {
         let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(atPath: basePath) else {
-            return []
-        }
-        // Account directories are UUID-formatted (8-4-4-4-12)
-        return contents.filter { name in
-            name.count == 36
-            && name.split(separator: "-").count == 5
-            && name.allSatisfy { $0.isHexDigit || $0 == "-" }
-        }
+        return try fm.contentsOfDirectory(atPath: path).filter { name in
+            guard name.utf8.count == 36, UUID(uuidString: name) != nil else { return false }
+            let attributes = try fm.attributesOfItem(atPath: (path as NSString).appendingPathComponent(name))
+            return attributes[.type] as? FileAttributeType == .typeDirectory
+        }.sorted()
+    }
+
+    public static func scanAccountUUIDs(storagePath: String? = nil) -> [String] {
+        (try? accountDirectoryIDs(at: storagePath ?? mailStoragePath)) ?? []
     }
 
     // MARK: - Account & Mailbox Queries
 
-    /// List accounts from the filesystem (AccountsMap.plist).
-    ///
-    /// Fallback path for `list_accounts` when Mail.app is unavailable. Because
-    /// the plist has no `user_name` or `email_addresses` field, EWS accounts
-    /// resolve to UUID-as-display-name (see #9 and #11). Use the AppleScript
-    /// path in `MailController.listAccounts` as the primary resolver for
-    /// accurate EWS email addresses.
-    ///
-    /// Returns the same JSON schema as `MailController.listAccounts` so callers
-    /// can consume either path uniformly. Fields that cannot be resolved from
-    /// the filesystem (`user_name`, `email_addresses`) are empty for EWS.
-    public func listAccounts() -> [[String: Any]] {
-        let uuids = Self.scanAccountUUIDs()
-        return uuids.map { uuid in
-            let mappedName = accountName(for: uuid)
-            // Honest about filesystem-only limits: if AccountMapper could parse
-            // an email out of AccountURL (IMAP style), surface it in both `name`
-            // and `display_name`. For EWS, mappedName == uuid per #9's fallback,
-            // so user_name and email_addresses stay empty.
-            let hasEmail = mappedName.contains("@")
-            return [
-                "name": mappedName,
-                "user_name": hasEmail ? mappedName : "",
-                "id": uuid,
-                "email_addresses": hasEmail ? [mappedName] : [],
-                "display_name": mappedName,
-                "enabled": true,
-                "uuid": uuid  // legacy field, keep for backward compat
-            ]
+    /// A directory proves neither that the account is enabled nor that its
+    /// configured addresses consist solely of the one in AccountsMap.plist.
+    public struct LocalAccount: Sendable {
+        public let id: String
+        public let address: String?
+        public var name: String { address ?? id }
+
+        fileprivate init(id: String, mapped: String?) {
+            self.id = id
+            if let mapped, !mapped.contains("://"), EmailAddress.singleCanonical(mapped) == mapped.lowercased() {
+                address = mapped
+            } else {
+                address = nil
+            }
         }
+
+        public var fields: [String: Any] {
+            ["id": id, "uuid": id, "name": name, "display_name": name,
+             "user_name": address ?? "", "email_addresses": address.map { [$0] } ?? [],
+             "enabled": NSNull(), "account_source": "local", "identity_complete": false]
+        }
+    }
+
+    /// Account enumeration only needs the directory and the plist, even
+    /// while the Envelope Index is locked or unavailable.
+    public static func localAccounts(mapping: [String: String]? = nil) throws -> [LocalAccount] {
+        let ids = try accountDirectoryIDs(at: mailStoragePath)
+        let names = mapping ?? AccountMapper.buildMapping()
+        return ids.map { LocalAccount(id: $0, mapped: names[$0]) }
+    }
+
+    /// Best-effort identity evidence for exports from an open reader.
+    public func listAccounts() -> [[String: Any]] {
+        Self.scanAccountUUIDs().map { LocalAccount(id: $0, mapped: accountName(for: $0)).fields }
     }
 
     /// List mailboxes from the SQLite mailboxes table.
@@ -1432,7 +1433,7 @@ public final class EnvelopeIndexReader {
     /// an interrupt) as "no more rows", so a read that stopped part-way returned
     /// its partial result as if it were complete, with nothing on stderr. The
     /// throw reaches the caller's hybrid fallback instead (r-must-direct-db).
-    private func forEachRow(_ statement: OpaquePointer?, _ what: String,
+    func forEachRow(_ statement: OpaquePointer?, _ what: String,
                             _ body: () throws -> Void) throws {
         var status = sqlite3_step(statement)
         while status == SQLITE_ROW {
@@ -1458,7 +1459,7 @@ public final class EnvelopeIndexReader {
         return .queryFailed("\(what) stopped before the end of its results: \(message) (SQLite result code \(code))")
     }
 
-    private func columnText(_ stmt: OpaquePointer?, _ col: Int32) -> String {
+    func columnText(_ stmt: OpaquePointer?, _ col: Int32) -> String {
         guard let cStr = sqlite3_column_text(stmt, col) else { return "" }
         return String(cString: cStr)
     }

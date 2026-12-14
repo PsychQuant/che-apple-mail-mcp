@@ -83,8 +83,12 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertFalse(s.contains("\r"), ".emlx stores LF line endings")
     }
 
+    // spectra-scenario: message-composition / A successful compose produces an unwrapped body
+    // spectra-scenario: message-composition / Plain body written directly is escaped
     func testAsciiBodyIsSevenBitHtmlWithAnEmptyPlainPart() {
+        XCTAssertTrue(text(build(body: "<b>bold</b>")).contains("&lt;b&gt;bold&lt;/b&gt;"))
         let s = text(build(body: "a < b & c\nsecond"))
+        XCTAssertFalse(s.contains("<blockquote"))
         XCTAssertEqual(s.components(separatedBy: "Apple-Mail=_9685C001-8FB1-45DF-BCD1-AD7AB5F8542C").count - 1, 4,
                        "declaration + two part delimiters + closing delimiter")
         XCTAssertTrue(s.contains("Content-Type: text/plain;\n\tcharset=us-ascii\n\n\n--"), "empty plain part, as Mail stores drafts")

@@ -34,6 +34,8 @@ final class NoBodyInjectionGuardTests: XCTestCase {
             .appendingPathComponent("Sources")
     }
 
+    // spectra-scenario: message-composition / No composing path assigns content via AppleScript
+    // spectra-scenario: message-composition / Plain body is not assigned via AppleScript content
     func testNoSourceFileAssignsAMessageBodyViaAppleScript() throws {
         // Three forms, because the incident's inventory found all three in use:
         //   `set content to …`         — plain body assignment

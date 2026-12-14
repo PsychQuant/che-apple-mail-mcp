@@ -1,0 +1,145 @@
+import Foundation
+
+/// Writes RFC 5322 wire bytes directly. HTML is never handed to WebKit or
+/// an attributed-string HTML importer, and attachments are opaque bytes.
+enum IMAPMIMEDraftBody {
+    static func encode(headers: [String], body: String, format: BodyFormat,
+                       files: [IMAPMIMEDraftAttachment]) throws -> Data {
+        let plain: String
+        let html: String?
+        switch format {
+        case .plain:
+            plain = body
+            html = nil
+        case .html:
+            plain = plainAlternative(body)
+            html = body
+            if !body.isEmpty, plain.isEmpty {
+                throw MailError.invalidParameter("HTML needs visible text for the plain-text alternative")
+            }
+        case .markdown:
+            (plain, html) = try markdown(body)
+        }
+
+        let headerBlock = headers.joined(separator: "\n")
+        guard headerBlock.utf8.split(separator: 10).allSatisfy({ $0.count <= DirectDraft.maxLineOctets }) else {
+            throw MailError.invalidParameter("A draft header cannot be folded within the mail line length limit")
+        }
+        var output = Data()
+        func put(_ line: String) {
+            output.append(contentsOf: line.utf8)
+            output.append(contentsOf: [13, 10])
+        }
+        func text(_ text: String, type: String) {
+            let part = DraftMessage.bodyPart(text)
+            put("Content-Type: text/\(type); charset=utf-8")
+            put("Content-Transfer-Encoding: \(part.encoding)")
+            put("")
+            output.append(part.bytes)
+        }
+        func beginMultipart(_ subtype: String) -> String {
+            let token = "=_\(UUID().uuidString)"
+            put("Content-Type: multipart/\(subtype); boundary=\"\(token)\"")
+            put("")
+            put("--\(token)")
+            return token
+        }
+        put(headerBlock.replacingOccurrences(of: "\n", with: "\r\n"))
+        let mixed = files.isEmpty ? nil : beginMultipart("mixed")
+        if let html {
+            let alternative = beginMultipart("alternative")
+            text(plain, type: "plain")
+            put("--\(alternative)")
+            text(html, type: "html")
+            put("--\(alternative)--")
+        } else {
+            text(plain, type: "plain")
+        }
+        if let mixed {
+            for file in files {
+                try Task.checkCancellation()
+                // RFC 2231 extended parameter. Encoding every byte also
+                // protects delimiters, quotes, percent signs and spaces.
+                let name = file.filename.utf8.map { String(format: "%%%02X", $0) }.joined()
+                put("--\(mixed)")
+                put("Content-Type: application/octet-stream")
+                put("Content-Disposition: attachment; filename*=UTF-8''\(name)")
+                put("Content-Transfer-Encoding: base64")
+                put("")
+                let bytes = try file.read()
+                output.append(bytes.base64EncodedData(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed]))
+                put("")
+            }
+            put("--\(mixed)--")
+        }
+        return output
+    }
+
+    /// Extract a legible text alternative in one pass without executing
+    /// scripts, resolving references or treating the document as XML.
+    private static func plainAlternative(_ html: String) -> String {
+        let bytes = Array(html.utf8)
+        let breaks: Set<String> = ["br", "p", "div", "tr", "li", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]
+        var hidden: String?
+        var text: [UInt8] = []
+        var i = 0
+        while i < bytes.count {
+            guard bytes[i] == 60, i + 1 < bytes.count,
+                  [33, 47, 63].contains(bytes[i + 1]) || (65...90).contains(bytes[i + 1]) || (97...122).contains(bytes[i + 1]) else {
+                if hidden == nil { text.append(bytes[i]) }
+                i += 1
+                continue
+            }
+            i += 1
+            let closing = bytes[i] == 47
+            if closing { i += 1 }
+            let start = i
+            while i < bytes.count, bytes[i] > 32, bytes[i] != 62, bytes[i] != 47 { i += 1 }
+            let tag = String(decoding: bytes[start..<i].prefix(16), as: UTF8.self).lowercased()
+            var quote: UInt8?
+            while i < bytes.count {
+                let c = bytes[i]
+                i += 1
+                if c == quote { quote = nil }
+                else if quote == nil && (c == 34 || c == 39) { quote = c }
+                else if quote == nil && c == 62 { break }
+            }
+            if let active = hidden {
+                if closing && active == tag { hidden = nil }
+            } else if !closing && ["head", "script", "style"].contains(tag) {
+                hidden = tag
+            } else if breaks.contains(tag), !text.isEmpty, text.last != 10 {
+                text.append(10)
+            }
+        }
+        let raw = String(decoding: text, as: UTF8.self)
+        let decoded = CFXMLCreateStringByUnescapingEntities(nil, raw as CFString, ["nbsp": " "] as CFDictionary) as String?
+        return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Foundation's inline Markdown parser keeps the author's line breaks.
+    /// Convert only local text attributes and safe links, never fetch images.
+    private static func markdown(_ body: String) throws -> (plain: String, html: String) {
+        let source = try AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        var html = "<div style=\"white-space:pre-wrap\">"
+        for run in source.runs {
+            var part = DirectDraft.escapeHTML(String(source[run.range].characters))
+            if let style = run.inlinePresentationIntent {
+                if style.contains(.code) { part = "<code>\(part)</code>" }
+                if style.contains(.stronglyEmphasized) { part = "<strong>\(part)</strong>" }
+                if style.contains(.emphasized) { part = "<em>\(part)</em>" }
+                if style.contains(.strikethrough) { part = "<s>\(part)</s>" }
+            }
+            if let link = run.link, ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
+                let url = DirectDraft.escapeHTML(link.absoluteString).replacingOccurrences(of: "\"", with: "&quot;")
+                part = "<a href=\"\(url)\">\(part)</a>"
+            }
+            html.append(part)
+            guard html.utf8.count <= AppendDraftTool.maxBodyOctets else {
+                throw MailError.invalidParameter("The rendered Markdown exceeds the IMAP draft body limit")
+            }
+        }
+        html += "</div>"
+        return (String(source.characters), html)
+    }
+}

@@ -8,7 +8,7 @@
       "darwin"
     ]
   },
-  "description" : "Apple Mail MCP server with 61 tools — SQLite-powered millisecond search across 250K+ emails",
+  "description" : "Apple Mail MCP server with 63 tools — SQLite-powered millisecond search across 250K+ emails",
   "display_name" : "Apple Mail Manager",
   "homepage" : "https://github.com/PsychQuant/che-apple-mail-mcp",
   "icon" : "icon.png",
@@ -21,7 +21,7 @@
     "productivity"
   ],
   "license" : "MIT",
-  "long_description" : "The most comprehensive Apple Mail MCP server providing 61 tools. v2.0 adds a SQLite search engine that queries Mail.app's Envelope Index directly for millisecond-speed search across all accounts (subject, sender, recipient, date range). Also includes .emlx file parser for direct email content reading, and batch operations (get_emails_batch, list_attachments_batch). Falls back to AppleScript when SQLite is unavailable. Requires macOS 26.0+ and Full Disk Access for SQLite features.",
+  "long_description" : "Apple Mail MCP server providing 63 tools. Search the local SQLite index, read .emlx files, query supported smart mailboxes and export messages and attachments. Local data reflects Mail's last sync. Set Mail application access to never to block AppleScript, window control and mailto links. Explicit IMAP and SMTP operations for configured accounts can still connect to your mail server. Requires macOS 26.0+ and Full Disk Access for local mail.",
   "manifest_version" : "0.3",
   "name" : "che-apple-mail-mcp",
   "privacy_policies" : [
@@ -39,6 +39,7 @@
       ],
       "command" : "${__dirname}/server/CheAppleMailMCP",
       "env" : {
+        "CHE_MAIL_APP_ACCESS" : "${user_config.mail_app_access}",
         "CHE_MAIL_EXPORT_ALLOWED_ROOTS" : "${user_config.export_allowed_roots}"
       }
     },
@@ -55,7 +56,7 @@
       "name" : "apply_email_classification"
     },
     {
-      "description" : "Export a batch of emails to verbatim markdown files server-side (frozen 6-field frontmatter + verbatim body), optionally with attachments, into an allowed-roots-validated output_dir. Returns a per-email manifest. Designed for large archive jobs: one call replaces per-email fetch + client-side transcription. Concurrency contract (#236): exports to the SAME output_dir are serialized via an advisory lock (.export.lock) — an overlapping call fails fast with a clear error instead of silently overwriting colliding filenames; wait for the other run and retry. Different output_dirs run freely in parallel. The lock serializes same-host runs on a local filesystem only (flock semantics) — two machines exporting to one cloud-synced folder are not coordinated.",
+      "description" : "Export a batch of emails to verbatim markdown files server-side (frozen 6-field frontmatter + verbatim body), optionally with attachments, into an allowed-roots-validated output_dir. Returns a per-email manifest. Designed for large archive jobs: one call replaces per-email fetch + client-side transcription. Concurrency contract (#236): exports to the SAME output_dir are serialized via an advisory lock (.export.lock) — an overlapping call fails fast with a clear error instead of silently overwriting colliding filenames; wait for the other run and retry. Different output_dirs run freely in parallel. The lock serializes same-host runs on a local filesystem only (flock semantics) — two machines exporting to one cloud-synced folder are not coordinated. Uses local identity evidence or a fresh in-memory snapshot. Check direction_inferred on each item. Only opts.refresh_identity=true requests configured addresses from Mail, and CHE_MAIL_APP_ACCESS=never refuses that request before writing files.",
       "name" : "batch_export_emails_markdown"
     },
     {
@@ -75,7 +76,7 @@
       "name" : "check_fda"
     },
     {
-      "description" : "Trigger a check for new email",
+      "description" : "Explicitly ask Mail to check for new messages. Startup no longer checks for mail. Requires CHE_MAIL_APP_ACCESS=auto (the default).",
       "name" : "check_for_new_mail"
     },
     {
@@ -91,11 +92,11 @@
       "name" : "configure_email_classification"
     },
     {
-      "description" : "Copy an email to another mailbox",
+      "description" : "Copy an email to another mailbox With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync.",
       "name" : "copy_email"
     },
     {
-      "description" : "Signature: the tool never appends a handwritten signature to body. Use signature.mode named (with exact Mail name) or none for an explicit native selection; omit/mail_default to leave Mail's selection unchanged. Pass message text only when Mail supplies the signature, or choose none when body already includes a manual signature. Selection is reported separately and is not proof of body insertion. This tool does not guarantee the signature appears in the body: verify a draft on first use of this Mail setup before formal sending, or use none plus caller-supplied signature text. Unsupported explicit UI selection refuses before dispatch. The opt-in direct write (create_draft) inserts no signature yet (#587): it is used for none, and for mail_default only when Mail has no signature for the account; other calls take the GUI path, where Mail applies the signature. A first-use check made on the direct write does not exercise Mail's signature menu, so check a draft made on the GUI path before relying on compose_email. Mode none needs Mail to show a signature menu (at least one signature for the account). update_draft keeps Mail's behaviour for the replacement draft: with mail_default Mail may insert its default signature again, so pass none when the body already ends with one. On the GUI path, MAILTO_URL_TOO_LONG refuses encoded URLs above 8000 before any GUI operation; check_compose_length reports exact body/total size. The opt-in direct write has no such limit: when it creates the draft, a long body is written in full (a line over 998 octets makes the html part quoted-printable, #588). Create a short or empty-body draft and manually paste the full body in Mail (keep it where the user chooses), or use separately approved smaller messages. Create a new draft email. On the GUI path, success leaves the compose window open for review, manual edits and attachments; autosave or synchronization may change the saved draft ROWID before a later call. No cross-resave stable selector is exposed: both ROWID and RFC Message-ID changed in a controlled Mail resave (#405); do not treat a draft id as permanent. Display-name recipients (Name <email>) in to, cc AND bcc ride the clean path on DRAFTS: each list carrying a display name is omitted from the mailto URL and filled through the compose window — the field is located by its AXIdentifier (Mail.toField / Mail.ccField / Mail.bccField), focused, pasted from the clipboard, Tab-committed, and its tokens read back (count + display names) before the save (#277 to, #404 cc/bcc; needs Accessibility). A hidden Bcc field is revealed via View ▸ Bcc Address Field and deliberately left visible — the result says bcc_field_revealed: true. After the save — only when cc or bcc carried a display name; a bare-address call gets no recipients_verified — the draft carrying this subject (newest id wins, #409: another same-subject draft can be selected) has its cc/bcc ADDRESSES re-read and compared with the request: the result says recipients_verified: true, or recipients_verified: false with a recipients_diff JSON object, or recipients_receipt: unavailable when the read could not run — the draft is kept in every case, never deleted. Recipient receipt reads stop on the first failure without retry; only successful NOTFOUND reads are polled (at most three reads with 0.4 seconds between reads). Caveat: that receipt scans every account's drafts mailbox through a cancellable osascript subprocess (#406); when it hits the 45 s deadline the result says unavailable (not \"not found\") and the draft is still saved. Caveat (#408): Mail.toField / Mail.ccField / Mail.bccField were observed on Mail for macOS 27 only. One macOS 27 live run covered a mixed named+bare multi-recipient Cc list with named To/Bcc; Contacts-renamed token behavior and macOS 13–26 field identifiers remain unverified. Field lookup/reveal failure paths include FILLFIELD and BCCREVEAL before the explicit save; GUI cleanup can still fail and leave a window or draft. The body comes from Mail's own editor — or, only with CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1 and a call that meets every condition of the experimental direct-write path (the closed lists in the message-composition spec, Requirement: Direct-write draft path; if any condition fails the call takes this GUI path), from a MIME message written straight into Mail's store, which opens no window and needs Full Disk Access and Automation instead of Accessibility (#472/#475) — never from an AppleScript body assignment — that assignment triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\">, which the sender cannot see locally while Gmail and Outlook show it as quoted text (#304). If a preflight eligibility check refuses the call before GUI work starts, it FAILS with a named reason and an alternative and creates/sends nothing. Eight named input/eligibility reasons (these govern the GUI path; when the opt-in direct write creates the draft, Accessibility and the length limit do not apply): encoded mailto URL above 8000 (MAILTO_URL_TOO_LONG); format is not 'plain'; empty subject; Accessibility not granted (grant it, or use open_mailto — zero TCC, no attachments); from_address is not a bare addr-spec; an attachment path contains non-ASCII characters (create the draft without attachments and drag the file in, #220); a to/cc/bcc recipient carries a display name on a SEND — never on a draft, where display names are GUI-filled (#277/#404); signature mode named whose name is missing or not unique in Mail (use list_signatures, or mode none). If a To/Cc/Bcc list contains any display name, that entire list (including bare entries and Bcc addresses) is temporarily written to the system clipboard for GUI filling. Clipboard-reading apps or Universal Clipboard may obtain it depending on system settings. Restoring prior clipboard contents cannot revoke data already read or synced. Use an all-bare list or enter recipients manually in Mail to avoid this named-list clipboard path. Does NOT thread: this tool sets no In-Reply-To/References (the mailto URL it builds adds no header field beyond cc, bcc, subject and body, and the direct-write MIME carries no such headers), so a reply drafted here is a fresh compose — one such draft was observed outside the original conversation (#510). Whether Mail honors an In-Reply-To passed through mailto has not been tested. For a draft whose headers carry the original's In-Reply-To/References, use reply_email with save_as_draft: true — the sender account is chosen by Mail's reply command (no from_address parameter).",
+      "description" : "transport=imap creates a server draft using the configured sender without opening Mail or sending. Supports named recipients, plain text, HTML, inline Markdown, and local attachments. No Mail signature. Returns message_id and appended, not_appended or unknown. Review before any separate send_draft and never retry unknown automatically. The following applies to transport=mail (default). Signature: the tool never appends a handwritten signature to body. Use signature.mode named (with exact Mail name) or none for an explicit native selection; omit/mail_default to leave Mail's selection unchanged. Pass message text only when Mail supplies the signature, or choose none when body already includes a manual signature. Selection is reported separately and is not proof of body insertion. This tool does not guarantee the signature appears in the body: verify a draft on first use of this Mail setup before formal sending, or use none plus caller-supplied signature text. Unsupported explicit UI selection refuses before dispatch. The opt-in direct write (create_draft) inserts no signature yet (#587): it is used for none, and for mail_default only when Mail has no signature for the account; other calls take the GUI path, where Mail applies the signature. A first-use check made on the direct write does not exercise Mail's signature menu, so check a draft made on the GUI path before relying on compose_email. Mode none needs Mail to show a signature menu (at least one signature for the account). update_draft keeps Mail's behaviour for the replacement draft: with mail_default Mail may insert its default signature again, so pass none when the body already ends with one. On the GUI path, MAILTO_URL_TOO_LONG refuses encoded URLs above 8000 before any GUI operation; check_compose_length reports exact body/total size. The opt-in direct write has no such limit: when it creates the draft, a long body is written in full (a line over 998 octets makes the html part quoted-printable, #588). Create a short or empty-body draft and manually paste the full body in Mail (keep it where the user chooses), or use separately approved smaller messages. Create a new draft email. On the GUI path, success leaves the compose window open for review, manual edits and attachments; autosave or synchronization may change the saved draft ROWID before a later call. No cross-resave stable selector is exposed: both ROWID and RFC Message-ID changed in a controlled Mail resave (#405); do not treat a draft id as permanent. Display-name recipients (Name <email>) in to, cc AND bcc ride the clean path on DRAFTS: each list carrying a display name is omitted from the mailto URL and filled through the compose window — the field is located by its AXIdentifier (Mail.toField / Mail.ccField / Mail.bccField), focused, pasted from the clipboard, Tab-committed, and its tokens read back (count + display names) before the save (#277 to, #404 cc/bcc; needs Accessibility). A hidden Bcc field is revealed via View ▸ Bcc Address Field and deliberately left visible — the result says bcc_field_revealed: true. After the save — only when cc or bcc carried a display name; a bare-address call gets no recipients_verified — the draft carrying this subject (newest id wins, #409: another same-subject draft can be selected) has its cc/bcc ADDRESSES re-read and compared with the request: the result says recipients_verified: true, or recipients_verified: false with a recipients_diff JSON object, or recipients_receipt: unavailable when the read could not run — the draft is kept in every case, never deleted. Recipient receipt reads stop on the first failure without retry; only successful NOTFOUND reads are polled (at most three reads with 0.4 seconds between reads). Caveat: that receipt scans every account's drafts mailbox through a cancellable osascript subprocess (#406); when it hits the 45 s deadline the result says unavailable (not \"not found\") and the draft is still saved. Caveat (#408): Mail.toField / Mail.ccField / Mail.bccField were observed on Mail for macOS 27 only. One macOS 27 live run covered a mixed named+bare multi-recipient Cc list with named To/Bcc; Contacts-renamed token behavior and macOS 13–26 field identifiers remain unverified. Field lookup/reveal failure paths include FILLFIELD and BCCREVEAL before the explicit save; GUI cleanup can still fail and leave a window or draft. The body comes from Mail's own editor — or, only with CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1 and a call that meets every condition of the experimental direct-write path (the closed lists in the message-composition spec, Requirement: Direct-write draft path; if any condition fails the call takes this GUI path), from a MIME message written straight into Mail's store, which opens no window and needs Full Disk Access and Automation instead of Accessibility (#472/#475) — never from an AppleScript body assignment — that assignment triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\">, which the sender cannot see locally while Gmail and Outlook show it as quoted text (#304). If a preflight eligibility check refuses the call before GUI work starts, it FAILS with a named reason and an alternative and creates/sends nothing. Eight named input/eligibility reasons (these govern the GUI path; when the opt-in direct write creates the draft, Accessibility and the length limit do not apply): encoded mailto URL above 8000 (MAILTO_URL_TOO_LONG); format is not 'plain'; empty subject; Accessibility not granted (grant it, or use open_mailto — zero TCC, no attachments); from_address is not a bare addr-spec; an attachment path contains non-ASCII characters (create the draft without attachments and drag the file in, #220); a to/cc/bcc recipient carries a display name on a SEND — never on a draft, where display names are GUI-filled (#277/#404); signature mode named whose name is missing or not unique in Mail (use list_signatures, or mode none). If a To/Cc/Bcc list contains any display name, that entire list (including bare entries and Bcc addresses) is temporarily written to the system clipboard for GUI filling. Clipboard-reading apps or Universal Clipboard may obtain it depending on system settings. Restoring prior clipboard contents cannot revoke data already read or synced. Use an all-bare list or enter recipients manually in Mail to avoid this named-list clipboard path. Does NOT thread: this tool sets no In-Reply-To/References (the mailto URL it builds adds no header field beyond cc, bcc, subject and body, and the direct-write MIME carries no such headers), so a reply drafted here is a fresh compose — one such draft was observed outside the original conversation (#510). Whether Mail honors an In-Reply-To passed through mailto has not been tested. For a draft whose headers carry the original's In-Reply-To/References, use reply_email with save_as_draft: true — the sender account is chosen by Mail's reply command (no from_address parameter).",
       "name" : "create_draft"
     },
     {
@@ -107,7 +108,7 @@
       "name" : "create_rule"
     },
     {
-      "description" : "Delete an email (move to trash)",
+      "description" : "Delete an email (move to trash) With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync.",
       "name" : "delete_email"
     },
     {
@@ -123,19 +124,19 @@
       "name" : "enable_rule"
     },
     {
-      "description" : "DEPRECATED — renamed to batch_export_emails_markdown; this alias will not be removed before the next major release (v3.0). Export a batch of emails to verbatim markdown files server-side (frozen 6-field frontmatter + verbatim body), optionally with attachments, into an allowed-roots-validated output_dir. Returns a per-email manifest. Designed for large archive jobs: one call replaces per-email fetch + client-side transcription. Concurrency contract (#236): exports to the SAME output_dir are serialized via an advisory lock (.export.lock) — an overlapping call fails fast with a clear error instead of silently overwriting colliding filenames; wait for the other run and retry. Different output_dirs run freely in parallel. The lock serializes same-host runs on a local filesystem only (flock semantics) — two machines exporting to one cloud-synced folder are not coordinated.",
+      "description" : "DEPRECATED — renamed to batch_export_emails_markdown; this alias will not be removed before the next major release (v3.0). Export a batch of emails to verbatim markdown files server-side (frozen 6-field frontmatter + verbatim body), optionally with attachments, into an allowed-roots-validated output_dir. Returns a per-email manifest. Designed for large archive jobs: one call replaces per-email fetch + client-side transcription. Concurrency contract (#236): exports to the SAME output_dir are serialized via an advisory lock (.export.lock) — an overlapping call fails fast with a clear error instead of silently overwriting colliding filenames; wait for the other run and retry. Different output_dirs run freely in parallel. The lock serializes same-host runs on a local filesystem only (flock semantics) — two machines exporting to one cloud-synced folder are not coordinated. Uses local identity evidence or a fresh in-memory snapshot. Check direction_inferred on each item. Only opts.refresh_identity=true requests configured addresses from Mail, and CHE_MAIL_APP_ACCESS=never refuses that request before writing files.",
       "name" : "export_emails_markdown"
     },
     {
-      "description" : "Extract the email address from a full address string (e.g., 'John Doe <john@example.com>' -> 'john@example.com')",
+      "description" : "Extract the email address from a full address string (e.g., 'John Doe <john@example.com>' -> 'john@example.com') Parses one mailbox in Swift without Mail. Rejects ambiguous lists and control characters.",
       "name" : "extract_address"
     },
     {
-      "description" : "Extract the name from a full email address (e.g., 'John Doe <john@example.com>' -> 'John Doe')",
+      "description" : "Extract the name from a full email address (e.g., 'John Doe <john@example.com>' -> 'John Doe') Parses one mailbox in Swift without Mail. Returns an empty name for a bare address. Rejects ambiguous lists and control characters.",
       "name" : "extract_name_from_address"
     },
     {
-      "description" : "Flag or unflag an email",
+      "description" : "Flag or unflag an email With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync. For an unindexed server draft only, replace id with a complete draft_receipt from append_draft or IMAP create_draft and supply account_id. The server rechecks the drafts mailbox and Draft flag.",
       "name" : "flag_email"
     },
     {
@@ -143,11 +144,11 @@
       "name" : "forward_email"
     },
     {
-      "description" : "Get detailed information about a specific mail account",
+      "description" : "Look up a local mail account. Local enabled state is unknown (null) and addresses omit aliases. For configured addresses and enabled state use list_accounts with include_configured=true in auto mode.",
       "name" : "get_account_info"
     },
     {
-      "description" : "Get full content of a specific email. Returns HTML by default (preserving links), or plain text/raw source with format parameter. Caveat (#561): the decoding of malformed mail (raw 8-bit bytes in a quoted-printable part, non-ASCII bytes under a us-ascii label) was tested on synthetic messages and has not been compared against a real mailbox.",
+      "description" : "Get full content of a specific email. Reads the local .emlx first. In CHE_MAIL_APP_ACCESS=never a header-only partial message returns body_downloaded=false and nudge_delivered=false without asking Mail to download it. Returns HTML by default (preserving links), or plain text/raw source with format parameter. Caveat (#561): the decoding of malformed mail (raw 8-bit bytes in a quoted-printable part, non-ASCII bytes under a us-ascii label) was tested on synthetic messages and has not been compared against a real mailbox.",
       "name" : "get_email"
     },
     {
@@ -171,7 +172,7 @@
       "name" : "get_emails_batch"
     },
     {
-      "description" : "Get Mail application information (version, fetch interval, background activity)",
+      "description" : "Get Mail application information (version, fetch interval, background activity) A local report reads the app version without Mail and returns null for unavailable dynamic fields. In auto mode Mail is asked for current activity.",
       "name" : "get_mail_app_info"
     },
     {
@@ -179,15 +180,15 @@
       "name" : "get_mail_log_events"
     },
     {
-      "description" : "Get detailed information about a mail rule",
+      "description" : "Get detailed information about a mail rule Reads verified rule and active-state fields locally when available. Only auto mode can request missing data from Mail.",
       "name" : "get_rule_details"
     },
     {
-      "description" : "Get the content of a signature",
+      "description" : "Get the content of a signature Looks up a unique signature in Mail's local stores. Local HTML is reduced to visible text without executing it.",
       "name" : "get_signature"
     },
     {
-      "description" : "Get special mailbox names. Without an account selector: the app-level unified names (inbox, drafts, sent, trash, junk, outbox). With account_id or account_name: canonical account metadata and that account's real (localized/provider) leaf names for inbox, drafts, sent, trash and junk — e.g. a Gmail account returns drafts \"草稿\", junk \"垃圾郵件\"; an Exchange inbox can localize (收件匣) (#179/#249). outbox stays unified-only. A present type may also carry `<type>_path`, the full mailbox path (e.g. drafts_path \"[Gmail]/草稿\") in the same representation as search_emails' `mailbox` field (requires Full Disk Access). It is returned only when Mail confirms that the exact Envelope Index candidate is the account's native special-mailbox child (#376); shared parent names, a unique leaf and position are not proof. No index, unavailable or ambiguous native evidence, or a slash or control character in a folder name leaves the path absent while the leaf stays present: consumers must keep a leaf-based fallback. A present path equals the leaf exactly when the mailbox is top-level. Path verification is one more bounded, read-only non-GUI query that needs an existing Automation grant. Not yet run on real Mail: a same-account lookalike such as an ordinary Projects/Drafts folder (#376).",
+      "description" : "Get special mailbox names. Without an account selector: the app-level unified names (inbox, drafts, sent, trash, junk, outbox). With account_id or account_name: canonical account metadata and that account's real (localized/provider) leaf names for inbox, drafts, sent, trash and junk — e.g. a Gmail account returns drafts \"草稿\", junk \"垃圾郵件\"; an Exchange inbox can localize (收件匣) (#179/#249). outbox stays unified-only. A present type may also carry `<type>_path`, the full mailbox path (e.g. drafts_path \"[Gmail]/草稿\") in the same representation as search_emails' `mailbox` field (requires Full Disk Access). It is returned only when Mail confirms that the exact Envelope Index candidate is the account's native special-mailbox child (#376); shared parent names, a unique leaf and position are not proof. No index, unavailable or ambiguous native evidence, or a slash or control character in a folder name leaves the path absent while the leaf stays present: consumers must keep a leaf-based fallback. A present path equals the leaf exactly when the mailbox is top-level. Path verification is one more bounded, read-only non-GUI query that needs an existing Automation grant. Not yet run on real Mail: a same-account lookalike such as an ordinary Projects/Drafts folder (#376). Exception for user-configured reads: a verified per-account mailbox-roles.json mapping returns source=configured and exact path components. Configured roles never authorize writes. Without a mapping, native role lookup requires auto mode.",
       "name" : "get_special_mailboxes"
     },
     {
@@ -199,7 +200,7 @@
       "name" : "import_mailbox"
     },
     {
-      "description" : "List all mail accounts configured in Apple Mail",
+      "description" : "List accounts from local Mail directories and AccountsMap.plist. Local rows have account_source=local, enabled=null and identity_complete=false. An unknown address leaves the UUID as the name. If the directory cannot be read or a primary address is missing, auto tries Mail for the configured list (account_source=mail).",
       "name" : "list_accounts"
     },
     {
@@ -211,7 +212,7 @@
       "name" : "list_attachments_batch"
     },
     {
-      "description" : "List all draft emails for one account. Each entry carries `subject` and the draft's current numeric `id` (message ROWID), accepted by update_draft.draft_id and delete_email.id. This is not a stable key: autosave or synchronization can replace the row even before the next call. Use a freshly listed id promptly and handle a stale-id refusal; for an unchanged exact subject that is unique in the same account scope, update_draft.subject_match is an alternative content selector, not a permanent identity. Resolves the account's real drafts mailbox via Mail's unified drafts mailbox (works with localized/provider-specific names like Gmail's [Gmail]/草稿 — no hardcoded 'Drafts' lookup, see #174).",
+      "description" : "List all draft emails for one account. Each entry carries `subject` and the draft's current numeric `id` (message ROWID), accepted by update_draft.draft_id and delete_email.id. This is not a stable key: autosave or synchronization can replace the row even before the next call. Use a freshly listed id promptly and handle a stale-id refusal; for an unchanged exact subject that is unique in the same account scope, update_draft.subject_match is an alternative content selector, not a permanent identity. Resolves the account's real drafts mailbox via Mail's unified drafts mailbox (works with localized/provider-specific names like Gmail's [Gmail]/草稿 — no hardcoded 'Drafts' lookup, see #174). With mailbox-roles.json, a matching account_id and a verified drafts path, reads the local index and labels each row source=configured. Otherwise the native path requires auto mode.",
       "name" : "list_drafts"
     },
     {
@@ -223,15 +224,23 @@
       "name" : "list_mailboxes"
     },
     {
-      "description" : "List all mail rules",
+      "description" : "List all mail rules Reads a recognized Mail rules plist first. Missing or unsupported local data requires auto mode and Mail.",
       "name" : "list_rules"
     },
     {
-      "description" : "List all email signatures",
+      "description" : "List all email signatures Reads available local and iCloud signature lists without downloading cloud placeholders. Conflicting definitions require Mail in auto mode.",
       "name" : "list_signatures"
     },
     {
-      "description" : "List all SMTP servers",
+      "description" : "Evaluate a smart mailbox by id in the local Envelope Index. Supported criteria: from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment. Returns messages (newest first), truncated, evaluation=sqlite and exclusion_source. Excludes junk, plus trash and sent unless included. Uses configured mailbox-roles.json paths per account. In auto only, missing exclusions require native Mail confirmation via Automation. No GUI. Requires Full Disk Access. SMART_MAILBOX_NOT_FOUND, SMART_MAILBOX_NOT_EVALUABLE, ENVELOPE_INDEX_UNAVAILABLE (see check_fda) or SMART_MAILBOX_EXCLUSIONS_UNRESOLVED return no messages.",
+      "name" : "list_smart_mailbox_messages"
+    },
+    {
+      "description" : "Read smart mailbox definitions and stored unread counts from Mail’s local plist, including mailboxes inside folders. Requires Full Disk Access. Each row includes id, name, match, include_sent, include_trash, in_folder, unread_count (null if unknown), criteria and evaluable. Unsupported criteria are listed with evaluable=false. SMART_MAILBOX_STORE_UNREADABLE means the local store was missing, ambiguous or unreadable. No Mail automation.",
+      "name" : "list_smart_mailboxes"
+    },
+    {
+      "description" : "List all SMTP servers Local configuration is used when supported. Only server names and hosts are returned. Missing local configuration requires auto mode and Mail.",
       "name" : "list_smtp_servers"
     },
     {
@@ -243,11 +252,11 @@
       "name" : "mark_as_junk"
     },
     {
-      "description" : "Mark an email as read or unread",
+      "description" : "Mark an email as read or unread With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync. For an unindexed server draft only, replace id with a complete draft_receipt from append_draft or IMAP create_draft and supply account_id. The server rechecks the drafts mailbox and Draft flag.",
       "name" : "mark_read"
     },
     {
-      "description" : "Move an email to another mailbox",
+      "description" : "Move an email to another mailbox With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync.",
       "name" : "move_email"
     },
     {
@@ -283,7 +292,7 @@
       "name" : "set_flag_color"
     },
     {
-      "description" : "Synchronize an IMAP account with the server. Supply account_name (description) and/or account_id (UUID) — at least one is required.",
+      "description" : "Ask Mail to synchronize an IMAP account with the server (auto mode only). Local reads reflect the last Mail sync, including after direct writes. Supply account_name (description) and/or account_id (UUID) — at least one is required.",
       "name" : "synchronize_account"
     },
     {
@@ -297,6 +306,13 @@
       "description" : "Optional. Colon-separated absolute folder paths that save_attachment and the Markdown export tools may write into, for example /Volumes/Archive/Mail:/Users/you/Mail Exports. When set, these folders REPLACE the default (your home folder, excluding system and sensitive paths). Leave empty to keep the default.",
       "required" : false,
       "title" : "Allowed save and export folders",
+      "type" : "string"
+    },
+    "mail_app_access" : {
+      "default" : "auto",
+      "description" : "Use auto for local-first reads with Mail available, or never to block AppleScript, window control and mailto links. Both allow explicit IMAP and SMTP requests for configured accounts. Use lowercase. Any other value, including an empty field, stops startup.",
+      "required" : true,
+      "title" : "Mail application access",
       "type" : "string"
     }
   },

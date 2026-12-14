@@ -62,7 +62,7 @@ public enum FDACheckReport {
             return "⚠️ " + summary
                 + "\nThe probe can read the file, but this server's own attempt to open the index"
                 + " failed: \(IndexReaderProvider.firstLine(failure))"
-                + "\nUntil it opens, read tools run on the AppleScript fallback and the SQLite-only"
+                + "\nUntil it opens, only reads with an enabled fallback can ask Mail. SQLite-only"
                 + " features (search_emails projection=ids/count/summary, batch_export_emails_markdown)"
                 + " fail. Reconnect the server (/mcp in Claude Code, or restart Claude Desktop) so it"
                 + " starts with a fresh process. If it fails the same way after reconnecting, the probe"
@@ -74,7 +74,7 @@ public enum FDACheckReport {
     /// two decide `truncated` differently (SQLite fetches limit+1 and is exact;
     /// AppleScript estimates), so say so before someone compares before and after.
     private static let truncatedCaveat =
-        "\nReads made before now ran on the AppleScript fallback. The two paths decide `truncated`"
+        "\nIf earlier reads used the AppleScript fallback, note that the two paths decide `truncated`"
         + " differently (SQLite is exact, AppleScript estimates), so a repeated search may report it"
         + " differently."
 

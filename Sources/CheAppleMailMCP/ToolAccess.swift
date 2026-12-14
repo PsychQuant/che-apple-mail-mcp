@@ -26,6 +26,8 @@ enum ToolAccess: CaseIterable {
     /// Creates something inside Mail and changes nothing that exists. A repeat
     /// adds another.
     case add
+    /// The IMAP transport can copy a message, or change its remote state.
+    case remoteCopy, remoteChange
     /// Asks the mail server for new mail. A repeat fetches only what arrived since.
     case fetch
     /// Puts text the caller wrote where it can leave, and sends nothing: a draft
@@ -58,11 +60,11 @@ enum ToolAccess: CaseIterable {
             return .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false)
         case .fetch:
             return .init(readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true)
-        case .prepareMail:
+        case .prepareMail, .remoteCopy:
             return .init(readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true)
         case .change, .writeFile:
             return .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false)
-        case .replaceDraft, .send:
+        case .replaceDraft, .send, .remoteChange:
             return .init(readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true)
         }
     }
@@ -73,21 +75,24 @@ enum ToolAccess: CaseIterable {
             return ["check_accessibility", "check_automation", "check_fda", "extract_address",
                     "extract_name_from_address", "get_account_info", "get_mail_app_info", "get_rule_details",
                     "get_signature", "get_special_mailboxes", "get_unread_count", "list_accounts",
-                    "list_mailboxes", "list_rules", "list_signatures", "list_smtp_servers"]
+                    "list_mailboxes", "list_rules", "list_signatures", "list_smtp_servers", "list_smart_mailboxes"]
         case .readMail:
             return ["get_email", "get_email_headers", "get_email_metadata", "get_email_source", "get_emails_batch",
                     "get_mail_log_events", "list_attachments", "list_attachments_batch", "list_drafts",
-                    "list_emails", "list_vip_senders", "search_emails"]
+                    "list_emails", "list_vip_senders", "search_emails", "list_smart_mailbox_messages"]
         case .add:
-            return ["copy_email", "create_mailbox"]
+            return ["create_mailbox"]
+        case .remoteCopy:
+            return ["copy_email"]
+        case .remoteChange:
+            return ["delete_email", "flag_email", "mark_read", "move_email"]
         case .fetch:
             return ["check_for_new_mail", "synchronize_account"]
         case .prepareMail:
             return ["append_draft", "create_draft", "open_mailto"]
         case .change:
-            return ["create_rule", "delete_email", "delete_mailbox", "delete_rule", "enable_rule", "flag_email",
-                    "import_mailbox", "mark_as_junk", "mark_read", "move_email", "set_background_color",
-                    "set_flag_color"]
+            return ["create_rule", "delete_mailbox", "delete_rule", "enable_rule", "import_mailbox",
+                    "mark_as_junk", "set_background_color", "set_flag_color"]
         case .replaceDraft:
             return ["update_draft"]
         case .writeFile:

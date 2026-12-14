@@ -49,6 +49,7 @@ final class EnvelopeIndexReaderTests: XCTestCase {
         XCTAssertNotNil(reader)
     }
 
+    // spectra-scenario: sqlite-query-engine / Database file not accessible
     func testInitWithNonexistentPathThrows() {
         XCTAssertThrowsError(try EnvelopeIndexReader(databasePath: "/nonexistent/path/db")) { error in
             guard let mailError = error as? MailSQLiteError else {
@@ -93,6 +94,7 @@ final class EnvelopeIndexReaderTests: XCTestCase {
         XCTAssertNoThrow(try EnvelopeIndexReader(databasePath: try makeEmptyTestDB(), accountMapping: [:]))
     }
 
+    // spectra-scenario: sqlite-query-engine / Database file path with V10
     func testDefaultDatabasePathUsesV10() {
         let path = EnvelopeIndexReader.defaultDatabasePath
         XCTAssertTrue(path.contains("/V10/"), "Path should contain V10 segment")

@@ -140,12 +140,10 @@ public final class IndexReaderProvider: @unchecked Sendable {
     private func failureLine(message: String, trigger: Trigger, probe: FDAStatus.Detail) -> String {
         switch trigger {
         case .startup:
-            // The prefix and the fallback explanation are the documented startup
-            // message (README, "Diagnosing fast-path bypass"); the retry sentence
-            // is new with #537.
+            // The server decides which reads can fall back to Mail.
             return "EnvelopeIndexReader init failed: \(message)\n"
-                + "Read tools will use the AppleScript fallback path (slower; expected for "
-                + "EWS-only accounts, see README) until the index can be opened. The server "
+                + "Reads that require the index are unavailable. Only tools with an enabled "
+                + "Mail fallback can ask Mail for missing data. The server "
                 + "retries when a read tool runs, at most once every \(Int(retryInterval)) s, "
                 + "and check_fda retries at once. For local IMAP/POP accounts this usually "
                 + "means Full Disk Access is missing — see the actionable steps above.\n"

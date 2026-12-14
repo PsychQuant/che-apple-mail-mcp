@@ -22,7 +22,8 @@ Apple Mail MCP server for macOS,加上 Foresay-derived confirmation protocol + I
 
 ### MCP Server
 - **mail** ← `bin/che-apple-mail-mcp-wrapper.sh`(Swift binary)
-- 提供 44+ tools 操作 Apple Mail.app:list/search/get/compose/move/delete/attachment
+- 先以 `tools/list` 核對目前執行檔的工具與參數。支援 `CHE_MAIL_APP_ACCESS=never` 的版本會禁止操作 Mail，資料以最近一次同步為準。
+- 明確選擇 `transport: "imap"` 前，先確認工具提供這個參數，舊版可能忽略它。建立草稿、調整已讀及旗標、搬移、複製與移到垃圾桶都沿用既有授權範圍。結果為 `unknown` 時先核對伺服器，不能換路徑重試。
 
 ### Commands
 - `/archive-mail` — 歸檔指定聯絡人的郵件到 Markdown(v2.7.0+ 加入 confirmation phases、v2.8.0+ 用 `.claude/.mail/` namespace)
@@ -40,7 +41,7 @@ Apple Mail MCP server for macOS,加上 Foresay-derived confirmation protocol + I
 ### Rules(v2.7.0+ 新增)
 - `confirmation-triggers.md` — 何時必 confirm、何時可 skip
 - `false-positive-detection.md` — Search 結果中偵測 sibling activity / CC pollution / subject collision
-- `compose-wrapper-free.md`(v2.43.0 匯入)— **已移除觸發上游引文問題 FB11734014 的 body 注入路徑(#304／#310)**:compose 工具的 body 來源(只來自 Mail 編輯器;`create_draft` 的 opt-in 直接寫入例外,#475)、九類失敗原因與處置（第 9 類暫時、只適用 `reply_email` 帶附件，#534／#608）、表外的參數拒絕（`forward_email` 帶 `save_as_draft: true` 而沒有 `body`，#599／#673，不是表中的一類）、自訂寄件人/人名收件人/附件 recipes、TCC fallback ladder(-1743 時走 `open_mailto`)。Canonical 版在 server repo 的 `.claude/rules/`,此為同步副本
+- `compose-wrapper-free.md`(v2.43.0 匯入)— **已移除觸發上游引文問題 FB11734014 的 body 注入路徑(#304／#310)**:compose 工具的 body 來源(Mail 編輯器、實驗性本機草稿寫入與明確選用的 IMAP 草稿)、九類失敗原因與處置（第 9 類暫時、只適用 `reply_email` 帶附件，#534／#608）、表外的參數拒絕（`forward_email` 帶 `save_as_draft: true` 而沒有 `body`，#599／#673，不是表中的一類）、自訂寄件人/人名收件人/附件 recipes、TCC fallback ladder(-1743 時走 `open_mailto`)。Canonical 版在 server repo 的 `.claude/rules/`,此為同步副本
 
 ## 設計哲學
 

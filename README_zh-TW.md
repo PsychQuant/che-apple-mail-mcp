@@ -5,7 +5,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
-**最完整的 Apple Mail MCP 伺服器** - 61 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
+**最完整的 Apple Mail MCP 伺服器** - 63 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
 
 這是給你的 Apple Mail 用的 MCP：Mail 裡設好的帳號、Mail 存在這台 Mac 上的信，以及郵件伺服器上的信匣。它不一定經過 Mail 這個 App：
 
@@ -13,9 +13,50 @@
 |---|---|---|
 | 直接讀 Mail 的本機資料（SQLite 與 `.emlx`） | 讀信、搜尋、匯出 | 完全磁碟取用權限；資料新舊取決於 Mail 上次同步 |
 | Mail App（AppleScript、撰寫視窗） | 大部分寫入：撰寫、回覆、轉寄、搬移、標記、刪除 | Mail 開著；自動化權限，撰寫另需輔助使用 |
-| 直接連郵件伺服器（IMAP 與 SMTP） | `send_draft`（[#742](https://github.com/PsychQuant/che-apple-mail-mcp/issues/742)）、`append_draft`（[#744](https://github.com/PsychQuant/che-apple-mail-mcp/issues/744)） | `direct-transport.json` 的設定與 App 專用密碼；不需要 Mail 開著、不套用簽名，Mail 要等下次同步才看得到 |
+| Path 4 直接連郵件伺服器 | `append_draft`、`send_draft`，以及明確選擇 IMAP 的已讀、旗標、移動、複製、移到垃圾桶、建立草稿 | `direct-transport.json` 與獨立憑證。Mail 要等下次同步才會顯示變更。 |
 
 [English](README.md) | [繁體中文](README_zh-TW.md)
+
+---
+
+## 優先讀取本機郵件
+
+MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先使用 Path 0。資料只反映 Mail 上次同步的狀態。在 `auto` 模式下，可呼叫 `check_for_new_mail` 或 `synchronize_account` 請 Mail 更新。
+
+在 MCP 用戶端的伺服器設定裡指定環境變數，重新啟動 MCP 後生效。若要完全禁止工具操作 Mail，可將以下設定併入原本的伺服器項目。
+
+```json
+{ "env": { "CHE_MAIL_APP_ACCESS": "never" } }
+```
+
+使用 MCPB 套件時，可在 **Mail application access** 填入 `never`，或保留預設的 `auto`，再重啟 MCP。若用戶端傳入空字串或未展開的變數，伺服器會停止啟動。已用本機模擬程式驗證設定傳遞，尚未實測桌面程式安裝流程。詳見[資料存取與傳送說明](mcpb/PRIVACY.md)。
+
+| 設定 | 行為 |
+| --- | --- |
+| 未設定或 `auto` | 先讀本機。資料不足時，支援備援的工具可請 Mail 協助。仍可明確要求需要 Mail 的操作。 |
+| `never` | 即使 Mail 已開啟，也不執行 AppleScript、不操作視窗、不開啟 `mailto:`。必須使用 Mail 的工具回報 `MAIL_APP_DISABLED`。 |
+| 空字串或其他值 | 啟動失敗。請使用上述小寫值，或移除設定。 |
+
+`never` 仍可使用下列工具，實際結果取決於本機資料、權限與直接傳送設定。
+
+- **帳號與信箱**　`list_accounts`、`get_account_info`、`list_mailboxes`、`get_unread_count`、`list_vip_senders`
+- **信件與附件**　`list_emails`、`search_emails`、`get_email`、`get_emails_batch`、`get_email_headers`、`get_email_source`、`get_email_metadata`、`list_attachments`、`list_attachments_batch`、`save_attachment`
+- **匯出**　`batch_export_emails_markdown` 與舊名稱 `export_emails_markdown`
+- **本機設定與地址**　`extract_address`、`extract_name_from_address`、`list_rules`、`get_rule_details`、`list_signatures`、`get_signature`、`list_smtp_servers`、`get_mail_app_info`
+- **信箱角色與智慧型信箱**　`list_drafts`、`get_special_mailboxes`、`list_smart_mailboxes`、`list_smart_mailbox_messages`
+- **直接傳送**　`append_draft`、`send_draft`（Path 4）
+- **須明確選用 IMAP**　`mark_read`、`flag_email`、`copy_email`、`move_email`、`delete_email`、`create_draft`
+- **診斷與本機設定**　`check_fda`、`check_automation`、`check_accessibility`、`get_mail_log_events`、`check_compose_length`、`get_email_classification_policy`、`configure_email_classification`
+
+本機資料不足且無法使用 Mail 備援時會收到 `LOCAL_DATA_UNAVAILABLE`。批次會保留成功項目與原順序。若只有標頭，`get_email` 回傳 `body_downloaded: false` 和 `nudge_delivered: false`。附件尚未下載時，即使傳入 `download_if_missing: true` 也不會要求 Mail 下載。仍需透過 Mail 的操作包括套用分類、設定旗標顏色、垃圾郵件訓練、更新原有草稿及使用撰寫視窗。自動化歸檔仍須核對各步驟所需的信箱角色。
+
+### 帳號與匯出方向
+
+`list_accounts` 直接讀取帳號目錄與 `AccountsMap.plist`，即使 SQLite 索引暫時無法開啟也能列舉。回傳的本機資料標記為 `account_source: "local"`、`identity_complete: false`、`enabled: null`。無法辨識主要地址時使用 UUID。目錄無法讀取或有帳號缺少地址時，`auto` 才試著向 Mail 取得清單。若需要設定中的別名與啟用狀態，請在 `auto` 明確傳入 `include_configured: true`。成功的資料來自 `account_source: "mail"`，查詢失敗會回報錯誤。
+
+批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，兩個要求 Mail 補齊資料的選項都會被拒絕。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
+
+Path 4 仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文字草稿，確認後再以回傳的 `message_id` 呼叫 `send_draft`。不會因本機讀取失敗而自動連線。若結果為 `unknown`，先查伺服器上的草稿匣或寄件備份，切勿僅因本機尚未同步就重試。
 
 ---
 
@@ -23,7 +64,7 @@
 
 | 功能 | 其他 MCP | che-apple-mail-mcp |
 |------|----------|-------------------|
-| 工具總數 | ~20 | **61** |
+| 工具總數 | ~20 | **63** |
 | 開發語言 | Python | **Swift (原生)** |
 | 搜尋速度 | 秒級 (AppleScript) | **毫秒級 (SQLite)** |
 | 搜尋欄位 | 主旨/寄件人 | **主旨/寄件人/收件人/日期** |
@@ -65,7 +106,7 @@ claude plugin install che-apple-mail-mcp@che-apple-mail-mcp
 
 | plugin 提供 | 只裝 MCP |
 |---|---|
-| 全部 61 個 MCP 工具 | ✅ 有 |
+| 全部 63 個 MCP 工具 | ✅ 有 |
 | `/archive-mail` 與 `-migrate` / `-rebuild-threads` / `-repair-synthetic-ids` / `-view` | ❌ 整套歸檔 SOP 不存在 |
 | `rules/compose-wrapper-free.md`——正式信件的 cite-block 紀律 | ❌ **影響最大**：對正式信件產生 `<blockquote type="cite">` 本文是 CRITICAL 缺陷，而這條規則正是防它的 |
 | `rules/confirmation-triggers.md`、`rules/false-positive-detection.md` | ❌ 破壞性操作沒有確認紀律 |
@@ -99,7 +140,7 @@ OneDrive）——同步活動會造成 MCP 連線逾時。
 
 ---
 
-## 全部 61 個工具
+## 全部 63 個工具
 
 ### 新建郵件的簽名
 
@@ -131,20 +172,22 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 
 | 工具 | 說明 |
 |------|------|
-| `list_accounts` | 列出所有郵件帳戶 |
-| `get_account_info` | 取得帳戶詳細資訊 |
+| `list_accounts` | 先列出本機帳號。需要別名與啟用狀態時，在 `auto` 下傳入 `include_configured: true`。 |
+| `get_account_info` | 查詢指定帳號。本機資料的 `enabled: null` 表示啟用狀態未知。 |
 
 </details>
 
 <details>
-<summary><b>信箱 (4)</b></summary>
+<summary><b>信箱 (6)</b></summary>
 
 | 工具 | 說明 |
 |------|------|
 | `list_mailboxes` | 列出所有信箱（資料夾） |
 | `create_mailbox` | 建立新信箱 |
 | `delete_mailbox` | 刪除信箱 |
-| `get_special_mailboxes` | 取得特殊信箱名稱（收件匣、草稿、寄件備份、垃圾桶、垃圾郵件、寄件匣） |
+| `get_special_mailboxes` | 核對指定帳號的信箱角色，未設定時可由 `auto` 查詢 Mail 原生名稱。 |
+| `list_smart_mailboxes` | 直接讀取本機智慧型信箱的定義、未讀數與可查詢狀態。 |
+| `list_smart_mailbox_messages` | 以信箱 ID 在 SQLite 列出符合條件的信件，無法核實排除條件時整批拒絕。 |
 
 </details>
 
@@ -189,7 +232,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | `forward_email` | 轉寄郵件 |
 | `redirect_email` | 重導向郵件（保留原始寄件者） |
 | `send_draft` | 經 SMTP 寄出伺服器草稿匣裡已有的一封草稿，不經 Mail（[#742](https://github.com/PsychQuant/che-apple-mail-mcp/issues/742)）。尚未對真實伺服器跑過。只限 `direct-transport.json` 列出的帳號，設定見下方「直接傳送（send_draft）」 |
-| `append_draft` | 經 IMAP 在伺服器的草稿匣建立一封新的純文字草稿，不經 Mail（[#744](https://github.com/PsychQuant/che-apple-mail-mcp/issues/744)）。尚未對真實伺服器跑過。只限 `direct-transport.json` 列出的帳號；只收純位址；回傳 `send_draft` 可用的 `message_id`。見下方「直接傳送」 |
+| `append_draft` | 經 IMAP 在伺服器的草稿匣建立一封新的純文字草稿，不經 Mail（[#744](https://github.com/PsychQuant/che-apple-mail-mcp/issues/744)）。已在一個 iCloud 帳號驗證底層 IMAP 流程，完整 MCP 呼叫仍待實測。只限 `direct-transport.json` 列出的帳號；只收純位址；回傳 `send_draft` 可用的 `message_id`。見下方「直接傳送」 |
 | `open_mailto` | 開啟 mailto URL |
 
 </details>
@@ -200,7 +243,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | 工具 | 說明 |
 |------|------|
 | `list_drafts` | 列出草稿郵件 — 每筆帶 `subject` + 數字 `id`（[#276](https://github.com/PsychQuant/che-apple-mail-mcp/issues/276)，additive；可直接餵 `update_draft.draft_id` / `delete_email.id`）|
-| `create_draft` | 建立草稿（支援附件） |
+| `create_draft` | 在 Mail 建立草稿，或以 `transport: "imap"` 直接建立含附件、顯示名稱與回覆標頭的伺服器草稿，均不會寄出。 |
 | `update_draft` | 更新既有草稿（upsert，[#276](https://github.com/PsychQuant/che-apple-mail-mcp/issues/276)）：以 `draft_id` 或精確 `subject_match` 定位 → 先建新（繼承 create_draft 資格與揭露）→ 再刪舊。刻意 create-then-delete + post-create receipt（失敗方向恆偏向保留草稿 — 最壞「可能並存」、絕不「兩頭空」）；0 或 >1 命中一律 refuse 列候選。重建後是新 id |
 
 </details>
@@ -261,7 +304,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 
 | 工具 | 說明 |
 |------|------|
-| `check_for_new_mail` | 檢查新郵件 |
+| `check_for_new_mail` | 在 `auto` 下明確要求 Mail 檢查新郵件，MCP 啟動時不自動收信。 |
 | `synchronize_account` | 同步 IMAP 帳戶 |
 
 </details>
@@ -440,9 +483,57 @@ claude
 
 ---
 
+## 不操作 Mail 也能用的功能
+
+`extract_address` 與 `extract_name_from_address` 直接在 Swift 解析單一地址。讀取簽名、規則或 SMTP 時，只回傳能從支援的 Mail 檔案確認的欄位。找不到檔案、版本不支援或資料衝突時，`auto` 可以詢問 Mail，`never` 會回報資料不足。Mail 版本可直接讀取，無法得知的即時狀態回傳 `null`。
+
+### 信箱角色與智慧型信箱
+
+若要在 Mail 關閉時查詢特殊信箱或草稿，可在 `~/.claude/.mail/mailbox-roles.json` 指定帳號 UUID 與完整路徑。範例中的帳號與信箱名稱請換成 `list_accounts` 及 `list_mailboxes` 實際列出的 UUID 與路徑元件。
+
+```json
+{
+  "version": 1,
+  "accounts": {
+    "11111111-1111-4111-8111-111111111111": {
+      "inbox": ["INBOX"], "drafts": ["Drafts"],
+      "sent": ["Parent", "Sent"], "trash": ["Trash"], "junk": ["Junk"]
+    }
+  }
+}
+```
+
+角色設定只供讀取，回傳資料會標記 `source: "configured"`。查詢智慧型信箱時必須核實每個相關帳號需要排除的信箱。垃圾郵件一律排除，寄件備份與垃圾桶依定義決定。無法確認時回報 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`，不支援的條件回報 `SMART_MAILBOX_NOT_EVALUABLE`。先用 `list_smart_mailboxes` 取得 `id`，再傳給 `list_smart_mailbox_messages`，`limit` 預設 50，範圍 1 到 500。
+
+### 直接修改伺服器上的郵件
+
+先從執行中伺服器的 `tools/list` 確認該工具支援 `transport`，舊版可能忽略這個參數。未指定或指定 `"mail"` 時，沿用既有 Mail 操作。要選用 Path 4，先完成下方的直接傳送設定，再明確傳入 `"transport": "imap"`。以下是 `mark_read` 的參數範例。
+
+```json
+{
+  "transport": "imap", "account_name": "owner@example.invalid",
+  "account_id": "11111111-1111-4111-8111-111111111111",
+  "mailbox": "INBOX", "id": "42", "read": true,
+  "expected_message_id": "<one@example.invalid>"
+}
+```
+
+- `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。資料不一致時先同步並重新搜尋。
+- `flag_email` 使用 `flagged` 布林值。新建的伺服器草稿若尚未同步，這兩個工具可將含 `uid`、`uid_validity`、`message_id`、`mailbox` 且結果為 `appended` 的完整回應傳入 `draft_receipt`，另給 `account_id`、`account_name` 和 `mailbox`。此時省略 `id` 與 `expected_message_id`，程式會重新核實草稿匣及草稿旗標。
+- `move_email`、`copy_email` 使用 `from_mailbox` 與 `to_mailbox`，只支援同帳號。目的地已有相同 Message-ID 時拒絕。`delete_email` 只移到伺服器明確標示的垃圾桶。複製需 UIDPLUS，移動及移到垃圾桶另需原生 MOVE。不會清空信箱。
+- `confirmed` 表示伺服器已回讀確認，`unchanged` 表示狀態原本就相符。寫入前的身分核對失敗會回報 `IMAP_REFUSED`。寫入後無法確認時回報 `unknown`，請先核對伺服器，不要直接重試。本機索引等下次同步才更新。
+
+已讀與旗標已在單一 iCloud 試點的本人草稿完成雙向切換與回讀。搬移、複製、移到垃圾桶僅以模擬伺服器驗證。詳見[本機寫入實驗紀錄](docs/path0-write-evidence.md)。
+
+### 直接建立含格式或附件的草稿
+
+`create_draft` 指定 `transport: "imap"` 時，使用 `account_id` 或能唯一選取帳號的 `from_address`。填入 `to` 陣列、`subject` 與 `body`。可帶 `cc`、`bcc`、`from_name`、`attachments` 與 `reply_to_message_id`。回覆標頭不會自動加入原信收件人。省略 `signature` 或設定 `{"mode":"none"}`。
+
+預設純文字，亦可選 `html` 或 `markdown`（支援行內格式），都會附純文字版本。最多 100 位收件人、50 個附件，每件最多 10 MiB，原始資料合計最多 15 MiB。請使用已下載的一般檔案絕對路徑。沿用外寄檔案限制，拒絕符號連結和硬連結。建立草稿只使用 IMAP。審閱後要寄出時，另以 `message_id` 呼叫 `send_draft`。
+
 ## 直接傳送（send_draft、append_draft）
 
-> **尚未對真實郵件伺服器跑過。** 在結果記到 [#742](https://github.com/PsychQuant/che-apple-mail-mcp/issues/742)
+> **`send_draft` 尚未透過真實 SMTP 伺服器驗證。** 在結果記到 [#742](https://github.com/PsychQuant/che-apple-mail-mcp/issues/742)
 > 之前，每一種結果都當成未經驗證。
 
 `send_draft` 經 SMTP 寄出伺服器草稿匣裡已有的一封草稿，不經 Mail（[#729](https://github.com/PsychQuant/che-apple-mail-mcp/issues/729)）。
@@ -453,7 +544,8 @@ claude
 `~/.claude/.mail/direct-transport.json` 列出的帳號；其他帳號一律拒絕，也不改走 Mail。
 
 `append_draft`（[#744](https://github.com/PsychQuant/che-apple-mail-mcp/issues/744)）經 IMAP 在同一批帳號的草稿匣建立一封新的
-純文字草稿，同樣不經 Mail，也**尚未對真實郵件伺服器跑過**。它接受 `to`、`cc`、`bcc`（純位址，合計至少一個）、`subject`、`body`
+純文字草稿，同樣不經 Mail。[iCloud 實機驗證](docs/path0-write-evidence.md)曾用三封本人草稿測試底層 `AppendDraftFlow`，完整 MCP 呼叫仍待實測。
+它接受 `to`、`cc`、`bcc`（純位址，合計至少一個）、`subject`、`body`
 與選填的 `from_name`，內容由工具自己組：單一 `text/plain`（UTF-8）、新的 Message-ID。這不是 Mail 自己存草稿的版面，所以
 `send_draft` 可以把它原樣送出（Mail 存的草稿原樣送出會有什麼問題，見
 [#745](https://github.com/PsychQuant/che-apple-mail-mcp/issues/745)）。結果是 `appended`、`not_appended`（伺服器拒絕，或在 APPEND 送出之前

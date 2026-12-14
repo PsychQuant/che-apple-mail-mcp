@@ -13,7 +13,13 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 
 ## Rich paste 的既有實驗（#306）
 
-[#306 的 2026-07-29 結果](https://github.com/PsychQuant/che-apple-mail-mcp/issues/306#issuecomment-5112852813)記錄四種 rich variant 的草稿通過；其中 HTML 組合也在寄件備份與實收副本保留粗體、斜體、連結，且沒有多餘 wrapper。這是該次 ASCII 探針的實驗紀錄，本輪未重跑，也未驗證其他版本、CJK 或所有 flavor 的送出結果。HTML 組合含 `public.html`、Apple HTML type 與 plain-text companion，不能推廣成 HTML-only flavor 也通過。產品目前仍只接受 `plain`；實驗成功不等於已完成產品整合。
+[#306 的 2026-07-29 結果](https://github.com/PsychQuant/che-apple-mail-mcp/issues/306#issuecomment-5112852813)記錄四種 rich variant 的草稿通過；其中 HTML 組合也在寄件備份與實收副本保留粗體、斜體、連結，且沒有多餘 wrapper。這是該次 ASCII 探針的實驗紀錄，本輪未重跑，也未驗證其他版本、CJK 或所有 flavor 的送出結果。HTML 組合含 `public.html`、Apple HTML type 與 plain-text companion，不能推廣成 HTML-only flavor 也通過。使用 Mail 編輯器時仍只接受 `plain`。
+
+## 明確建立 IMAP 草稿
+
+先確認 `tools/list` 中的 `create_draft` 支援 `transport: "imap"`，舊版可能忽略這個參數。此模式自行組成 MIME 後直接存到伺服器，支援 HTML 與行內 Markdown，不開啟 Mail、不套用 Mail 簽名，也不寄信。結果為 `unknown` 時先查伺服器，切勿改用其他路徑重做。`CHE_MAIL_APP_ACCESS=never` 下，不能改走 Mail、GUI 或 `mailto:`。
+
+以下撰寫規則適用於使用 Mail 的路徑。
 
 ## 現況（#304 落地後）
 

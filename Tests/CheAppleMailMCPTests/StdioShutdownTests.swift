@@ -65,7 +65,13 @@ final class StdioShutdownTests: XCTestCase {
                         FileHandle.standardError.write(Data("PROBE_SYNC_END\n".utf8))
                         return "fixture"
                     }, refusal: { nil })
-                    let server = try await CheAppleMailMCPServer(databasePath: CommandLine.arguments[2])
+                    let server: CheAppleMailMCPServer
+                    if CommandLine.arguments[1] == "default" {
+                        server = try await CheAppleMailMCPServer(databasePath: CommandLine.arguments[2])
+                    } else {
+                        server = try await CheAppleMailMCPServer(databasePath: CommandLine.arguments[2], initialSync: true)
+                    }
+                    FileHandle.standardError.write(Data("PROBE_READY\n".utf8))
                     try await server.run()
                     FileHandle.standardError.write(Data("PROBE_SERVER_RETURNED\n".utf8))
                 }
@@ -103,7 +109,10 @@ final class StdioShutdownTests: XCTestCase {
         }
     }
 
-    private func exercise(blocked: Bool, strict: Bool, handshake: Bool = false, brokenStdout: Bool = false) throws {
+    private enum Startup { case requested, standard, prohibited }
+
+    private func exercise(blocked: Bool, strict: Bool, handshake: Bool = false, brokenStdout: Bool = false,
+                          startup: Startup = .requested) throws {
         let executable = try probe()
         let directory = executable.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -115,8 +124,10 @@ final class StdioShutdownTests: XCTestCase {
         defer { try? stderr.close(); try? stdout.close() }
         let process = Process(), stdin = Pipe()
         process.executableURL = executable
-        process.arguments = [blocked ? "blocked" : "idle", directory.appendingPathComponent("absent-index").path]
+        let mode = startup == .standard ? "default" : (blocked ? "blocked" : "idle")
+        process.arguments = [mode, directory.appendingPathComponent("absent-index").path]
         process.environment = Self.probeEnvironment(from: ProcessInfo.processInfo.environment, strict: strict)
+        if startup == .prohibited { process.environment?["CHE_MAIL_APP_ACCESS"] = "never" }
         process.standardInput = stdin
         process.standardError = stderr
         let outputPipe = brokenStdout ? Pipe() : nil
@@ -135,14 +146,15 @@ final class StdioShutdownTests: XCTestCase {
             process.waitUntilExit()
         }
         let readyDeadline = ProcessInfo.processInfo.systemUptime + 5
+        let signal = startup == .requested ? "PROBE_SYNC_BEGIN" : "PROBE_READY"
         while process.isRunning && ProcessInfo.processInfo.systemUptime < readyDeadline {
-            if (try String(contentsOf: stderrURL)).contains("PROBE_SYNC_BEGIN") { break }
+            if (try String(contentsOf: stderrURL)).contains(signal) { break }
             Thread.sleep(forTimeInterval: 0.01)
         }
         let ready = try String(contentsOf: stderrURL)
         // #578: stop here when the probe never started. Writing the handshake to a probe that has
         // already exited is a write to a closed pipe.
-        guard ready.contains("PROBE_SYNC_BEGIN") else {
+        guard ready.contains(signal) else {
             return XCTFail("startup fixture never began: \(ready)")
         }
         if blocked { XCTAssertFalse(ready.contains("PROBE_SYNC_END")) }
@@ -163,8 +175,10 @@ final class StdioShutdownTests: XCTestCase {
             XCTAssertEqual(object?["id"] as? Int, 1)
             XCTAssertNil(object?["error"])
             XCTAssertNotNil(object?["result"])
-            XCTAssertFalse((try String(contentsOf: stderrURL)).contains("PROBE_SYNC_END"),
-                           "handshake must not wait for the six-second script")
+            if blocked {
+                XCTAssertFalse((try String(contentsOf: stderrURL)).contains("PROBE_SYNC_END"),
+                               "handshake must not wait for the six-second script")
+            }
         }
         let shutdownStart = ProcessInfo.processInfo.systemUptime
         // #377: keep stdin OPEN until after all stdout-failure assertions.
@@ -174,6 +188,9 @@ final class StdioShutdownTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.01)
         }
         let finalTrace = try String(contentsOf: stderrURL)
+        if startup != .requested {
+            XCTAssertFalse(finalTrace.contains("PROBE_SYNC_BEGIN"), finalTrace)
+        }
         XCTAssertFalse(process.isRunning, "shutdown waited on Mail work: \(finalTrace)")
         if brokenStdout {
             XCTAssertEqual(finalTrace.components(separatedBy: "stdout write failed").count - 1, 1,
@@ -277,6 +294,7 @@ final class StdioShutdownTests: XCTestCase {
         try exercise(blocked: true, strict: true)
     }
 
+    // spectra-scenario: mail-access-policy / Explicit startup work in the controlled stdio probe
     func testHandshakeWithBlockedStartupAndStrictCooperativePool() throws {
         try exercise(blocked: true, strict: true, handshake: true)
     }
@@ -287,6 +305,16 @@ final class StdioShutdownTests: XCTestCase {
 
     func testEOFWithIdleStartup() throws {
         try exercise(blocked: false, strict: true)
+    }
+
+    // spectra-scenario: mail-access-policy / Start without any mail applications
+    func testDefaultStartupDoesNotRequestMail() throws {
+        try exercise(blocked: false, strict: false, handshake: true, startup: .standard)
+    }
+
+    // spectra-scenario: mail-access-policy / Explicit startup work in the controlled stdio probe
+    func testNeverSuppressesEvenAnExplicitStartupRequest() throws {
+        try exercise(blocked: false, strict: false, handshake: true, startup: .prohibited)
     }
 
     func testBrokenStdoutExitsWithoutEOFWhileStartupBlocked() throws {

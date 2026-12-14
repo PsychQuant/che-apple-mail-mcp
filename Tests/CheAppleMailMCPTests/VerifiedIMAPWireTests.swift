@@ -1,0 +1,113 @@
+import Foundation
+import SwiftMail
+import XCTest
+@testable import CheAppleMailMCP
+@testable import MailSQLite
+
+/// Exercise the SwiftMail adapter over loopback. This endpoint is always
+/// 127.0.0.1 and the credentials are fixed test literals, never Keychain data.
+final class VerifiedIMAPWireTests: XCTestCase {
+    private enum Problem: Error { case fixture }
+    private let identity = LocalIMAPIdentity(accountID: "11111111-1111-4111-8111-111111111111",
+        mailbox: "INBOX", uid: 501, uidValidity: 700, messageID: "<one@example.invalid>")
+
+    private func exercise(_ action: IMAPMessageAction, mode: String = "ordinary",
+                          expected: IMAPMutationOutcome?) async throws -> [String] {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/imap_mutations.py")
+        let python = Process()
+        python.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        python.arguments = ["-I", script.path, temp.path, mode]
+        python.standardInput = FileHandle.nullDevice
+        try python.run()
+        // Do not enter Foundation's nested waitUntilExit run loop on a
+        // cooperative worker. The fixture has bounded accept/read timeouts.
+        defer { if python.isRunning { python.terminate() } }
+        let portFile = temp.appendingPathComponent("port")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        var port: Int?
+        while port == nil, python.isRunning && ContinuousClock.now < deadline {
+            if let info = try? String(contentsOf: portFile, encoding: .utf8) { port = Int(info) }
+            if port == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        guard let port, port > 0 else { throw Problem.fixture }
+        let account = DirectTransportConfig.Account(accountID: identity.accountID, address: "fixture@example.invalid",
+            smtp: .init(host: "unused.invalid", port: 465), imap: .init(host: "127.0.0.1", port: port),
+            sentCopy: .append, allowedFrom: [])
+        let client = IMAPServer(host: "127.0.0.1", port: port, transportSecurity: .plainText)
+        try await client.connect()
+        try await client.login(username: "fixture", password: "test-only")
+        let session = SwiftMailSession(account: account, password: "test-only", imap: client)
+        let observed: IMAPMutationOutcome?
+        do { observed = try await VerifiedIMAP.perform(action, on: identity, using: session) }
+        catch is IMAPRefusal { observed = nil }
+        await session.close()
+        let exitDeadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while python.isRunning && ContinuousClock.now < exitDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard !python.isRunning, python.terminationReason == .exit, python.terminationStatus == 0 else {
+            throw Problem.fixture
+        }
+        let commands = try String(contentsOf: temp.appendingPathComponent("trace"), encoding: .utf8)
+            .split(separator: "\n").map { $0.uppercased() }
+        XCTAssertEqual(observed, expected, commands.joined(separator: "\n"))
+        if mode == "broken-special" && action != .trash {
+            XCTAssertFalse(commands.contains { $0.contains("SPECIAL-USE") }, "flag changes do not need a Trash query")
+        }
+        XCTAssertFalse(commands.contains { $0.contains("EXPUNGE") || $0.hasPrefix("CLOSE") ||
+            $0.contains("\\DELETED") || $0.contains("BODY[") })
+        return commands.filter { ["UID STORE", "UID MOVE", "UID COPY"].contains(where: $0.hasPrefix) }
+    }
+
+    // spectra-scenario: verified-imap-mutations / Transfer completion and partial outcomes
+    func testAtomicTransfersAndNoFallback() async throws {
+        let copied = try await exercise(.copy("Archive"), expected: .confirmed)
+        let moved = try await exercise(.move("Archive"), expected: .confirmed)
+        let trashed = try await exercise(.trash, expected: .confirmed)
+        let unavailable = try await exercise(.move("Archive"), mode: "no-move", expected: nil)
+        XCTAssertEqual(copied.map { $0.replacingOccurrences(of: "\"", with: "") }, ["UID COPY 501 ARCHIVE"])
+        XCTAssertEqual(moved.map { $0.replacingOccurrences(of: "\"", with: "") }, ["UID MOVE 501 ARCHIVE"])
+        XCTAssertEqual(trashed.map { $0.replacingOccurrences(of: "\"", with: "") }, ["UID MOVE 501 BIN"])
+        XCTAssertEqual(unavailable, [])
+    }
+
+    func testMissingMappingAndLostRepliesNeverTriggerFallbackWrites() async throws {
+        for mode in ["no-receipt", "disconnect"] {
+            let commands = try await exercise(.move("Archive"), mode: mode, expected: .unknown)
+            XCTAssertEqual(commands.count, 1)
+            XCTAssertTrue(commands.first?.hasPrefix("UID MOVE 501 ") == true)
+        }
+    }
+
+    func testOnlyTrashOperationsRequireSpecialUseAndNeverGuessTheRole() async throws {
+        let write = try await exercise(.flag(.seen, true), mode: "broken-special", expected: .confirmed)
+        XCTAssertEqual(write.count, 1)
+        let refused = try await exercise(.trash, mode: "no-trash", expected: nil)
+        XCTAssertTrue(refused.isEmpty)
+    }
+
+    // spectra-scenario: verified-imap-mutations / Lost response during a flag change / Missing flag evidence
+    func testAnOmittedFlagsFieldCannotProveThatAFlagIsClear() async throws {
+        let clear = IMAPMessageAction.flag(.seen, false)
+        let empty = try await exercise(clear, expected: .unchanged)
+        XCTAssertTrue(empty.isEmpty)
+        let refused = try await exercise(clear, mode: "missing-flags", expected: nil)
+        XCTAssertTrue(refused.isEmpty)
+        let lost = try await exercise(clear, mode: "missing-after", expected: .unknown)
+        XCTAssertEqual(lost.count, 1)
+        XCTAssertTrue(lost.first?.hasPrefix("UID STORE 501 -FLAGS") == true)
+    }
+
+    func testFlagAdditionUsesAnExplicitUIDAndNeverReplacesAllFlags() async throws {
+        for flag: IMAPMutationFlag in [.seen, .flagged] {
+            let commands = try await exercise(.flag(flag, true), expected: .confirmed)
+            XCTAssertEqual(commands.count, 1)
+            XCTAssertTrue(commands.first?.hasPrefix("UID STORE 501 +FLAGS") == true)
+            XCTAssertTrue(commands.first?.contains("\\" + flag.rawValue.uppercased()) == true)
+        }
+    }
+}

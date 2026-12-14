@@ -84,7 +84,11 @@ final class ToolAccessTests: XCTestCase {
         }
         XCTAssertEqual(Self.hints(try tool("update_draft").annotations), [false, true, false, true],
                        "the old draft is deleted, and the new one syncs")
-        XCTAssertEqual(Self.hints(try tool("copy_email").annotations), [false, false, false, false])
+        XCTAssertEqual(Self.hints(try tool("copy_email").annotations), [false, false, false, true],
+                       "a copy can now be made directly on an IMAP server")
+        for name in ["mark_read", "flag_email", "move_email", "delete_email"] {
+            XCTAssertEqual(Self.hints(try tool(name).annotations), [false, true, false, true], name)
+        }
         XCTAssertEqual(Self.hints(try tool("import_mailbox").annotations), [false, true, false, false],
                        "an import is not undone in one step")
         for name in ["export_emails_markdown", "batch_export_emails_markdown"] {

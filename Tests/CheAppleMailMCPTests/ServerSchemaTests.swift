@@ -73,14 +73,9 @@ final class ServerSchemaTests: XCTestCase {
             return
         }
 
-        // #304: plain is the only supported body format — every path that
-        // could deliver rich text assigned the body via AppleScript, which is
-        // what produces the <blockquote type="cite"> wrapper.
-        XCTAssertEqual(
-            enumValues(on: formatProp),
-            ["plain"],
-            "Tool \(toolName) format enum must be exactly [plain]"
-        )
+        // Mail composing stays plain. Only explicit IMAP draft creation adds formats.
+        let formats = toolName == "create_draft" ? ["plain", "html", "markdown"] : ["plain"]
+        XCTAssertEqual(enumValues(on: formatProp), formats, toolName)
 
         let required = requiredArray(of: t) ?? []
         XCTAssertFalse(
@@ -270,21 +265,7 @@ final class ServerSchemaTests: XCTestCase {
         XCTAssertFalse(required.contains("skip_message_ids_path"), "skip_message_ids_path is optional")
     }
 
-    /// #177: the `get_emails_batch` per-email result must include `message_id`
-    /// (parity with single `get_email`). Structural pin (handler isn't actor-unit-testable).
-    func testGetEmailsBatch_resultIncludesMessageId() throws {
-        let serverSource = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/CheAppleMailMCP/Server.swift")
-        let source = try String(contentsOf: serverSource, encoding: .utf8)
-        guard let start = source.range(of: "case \"get_emails_batch\":") else {
-            XCTFail("get_emails_batch case not found in Server.swift"); return
-        }
-        let tail = source[start.upperBound...]
-        let body = tail.range(of: "\n        case \"").map { String(tail[..<$0.lowerBound]) } ?? String(tail)
-        XCTAssertTrue(body.contains("\"message_id\": content.messageId"),
-                      "get_emails_batch per-email result must include message_id (#177)")
-    }
+    // #177: LocalReadPolicyTests exercises message_id on both batch response paths.
 
     // MARK: - reply_email new optional params (issue #33)
 

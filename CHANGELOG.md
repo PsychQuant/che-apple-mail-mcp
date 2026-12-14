@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The MCPB bundle exposes **Mail application access** alongside export roots.
+  Its privacy notice now covers local reads, file exports, optional Mail
+  automation, explicit IMAP and SMTP operations, and local submission records.
+- The MCP server no longer checks for new mail at startup. Local reads reflect
+  Mail's last sync. In the default `auto` mode, use `check_for_new_mail` or
+  `synchronize_account` to request an update.
+- `list_accounts` reads local account directories and `AccountsMap.plist` even
+  without a usable SQLite index. Local account rows, including those from
+  `get_account_info`, now have **`enabled: null`** (unknown),
+  `identity_complete: false` and `account_source: "local"`. In `auto`, a failed
+  scan or an unresolved primary address can trigger a Mail lookup. Set
+  `include_configured: true` to require Mail's aliases and enabled states.
+- Both Markdown export names use local addresses or an existing, unexpired
+  snapshot. Only `opts.refresh_identity: true` in `auto` requests addresses from
+  Mail. Check `direction_inferred` before relying on a message's direction.
+
+### Added
+
+- Two local smart mailbox readers bring the tool list to 63. Use
+  `list_smart_mailboxes` for definitions and `list_smart_mailbox_messages`
+  for supported searches. A verified, account-scoped `mailbox-roles.json`
+  can supply read-only exclusions, special mailbox names and draft listings.
+  Missing proof never broadens a smart mailbox search.
+- Both address helpers now parse a single mailbox in Swift. Supported rule,
+  signature, SMTP and app metadata are read locally first. Dynamic app
+  fields are null when only the local version is available.
+- `transport: "imap"` on `mark_read`, `flag_email`, `move_email`, `copy_email`
+  and `delete_email` verifies the configured account, exact mailbox, UID,
+  UIDVALIDITY and Message-ID. Flag tools also accept an explicit, complete
+  `draft_receipt` for a new server draft. A transfer requires COPYUID proof.
+  Trash is a native move to a uniquely marked mailbox. These tools now
+  declare their potential external effects. Uncertain writes are never retried.
+- IMAP `create_draft` builds a MIME draft with recipient names, reply
+  references, plain text, HTML or inline Markdown and bounded attachments.
+  Submission remains a separate call. Mail's compose paths still accept
+  only plain text. Omit `transport` to keep the existing Mail behavior.
+- `CHE_MAIL_APP_ACCESS=never` prevents AppleScript, GUI automation and
+  `mailto:` handoffs even when Mail is running. App-only calls return
+  `MAIL_APP_DISABLED`. Unavailable local data that would require Mail returns
+  `LOCAL_DATA_UNAVAILABLE`. Partial content and successful batch items survive.
+  The explicitly requested `append_draft` and `send_draft` transports remain
+  available for configured accounts. Mail sees these changes on its next sync.
+  An empty or unrecognized setting fails startup.
+
 ## [5.0.0] - 2026-11-23
 
 ### Fixed

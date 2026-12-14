@@ -1,5 +1,14 @@
 # 直接傳送（send_draft、append_draft）：不經 Mail 寫到伺服器，以這些保證為準（#742、#744）
 
+## 明確選用 IMAP 的操作
+
+`transport: "imap"` 僅適用於 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email` 和 `delete_email`。省略或傳入 `"mail"` 時沿用 Mail 流程。要求 IMAP 後不改走其他路徑。與原有兩個工具共用帳號設定、獨立憑證、TLS 與跨行程鎖。
+
+- 使用本機編號時必須核對帳號、完整信箱、遠端 UID、UIDVALIDITY 和 Message-ID。寫入前再讀一次本機證據。旗標工具也可選用完整的已建立草稿收據，必須驗證伺服器草稿匣、世代及草稿旗標，不可混用本機編號。
+- 旗標只增減指定的單一位元，變更後查回新值。搬移及移到垃圾桶必須使用原生 UID MOVE 並關閉備援，複製使用 UID COPY。只認伺服器標記的唯一垃圾桶。所有轉移須核對 COPYUID、目的信件及來源狀態。禁止整個信箱的 EXPUNGE。
+- IMAP 草稿先驗證所有收件人及附件，使用現有安全限制，只允許已下載且不經連結的一般檔案。純文字、HTML 與行內 Markdown 都由本程式編碼。只發一次 APPEND，寄出仍須明確呼叫 `send_draft`。
+- 若伺服器可能已完成操作，沒有足夠的確認證據即回報 `unknown`。不要跨路徑重做或根據落後的本機索引判斷失敗。
+
 ## 規則
 
 `send_draft`（`Sources/CheAppleMailMCP/DirectTransport/`）不經 Mail，直接用 IMAP 與 SMTP 對伺服器讀寫。
@@ -85,7 +94,7 @@
 - `timeout-outcome-boundary.md`：那裡禁止的 sent／not-sent 判決，前提是交給 Mail 的 Apple Event 沒有任何
   關聯標記可查。SMTP 的 `not_sent` 是伺服器對這一筆交易的直接答覆，第 7 條把它限縮在 SwiftMail 能證明的情況；
   這不是那份封閉列舉的例外，也不得拿來在 GUI 路徑上加判決。
-- `deferred-live-verification.md`：`send_draft` 與 `append_draft` 都還沒對真實伺服器跑過（後者追蹤在 #744，規則相同）。在結果記到 #742 之前，#742 保持 OPEN 並
+- `deferred-live-verification.md`：`send_draft` 與 `append_draft` 的完整 MCP 呼叫仍待實機驗證。#744 的底層 `AppendDraftFlow` 已用三封本人草稿完成 [iCloud 試驗](../../docs/path0-write-evidence.md)，不涵蓋 SMTP。在結果記到 #742 之前，#742 保持 OPEN 並
   貼 `blocked-on-setup`，工具說明保留「NOT YET RUN AGAINST A REAL MAIL SERVER」那一句（`SendDraftToolTests` 釘住）。
   live 測試只能寄給維護者自己（`CLAUDE.md` 的測試收件人規則）。
 

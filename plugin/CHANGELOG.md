@@ -21,6 +21,8 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+- 同步撰寫與簽名規則，說明如何確認執行檔支援 `transport: "imap"`，以及如何處理禁止操作 Mail 或伺服器結果不明的情形。
+
 ## [5.0.0] - 2026-11-23
 
 - `binary_version` 4.0.0 → 5.0.0. What the binary brings: `send_draft`, which sends an existing draft over SMTP without Mail ([#742](https://github.com/PsychQuant/che-apple-mail-mcp/issues/742)), and `append_draft`, which creates a draft on the mail server over IMAP ([#744](https://github.com/PsychQuant/che-apple-mail-mcp/issues/744)), both for accounts set up in `direct-transport.json`. `send_draft` refuses a draft Mail saved ([#745](https://github.com/PsychQuant/che-apple-mail-mcp/issues/745)), finds the drafts and sent mailboxes on a server that does not mark them ([#748](https://github.com/PsychQuant/che-apple-mail-mcp/issues/748)), and finds a draft by `message_id` on iCloud ([#752](https://github.com/PsychQuant/che-apple-mail-mcp/issues/752)). Also: `search_emails` can return each row's Message-ID ([#682](https://github.com/PsychQuant/che-apple-mail-mcp/issues/682)), `forward_email` can save the forward as a draft ([#599](https://github.com/PsychQuant/che-apple-mail-mcp/issues/599)), `get_mail_log_events` can filter by event name ([#466](https://github.com/PsychQuant/che-apple-mail-mcp/issues/466)), and the `.mcpb` install can set the destination policy ([#574](https://github.com/PsychQuant/che-apple-mail-mcp/issues/574)). The full list is the server CHANGELOG's [5.0.0].

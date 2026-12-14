@@ -161,10 +161,9 @@ final class StalenessCheckTests: XCTestCase {
         XCTAssertEqual(reads, 2, "still armed → still checking on the next call")
     }
 
-    /// The production sequence: `Server.swift`'s startup `checkForNewMail()`
-    /// reaches `preflightAutomation()` before the transport starts, when the
-    /// sidecar necessarily matches the running binary. Hours later another
-    /// window's wrapper installs a newer binary. That drift must still surface.
+    /// The local startup check and subsequent Mail preflights share the
+    /// warning state. A newer binary installed later must still be reported.
+    // spectra-scenario: mail-access-policy / Version warning without a startup sync
     func testStartupNoDrift_thenLaterDrift_stillWarns() {
         var state = false
         var sidecar = AppVersion.current
