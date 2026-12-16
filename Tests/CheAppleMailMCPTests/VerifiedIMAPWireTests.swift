@@ -302,6 +302,12 @@ final class VerifiedIMAPWireTests: XCTestCase {
         let lost = try await exercise(clear, mode: "missing-after", expected: .unknown)
         XCTAssertEqual(lost.count, 1)
         XCTAssertTrue(lost.first?.hasPrefix("UID STORE 501 -FLAGS") == true)
+        // Exactly one flag is cleared: no other flag rides along (#798).
+        let removal = try XCTUnwrap(lost.first)
+        let open = try XCTUnwrap(removal.firstIndex(of: "(")), close = try XCTUnwrap(removal.lastIndex(of: ")"))
+        XCTAssertEqual(removal[removal.index(after: open)..<close].split(separator: " ").map(String.init), ["\\SEEN"], removal)
+        XCTAssertFalse(rawTrace.contains { $0.uppercased().contains(" STORE ") && !$0.uppercased().contains("UID STORE") },
+                       "a STORE without a UID")
     }
 
     func testFlagAdditionUsesAnExplicitUIDAndNeverReplacesAllFlags() async throws {

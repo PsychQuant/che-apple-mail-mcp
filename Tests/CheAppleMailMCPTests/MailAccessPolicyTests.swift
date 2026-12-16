@@ -341,7 +341,10 @@ final class MailAccessPolicyTests: XCTestCase {
                 do {
                     _ = try await instance.executeToolCall(name: "mark_read", arguments: args)
                     XCTFail("unexpected transport")
-                } catch MailError.invalidParameter(let text) { XCTAssertTrue(text.contains("transport")) }
+                } catch MailError.invalidParameter(let text) {
+                    // The router's own refusal: the request never reached a tool.
+                    XCTAssertTrue(text.hasPrefix("Invalid transport for mark_read"), text)
+                }
             }
             do {
                 _ = try await instance.executeToolCall(name: "check_for_new_mail",
@@ -407,10 +410,20 @@ final class MailAccessPolicyTests: XCTestCase {
     /// out: on all six tools that publish the choice, the draft tool included (#798).
     func testNeverRefusesAnExplicitMailTransportOnEveryToolThatOffersTheChoice() async throws {
         let instance = try await server("never")
-        XCTAssertEqual(MailToolRoute.mailOrIMAP.names.count, 6)
-        for name in MailToolRoute.mailOrIMAP.names {
-            await expectDisabled(instance, name, ["transport": .string("mail")])
-            await expectDisabled(instance, name, [:])
+        // Complete requests, by name: an incomplete one could be refused for another reason.
+        let source: [String: Value] = ["id": .string("42"), "account_name": .string("Fixture")]
+        let box = source.merging(["mailbox": .string("INBOX")]) { _, new in new }
+        let transfer = source.merging(["from_mailbox": .string("INBOX"), "to_mailbox": .string("Archive")]) { _, new in new }
+        let requests: [(String, [String: Value])] = [
+            ("mark_read", box.merging(["read": .bool(true)]) { _, new in new }),
+            ("flag_email", box.merging(["flagged": .bool(true)]) { _, new in new }),
+            ("delete_email", box), ("move_email", transfer), ("copy_email", transfer),
+            ("create_draft", ["to": .array([.string(sender)]), "subject": .string("Fixture"), "body": .string("offline")]),
+        ]
+        XCTAssertEqual(Set(requests.map(\.0)), Set(MailToolRoute.mailOrIMAP.names))
+        for (name, args) in requests {
+            await expectDisabled(instance, name, args.merging(["transport": .string("mail")]) { _, new in new })
+            await expectDisabled(instance, name, args)
         }
         XCTAssertEqual(calls.all, [])
     }
@@ -551,6 +564,31 @@ final class MailAccessPolicyTests: XCTestCase {
                 XCTFail("\(name) accepted a receipt")
             } catch MailError.invalidParameter(let text) {
                 XCTAssertTrue(text.contains("draft_receipt"), text)
+            }
+        }
+        XCTAssertEqual(calls.all, [])
+        XCTAssertTrue(f.writes.isEmpty)
+    }
+
+    /// At the tool's entry: an account that does not agree with the row is
+    /// refused before a credential is read (#798 verify). Reached through a
+    /// receipt, whose row is the receipt itself; a row from the local index
+    /// needs a mail store, which no test here has.
+    func testAMutationWhoseAccountDisagreesIsRefusedAtTheToolBeforeTheCredential() async throws {
+        let f = VerifiedIMAPTests.Fixture()
+        f.source[0].draft = true
+        let server = try await directServer(.never, session: f)
+        var otherName = receiptArgs()
+        otherName["account_name"] = .string("other@example.invalid")
+        var unknownAccount = receiptArgs()
+        unknownAccount["account_id"] = .string("CCCCCCCC-2222-4333-8444-555555555555")
+        for (name, args) in [("account_name is not the configured address", otherName),
+                             ("account_id is not configured", unknownAccount)] {
+            do {
+                _ = try await server.executeToolCall(name: "mark_read", arguments: args)
+                XCTFail(name)
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("exact source mailbox"), "\(name): \(error.localizedDescription)")
             }
         }
         XCTAssertEqual(calls.all, [])

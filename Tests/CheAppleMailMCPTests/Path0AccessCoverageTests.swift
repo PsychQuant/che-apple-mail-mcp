@@ -14,9 +14,10 @@ final class Path0AccessCoverageTests: XCTestCase {
     // MARK: - The executable itself
 
     /// `main.swift` turns an invalid setting into exit status 2. The server
-    /// object is tested elsewhere; this runs the built executable, with an
-    /// empty home directory and no standard input, and never reaches Mail:
-    /// the setting is read before anything else is opened.
+    /// object is tested elsewhere; this runs the built executable with an
+    /// empty home directory and no standard input. What it shows: the status,
+    /// the diagnostic, and that nothing was written under that home directory.
+    /// It does not show what the process touched elsewhere.
     func testTheExecutableStopsWithStatus2OnAnInvalidAccessSetting() throws {
         let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
             .appendingPathComponent("CheAppleMailMCP")
@@ -26,26 +27,32 @@ final class Path0AccessCoverageTests: XCTestCase {
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("access-exit-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
+        let log = FileManager.default.temporaryDirectory.appendingPathComponent("access-exit-\(UUID().uuidString).log")
+        addTeardownBlock { try? FileManager.default.removeItem(at: log) }
         for value in ["nevre", "", "Never"] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: log.path, contents: nil))
             let process = Process()
             process.executableURL = binary
             process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", MailAccessPolicy.key: value]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
-            let errors = Pipe()
-            process.standardError = errors
+            // A file, not a pipe: reading cannot block on a writer that stays open.
+            process.standardError = try FileHandle(forWritingTo: log)
+            let exited = DispatchSemaphore(value: 0)
+            process.terminationHandler = { _ in exited.signal() }
             try process.run()
-            let limit = DispatchWorkItem { if process.isRunning { process.terminate() } }
-            DispatchQueue.global().asyncAfter(deadline: .now() + 30, execute: limit)
-            let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-            process.waitUntilExit()
-            limit.cancel()
+            if exited.wait(timeout: .now() + 30) == .timedOut {
+                kill(process.processIdentifier, SIGKILL)
+                process.waitUntilExit()
+                XCTFail("\(value.debugDescription): the server kept running with an invalid setting")
+                continue
+            }
+            let text = try String(contentsOf: log, encoding: .utf8)
             XCTAssertEqual(process.terminationReason, .exit, value.debugDescription)
             XCTAssertEqual(process.terminationStatus, 2, "\(value.debugDescription): \(text)")
-            XCTAssertTrue(text.contains(MailAccessPolicy.key), text)
-            if !value.isEmpty { XCTAssertFalse(text.contains(value), "the value is not echoed: \(text)") }
+            XCTAssertEqual(text, "\(MailAccessPolicy.key) must be either auto or never.\n", value.debugDescription)
         }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [], "nothing is written")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [], "nothing is written under the home directory it was given")
     }
 
     // MARK: - The account, mailbox and Message-ID of a direct mutation
@@ -143,6 +150,13 @@ final class Path0AccessCoverageTests: XCTestCase {
         let withoutMail: [MailToolRoute] = [.independent, .localFirst, .direct, .mailOrIMAP]
         XCTAssertEqual(Set(listed), Set(withoutMail.flatMap(\.names)))
         XCTAssertEqual(listed.count, 44)
+        // The two groups the README does not print as one line each: the tools
+        // that never read mail data, and the local-first readers.
+        let independent = try XCTUnwrap(groups["Diagnostics and local settings"])
+            .union(["extract_address", "extract_name_from_address"])
+        XCTAssertEqual(independent, Set(MailToolRoute.independent.names))
+        XCTAssertEqual(Set(listed).subtracting(independent).subtracting(MailToolRoute.direct.names)
+            .subtracting(MailToolRoute.mailOrIMAP.names), Set(MailToolRoute.localFirst.names))
         XCTAssertEqual(groups["Direct transport"], Set(MailToolRoute.direct.names))
         XCTAssertEqual(groups["With explicit IMAP transport"], Set(MailToolRoute.mailOrIMAP.names))
         XCTAssertTrue(Set(listed).isDisjoint(with: MailToolRoute.requiresMail.names))
