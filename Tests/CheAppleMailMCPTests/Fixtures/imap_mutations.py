@@ -6,7 +6,11 @@ import sys
 directory = Path(sys.argv[1])
 mode = sys.argv[2]
 capabilities = "IMAP4rev1 UIDPLUS" + ("" if mode == "no-move" else " MOVE")
-if mode in ("broken-special", "broken-special-marked", "second-trash", "same-trash"):
+# What the special-use listing marks \Trash, per mode. "Hidden" is a mailbox the
+# plain listing does not show.
+special_trash = {"second-trash": ["Archive"], "same-trash": ["Bin"], "only-plain": [],
+                 "only-special": ["Bin"], "hidden-second": ["Hidden"]}
+if mode in ("broken-special", "broken-special-marked") or mode in special_trash:
     capabilities += " SPECIAL-USE"
 listed = False
 selected = None
@@ -45,21 +49,22 @@ with socket.socket() as server:
                 respond(done)
             elif upper.startswith("LIST "):
                 listed = True
-                # Only the RFC 6154 form over every mailbox is the special-use
-                # listing; any other LIST gets the plain answer.
-                special = upper.endswith(' "*" RETURN (SPECIAL-USE)')
+                # Only the RFC 6154 form over every mailbox (empty reference,
+                # pattern "*") is the special-use listing.
+                special = upper == 'LIST "" "*" RETURN (SPECIAL-USE)'
                 if "SPECIAL-USE" in upper and not special:
                     respond(tag + " BAD unexpected special-use form")
                     continue
                 if mode in ("broken-special", "broken-special-marked") and special:
                     respond(tag + " BAD unavailable")
                     continue
-                if mode in ("second-trash", "same-trash") and special:
-                    # The special-use listing: what the server marks only when asked.
-                    marked = "Archive" if mode == "second-trash" else "Bin"
-                    respond('* LIST (\\HasNoChildren \\Trash) "/" "%s"' % marked, done)
+                if special and mode in special_trash:
+                    # RETURN (SPECIAL-USE) adds attributes; it does not filter.
+                    names = ["INBOX", "Archive", "Bin"] + [n for n in special_trash[mode] if n == "Hidden"]
+                    respond(*['* LIST (\\HasNoChildren%s) "/" "%s"'
+                              % (" \\Trash" if n in special_trash[mode] else "", n) for n in names], done)
                     continue
-                trash = "\\Trash" if mode not in ("no-trash", "broken-special") else "\\HasNoChildren"
+                trash = "\\Trash" if mode not in ("no-trash", "broken-special", "only-special") else "\\HasNoChildren"
                 respond('* LIST (\\HasNoChildren) "/" "INBOX"',
                         '* LIST (\\HasNoChildren) "/" "Archive"',
                         '* LIST (%s) "/" "Bin"' % trash, done)

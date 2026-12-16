@@ -15,6 +15,21 @@ final class VerifiedIMAPWireTests: XCTestCase {
     /// case kept.
     private var rawTrace: [String] = []
 
+    private func askedForSpecialUse() -> Bool {
+        rawTrace.contains { $0.uppercased().hasSuffix("RETURN (SPECIAL-USE)") }
+    }
+
+    /// Whether CAPABILITY was sent after the first LIST: the read a deletion
+    /// makes before it trusts the listing.
+    private func readCapabilitiesAfterListing() -> Bool {
+        guard let listed = rawTrace.firstIndex(where: { $0.uppercased().hasPrefix("LIST ") }) else { return false }
+        return rawTrace[listed...].contains { $0.uppercased() == "CAPABILITY" }
+    }
+
+    private func moves() -> [String] {
+        rawTrace.filter { $0.hasPrefix("UID MOVE ") }.map { $0.replacingOccurrences(of: "\"", with: "") }
+    }
+
     private func exercise(_ action: IMAPMessageAction, mode: String = "ordinary",
                           expected: IMAPMutationOutcome?) async throws -> [String] {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -98,9 +113,6 @@ final class VerifiedIMAPWireTests: XCTestCase {
     // spec-example: verified-imap-mutations / Trash marks across the two listings
     // spectra-scenario: verified-imap-mutations / A second Trash appears only in the special-use listing / Trash marks across the two listings
     func testTrashUniquenessCoversThePlainAndTheSpecialUseListings() async throws {
-        func askedForSpecialUse() -> Bool {
-            rawTrace.contains { $0.uppercased().hasSuffix("RETURN (SPECIAL-USE)") }
-        }
         // Every row: the plain listing marks Bin.
         // Row 1: the special-use listing marks Archive as well.
         let second = try await exercise(.trash, mode: "second-trash", expected: nil)
@@ -109,8 +121,8 @@ final class VerifiedIMAPWireTests: XCTestCase {
         // Row 2: both listings mark Bin: one mailbox, named twice.
         let same = try await exercise(.trash, mode: "same-trash", expected: .confirmed)
         XCTAssertEqual(same.count, 1)
-        XCTAssertEqual(rawTrace.filter { $0.hasPrefix("UID MOVE ") }.map { $0.replacingOccurrences(of: "\"", with: "") },
-                       ["UID MOVE 501 Bin"], "the destination is Bin, letter case included")
+        XCTAssertEqual(moves(), ["UID MOVE 501 Bin"], "the destination is Bin, letter case included")
+        XCTAssertTrue(askedForSpecialUse(), "Bin was accepted after the special-use listing was read")
         // Row 3: the request for the special-use listing fails. Bin alone must not be used.
         let broken = try await exercise(.trash, mode: "broken-special-marked", expected: nil)
         XCTAssertEqual(broken, [])
@@ -118,6 +130,30 @@ final class VerifiedIMAPWireTests: XCTestCase {
         // Row 4: the capabilities cannot be read after the listing.
         let unread = try await exercise(.trash, mode: "broken-capability", expected: nil)
         XCTAssertEqual(unread, [])
+        XCTAssertTrue(readCapabilitiesAfterListing(), "the refusal comes from the failed capability read")
+        XCTAssertFalse(askedForSpecialUse())
+    }
+
+    /// The union, not the intersection: a mark in either listing counts, and a
+    /// second Trash counts even when the plain listing does not show it.
+    func testAMarkInEitherListingCountsTowardsTheUnion() async throws {
+        _ = try await exercise(.trash, mode: "only-plain", expected: .confirmed)
+        XCTAssertEqual(moves(), ["UID MOVE 501 Bin"], "only the plain listing marks Bin")
+        XCTAssertTrue(askedForSpecialUse())
+        _ = try await exercise(.trash, mode: "only-special", expected: .confirmed)
+        XCTAssertEqual(moves(), ["UID MOVE 501 Bin"], "only the special-use listing marks Bin")
+        let hidden = try await exercise(.trash, mode: "hidden-second", expected: nil)
+        XCTAssertEqual(hidden, [], "a second Trash the plain listing does not show still refuses")
+        XCTAssertTrue(askedForSpecialUse())
+    }
+
+    func testAServerThatDoesNotAdvertiseSpecialUseIsNotAskedForIt() async throws {
+        _ = try await exercise(.trash, expected: .confirmed)
+        XCTAssertEqual(moves(), ["UID MOVE 501 Bin"])
+        XCTAssertTrue(readCapabilitiesAfterListing())
+        XCTAssertFalse(askedForSpecialUse())
+        _ = try await exercise(.trash, mode: "no-trash", expected: nil)
+        XCTAssertEqual(moves(), [])
         XCTAssertFalse(askedForSpecialUse())
     }
 

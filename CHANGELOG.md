@@ -60,7 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marked `\Trash` in the plain listing and in the special-use listing are taken
   together; more than one distinct mailbox is refused before any write. Until
   now the special-use listing was read only when the plain listing marked
-  none, so a second Trash marked only there went unseen (#778).
+  none, so a second Trash marked only there went unseen. A deletion is now
+  also refused when the capabilities cannot be read, or when the server
+  advertises SPECIAL-USE and its special-use listing cannot be read, even if
+  the plain listing marks exactly one Trash (#778).
 
 ## [5.0.0] - 2026-11-23
 
