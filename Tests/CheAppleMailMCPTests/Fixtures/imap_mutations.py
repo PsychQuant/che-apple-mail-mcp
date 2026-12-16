@@ -8,6 +8,7 @@ mode = sys.argv[2]
 capabilities = "IMAP4rev1 UIDPLUS" + ("" if mode == "no-move" else " MOVE")
 if mode in ("broken-special", "broken-special-marked", "second-trash", "same-trash"):
     capabilities += " SPECIAL-USE"
+listed = False
 selected = None
 source = True
 copied_to = None
@@ -35,14 +36,25 @@ with socket.socket() as server:
             print("LOGIN" if upper.startswith("LOGIN ") else command, file=trace, flush=True)
             done = tag + " OK completed"
             if upper == "CAPABILITY":
+                if mode == "broken-capability" and listed:
+                    # The capability read a deletion makes after the plain listing.
+                    respond(tag + " BAD unavailable")
+                    continue
                 respond("* CAPABILITY " + capabilities, done)
             elif upper.startswith("LOGIN ") or upper == "NOOP":
                 respond(done)
             elif upper.startswith("LIST "):
-                if mode in ("broken-special", "broken-special-marked") and "SPECIAL-USE" in upper:
+                listed = True
+                # Only the RFC 6154 form over every mailbox is the special-use
+                # listing; any other LIST gets the plain answer.
+                special = upper.endswith(' "*" RETURN (SPECIAL-USE)')
+                if "SPECIAL-USE" in upper and not special:
+                    respond(tag + " BAD unexpected special-use form")
+                    continue
+                if mode in ("broken-special", "broken-special-marked") and special:
                     respond(tag + " BAD unavailable")
                     continue
-                if mode in ("second-trash", "same-trash") and "SPECIAL-USE" in upper:
+                if mode in ("second-trash", "same-trash") and special:
                     # The special-use listing: what the server marks only when asked.
                     marked = "Archive" if mode == "second-trash" else "Bin"
                     respond('* LIST (\\HasNoChildren \\Trash) "/" "%s"' % marked, done)

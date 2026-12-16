@@ -11,6 +11,10 @@ final class VerifiedIMAPWireTests: XCTestCase {
     private let identity = LocalIMAPIdentity(accountID: "11111111-1111-4111-8111-111111111111",
         mailbox: "INBOX", uid: 501, uidValidity: 700, messageID: "<one@example.invalid>")
 
+    /// The commands of the last conversation as the client sent them, letter
+    /// case kept.
+    private var rawTrace: [String] = []
+
     private func exercise(_ action: IMAPMessageAction, mode: String = "ordinary",
                           expected: IMAPMutationOutcome?) async throws -> [String] {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -52,8 +56,9 @@ final class VerifiedIMAPWireTests: XCTestCase {
         guard !python.isRunning, python.terminationReason == .exit, python.terminationStatus == 0 else {
             throw Problem.fixture
         }
-        let commands = try String(contentsOf: temp.appendingPathComponent("trace"), encoding: .utf8)
-            .split(separator: "\n").map { $0.uppercased() }
+        rawTrace = try String(contentsOf: temp.appendingPathComponent("trace"), encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        let commands = rawTrace.map { $0.uppercased() }
         XCTAssertEqual(observed, expected, commands.joined(separator: "\n"))
         if mode == "broken-special" && action != .trash {
             XCTAssertFalse(commands.contains { $0.contains("SPECIAL-USE") }, "flag changes do not need a Trash query")
@@ -93,17 +98,40 @@ final class VerifiedIMAPWireTests: XCTestCase {
     // spec-example: verified-imap-mutations / Trash marks across the two listings
     // spectra-scenario: verified-imap-mutations / A second Trash appears only in the special-use listing / Trash marks across the two listings
     func testTrashUniquenessCoversThePlainAndTheSpecialUseListings() async throws {
-        // The plain listing marks Bin; the special-use listing marks Archive as well.
+        func askedForSpecialUse() -> Bool {
+            rawTrace.contains { $0.uppercased().hasSuffix("RETURN (SPECIAL-USE)") }
+        }
+        // Every row: the plain listing marks Bin.
+        // Row 1: the special-use listing marks Archive as well.
         let second = try await exercise(.trash, mode: "second-trash", expected: nil)
         XCTAssertEqual(second, [], "a second Trash in the special-use listing refuses the deletion")
-        // Both listings mark Bin: one mailbox, named twice.
+        XCTAssertTrue(askedForSpecialUse())
+        // Row 2: both listings mark Bin: one mailbox, named twice.
         let same = try await exercise(.trash, mode: "same-trash", expected: .confirmed)
-        XCTAssertEqual(same.map { $0.replacingOccurrences(of: "\"", with: "") }, ["UID MOVE 501 BIN"])
-        // SPECIAL-USE is advertised and the request for the listing fails.
-        let broken = try await exercise(.trash, mode: "broken-special", expected: nil)
+        XCTAssertEqual(same.count, 1)
+        XCTAssertEqual(rawTrace.filter { $0.hasPrefix("UID MOVE ") }.map { $0.replacingOccurrences(of: "\"", with: "") },
+                       ["UID MOVE 501 Bin"], "the destination is Bin, letter case included")
+        // Row 3: the request for the special-use listing fails. Bin alone must not be used.
+        let broken = try await exercise(.trash, mode: "broken-special-marked", expected: nil)
         XCTAssertEqual(broken, [])
+        XCTAssertTrue(askedForSpecialUse(), "the refusal comes from the failed request, not from a skipped one")
+        // Row 4: the capabilities cannot be read after the listing.
+        let unread = try await exercise(.trash, mode: "broken-capability", expected: nil)
+        XCTAssertEqual(unread, [])
+        XCTAssertFalse(askedForSpecialUse())
     }
 
+    // spec-example: verified-imap-mutations / Names that only look alike stay distinct
+    // spectra-scenario: verified-imap-mutations / A second Trash appears only in the special-use listing / Names that only look alike stay distinct
+    func testNamesThatOnlyLookAlikeStayDistinct() {
+        let composed = "Caf\u{E9}", decomposed = "Cafe\u{301}"
+        XCTAssertEqual(composed, decomposed, "Swift's == calls them equal; the uniqueness check must not")
+        XCTAssertEqual(SwiftMailSession.distinctNames([composed, decomposed]).count, 2)
+        XCTAssertEqual(SwiftMailSession.distinctNames(["Bin", "Bin"]), ["Bin"])
+        XCTAssertEqual(SwiftMailSession.distinctNames([]), [])
+    }
+
+    // spectra-scenario: verified-imap-mutations / Lost response during a flag change / Missing flag evidence
     func testAnOmittedFlagsFieldCannotProveThatAFlagIsClear() async throws {
         let clear = IMAPMessageAction.flag(.seen, false)
         let empty = try await exercise(clear, expected: .unchanged)

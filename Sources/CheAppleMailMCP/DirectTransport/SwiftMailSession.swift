@@ -286,13 +286,16 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
         MailboxLookup.Listed(name: info.name, selectable: !info.attributes.contains(.noSelect))
     }
 
-    /// The names with repeats removed, in their first order. Compared scalar by
-    /// scalar (`MailboxLookup.sameName`): two listings that name one mailbox
-    /// count once, and names that only look alike stay distinct.
+    /// The names with repeats removed, in their first order, up to the second
+    /// distinct one: the caller only asks whether there is none, one or more,
+    /// and a server may list many. Compared scalar by scalar
+    /// (`MailboxLookup.sameName`): two listings that name one mailbox count
+    /// once, and names that only look alike stay distinct.
     static func distinctNames(_ names: [String]) -> [String] {
         var kept: [String] = []
         for name in names where !kept.contains(where: { MailboxLookup.sameName($0, name) }) {
             kept.append(name)
+            if kept.count == 2 { break }
         }
         return kept
     }
