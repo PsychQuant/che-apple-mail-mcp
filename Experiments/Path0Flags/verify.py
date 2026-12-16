@@ -4,8 +4,11 @@
 Run by hand: `python3 Experiments/Path0Flags/verify.py`. No test runs it (#798):
 it reads the table and trigger definitions from this Mac's own Envelope Index,
 so it needs Full Disk Access and its result depends on the installed Mail
-version. It copies no mailbox, address or message data, and writes only to a
-temporary database. The result that the repository relies on is recorded in
+version. It only queries the schema of that store, through a read-only
+connection (SQLite may still create or update the `-shm` file beside a store in
+WAL mode), and copies no mailbox, address or message data. The synthetic rows
+and every UPDATE are in a temporary database. The result that the repository
+relies on is recorded in
 docs/path0-write-evidence.md.
 """
 import json

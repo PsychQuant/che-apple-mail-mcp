@@ -33,7 +33,8 @@ final class Path0AccessCoverageTests: XCTestCase {
             XCTAssertTrue(FileManager.default.createFile(atPath: log.path, contents: nil))
             let process = Process()
             process.executableURL = binary
-            process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", MailAccessPolicy.key: value]
+            // The public name, spelled out: this is the contract, not the constant.
+            process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "CHE_MAIL_APP_ACCESS": value]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
             // A file, not a pipe: reading cannot block on a writer that stays open.
@@ -50,7 +51,7 @@ final class Path0AccessCoverageTests: XCTestCase {
             let text = try String(contentsOf: log, encoding: .utf8)
             XCTAssertEqual(process.terminationReason, .exit, value.debugDescription)
             XCTAssertEqual(process.terminationStatus, 2, "\(value.debugDescription): \(text)")
-            XCTAssertEqual(text, "\(MailAccessPolicy.key) must be either auto or never.\n", value.debugDescription)
+            XCTAssertEqual(text, "CHE_MAIL_APP_ACCESS must be either auto or never.\n", value.debugDescription)
         }
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [], "nothing is written under the home directory it was given")
     }

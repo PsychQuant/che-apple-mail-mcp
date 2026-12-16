@@ -302,12 +302,19 @@ final class VerifiedIMAPWireTests: XCTestCase {
         let lost = try await exercise(clear, mode: "missing-after", expected: .unknown)
         XCTAssertEqual(lost.count, 1)
         XCTAssertTrue(lost.first?.hasPrefix("UID STORE 501 -FLAGS") == true)
-        // Exactly one flag is cleared: no other flag rides along (#798).
-        let removal = try XCTUnwrap(lost.first)
-        let open = try XCTUnwrap(removal.firstIndex(of: "(")), close = try XCTUnwrap(removal.lastIndex(of: ")"))
-        XCTAssertEqual(removal[removal.index(after: open)..<close].split(separator: " ").map(String.init), ["\\SEEN"], removal)
-        XCTAssertFalse(rawTrace.contains { $0.uppercased().contains(" STORE ") && !$0.uppercased().contains("UID STORE") },
-                       "a STORE without a UID")
+        try assertTheOnlyStore(clears: true, flag: "\\SEEN")
+    }
+
+    /// Every STORE in the whole trace, with or without `UID`: there is one,
+    /// it names UID 501, and its list holds exactly `flag` (#798).
+    private func assertTheOnlyStore(clears: Bool, flag: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let stores = rawTrace.map { $0.uppercased() }.filter { $0.hasPrefix("STORE ") || $0.hasPrefix("UID STORE ") }
+        XCTAssertEqual(stores.count, 1, "\(stores)", file: file, line: line)
+        let command = try XCTUnwrap(stores.first, file: file, line: line)
+        XCTAssertTrue(command.hasPrefix("UID STORE 501 \(clears ? "-" : "+")FLAGS"), command, file: file, line: line)
+        let open = try XCTUnwrap(command.firstIndex(of: "(")), close = try XCTUnwrap(command.lastIndex(of: ")"))
+        XCTAssertEqual(command[command.index(after: open)..<close].split(separator: " ").map(String.init), [flag],
+                       command, file: file, line: line)
     }
 
     func testFlagAdditionUsesAnExplicitUIDAndNeverReplacesAllFlags() async throws {
@@ -316,11 +323,7 @@ final class VerifiedIMAPWireTests: XCTestCase {
             XCTAssertEqual(commands.count, 1)
             XCTAssertTrue(commands.first?.hasPrefix("UID STORE 501 +FLAGS") == true)
             XCTAssertTrue(commands.first?.contains("\\" + flag.rawValue.uppercased()) == true)
-            // Exactly one flag in the list: no other flag rides along (#798).
-            let command = try XCTUnwrap(commands.first)
-            let open = try XCTUnwrap(command.firstIndex(of: "(")), close = try XCTUnwrap(command.lastIndex(of: ")"))
-            XCTAssertEqual(command[command.index(after: open)..<close].split(separator: " ").map(String.init),
-                           ["\\" + flag.rawValue.uppercased()], command)
+            try assertTheOnlyStore(clears: false, flag: "\\" + flag.rawValue.uppercased())
         }
     }
 }

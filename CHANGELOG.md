@@ -81,6 +81,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still decides. A server that also lists the exact spelling is asked as
   before (#781).
 
+### Tests
+
+- Properties of the Mail access policy and of the direct IMAP operations that
+  were checked only by reading the code are now held by tests: the exit status
+  of the executable on an invalid `CHE_MAIL_APP_ACCESS`, the refusals when the
+  account, mailbox or Message-ID of a direct mutation disagree with the local
+  row, a held submission lock, a draft receipt used to move or copy, the single
+  flag of a `STORE`, and the README's list of tools that stay available under
+  `never` against the route table. No behaviour changes (#798).
+
 ## [5.0.0] - 2026-11-23
 
 ### Fixed
