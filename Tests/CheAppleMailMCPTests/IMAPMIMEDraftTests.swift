@@ -142,6 +142,32 @@ final class IMAPMIMEDraftTests: XCTestCase {
         XCTAssertEqual(actual.trimmingCharacters(in: .newlines), html)
     }
 
+    // spec-example: imap-mime-drafts / HTML to plain alternative
+    // spectra-scenario: imap-mime-drafts / A comment holds a greater-than sign or an apostrophe / HTML to plain alternative
+    func testThePlainAlternativeLeavesOutCommentsAndHiddenElements() {
+        let rows: [(html: String, plain: String)] = [
+            ("<p>a</p><!-- x > y -->b", "a\nb"),
+            ("<!-- don't -->visible", "visible"),
+            ("<template><p>secret</p></template>shown", "shown"),
+            ("<template><template>a</template>b</template>c", "c"),
+            ("<TEMPLATE>x</Template>y", "y"),
+            ("<templates>x</templates>", "x"),
+            ("<script>if (a < b) { x(\"</p>\") }</script>ok", "ok"),
+            ("<style>p > a { content: \"'\" }</style>ok", "ok"),
+            ("<script>s = \"<a\"; t = 1</script>ok", "ok"),
+            ("<script>a</scripts>b</SCRIPT >ok", "ok"),
+            ("<head><title>t</title><script>x = \"</head>\"</script></head>body", "body"),
+            ("a<!-- b", "a"),
+            ("<!-->x", "x"),
+            ("<p title=\"a > b\">c</p>", "c"),
+            ("1 < 2 and 3 > 2", "1 < 2 and 3 > 2"),
+            ("<!DOCTYPE html><p>x</p>", "x"),
+        ]
+        for row in rows {
+            XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative(row.html), row.plain, row.html)
+        }
+    }
+
     func testMarkdownHasPlainAndEscapedFormattedAlternatives() async throws {
         let services = try fixture()
         var input = args

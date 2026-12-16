@@ -77,10 +77,20 @@ enum IMAPMIMEDraftBody {
 
     /// Extract a legible text alternative in one pass without executing
     /// scripts, resolving references or treating the document as XML.
-    private static func plainAlternative(_ html: String) -> String {
+    ///
+    /// Three kinds of markup end in three different ways (#785): a comment at
+    /// its `-->`, the content of `script` and `style` at that element's end
+    /// tag, and any other tag at its first `>` outside a quoted value. Reading
+    /// a comment as a tag made a `>` inside it end it early, and an apostrophe
+    /// inside it swallow the text after it.
+    static func plainAlternative(_ html: String) -> String {
         let bytes = Array(html.utf8)
         let breaks: Set<String> = ["br", "p", "div", "tr", "li", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]
+        let comment = Array("<!--".utf8)
+        // The element whose content is left out, and how deep inside it we are.
+        // Only `template` nests.
         var hidden: String?
+        var depth = 0
         var text: [UInt8] = []
         var i = 0
         while i < bytes.count {
@@ -88,6 +98,12 @@ enum IMAPMIMEDraftBody {
                   [33, 47, 63].contains(bytes[i + 1]) || (65...90).contains(bytes[i + 1]) || (97...122).contains(bytes[i + 1]) else {
                 if hidden == nil { text.append(bytes[i]) }
                 i += 1
+                continue
+            }
+            if bytes[i...].starts(with: comment) {
+                // The search starts at the opener's own dashes: `<!-->` is an
+                // empty comment. A comment without an end hides the rest.
+                i = index(after: Array("-->".utf8), in: bytes, from: i + 2) ?? bytes.count
                 continue
             }
             i += 1
@@ -104,10 +120,17 @@ enum IMAPMIMEDraftBody {
                 else if quote == nil && (c == 34 || c == 39) { quote = c }
                 else if quote == nil && c == 62 { break }
             }
-            if let active = hidden {
-                if closing && active == tag { hidden = nil }
-            } else if !closing && ["head", "script", "style"].contains(tag) {
+            if !closing, tag == "script" || tag == "style" {
+                // Raw text: its `<`, `>` and quotes are not markup.
+                i = endOfRawText(tag, in: bytes, from: i)
+            } else if let active = hidden {
+                if tag == active {
+                    if closing { depth -= 1 } else if active == "template" { depth += 1 }
+                    if depth == 0 { hidden = nil }
+                }
+            } else if !closing, tag == "head" || tag == "template" {
                 hidden = tag
+                depth = 1
             } else if breaks.contains(tag), !text.isEmpty, text.last != 10 {
                 text.append(10)
             }
@@ -115,6 +138,38 @@ enum IMAPMIMEDraftBody {
         let raw = String(decoding: text, as: UTF8.self)
         let decoded = CFXMLCreateStringByUnescapingEntities(nil, raw as CFString, ["nbsp": " "] as CFDictionary) as String?
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// The index just past the first `needle` at or after `from`, or nil.
+    private static func index(after needle: [UInt8], in bytes: [UInt8], from: Int) -> Int? {
+        var i = from
+        while i + needle.count <= bytes.count {
+            if bytes[i..<(i + needle.count)].elementsEqual(needle) { return i + needle.count }
+            i += 1
+        }
+        return nil
+    }
+
+    /// The index just past the end tag of the raw-text element `tag` (given in
+    /// lower case, letters only) whose content starts at `from`; the end of the
+    /// input when there is no end tag.
+    private static func endOfRawText(_ tag: String, in bytes: [UInt8], from: Int) -> Int {
+        let name = Array(tag.utf8)
+        var i = from
+        while i + 2 + name.count <= bytes.count {
+            if bytes[i] == 60, bytes[i + 1] == 47,
+               zip(bytes[(i + 2)...], name).allSatisfy({ ($0 | 0x20) == $1 }) {
+                let after = i + 2 + name.count
+                // `</scripts>` is not the end tag of `script`.
+                if after == bytes.count || bytes[after] <= 32 || bytes[after] == 47 || bytes[after] == 62 {
+                    var j = after
+                    while j < bytes.count, bytes[j] != 62 { j += 1 }
+                    return min(j + 1, bytes.count)
+                }
+            }
+            i += 1
+        }
+        return bytes.count
     }
 
     /// Foundation's inline Markdown parser keeps the author's line breaks.

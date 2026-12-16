@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also refused when the capabilities cannot be read, or when the server
   advertises SPECIAL-USE and its special-use listing cannot be read, even if
   the plain listing marks exactly one Trash (#778).
+- The plain-text alternative that `create_draft` with `transport: "imap"` and
+  `format: "html"` derives from the HTML body no longer shows part of a
+  comment that holds `>`, no longer loses the text after a comment that holds
+  an apostrophe, and leaves out the content of `template` elements. The
+  content of `script` and `style` now ends at that element's end tag, whatever
+  `<` and quote characters it holds (#785).
 - A server whose capabilities hold SPECIAL-USE only in a letter case other
   than `SPECIAL-USE` is no longer asked for its special-use mailboxes. The IMAP
   library sends that query only for the exact spelling and otherwise infers
