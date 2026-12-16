@@ -313,7 +313,7 @@ class CheAppleMailMCPServer {
                     "properties": .object([
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name (e.g., 'INBOX')")]),
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account")]),
-                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). Used only by the AppleScript fallback path; the SQLite fast path is account-agnostic (#180).")]),
+                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). When not empty it selects the account on the local read and on the Mail fallback alike, ahead of account_name (#739).")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum number of emails to return (default: 50)")])
                     ]),
                     "required": .array([.string("mailbox"), .string("account_name")])
@@ -364,7 +364,7 @@ class CheAppleMailMCPServer {
                     "properties": .object([
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name (optional)")]),
                         "account_name": .object(["type": .string("string"), "description": .string("Account name (optional)")]),
-                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). Used only by the AppleScript fallback path; the SQLite fast path is account-agnostic (#180).")])
+                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). When not empty it selects the account on the local read and on the Mail fallback alike, ahead of account_name (#739).")])
                     ])
                 ])
             ),
@@ -1329,7 +1329,8 @@ class CheAppleMailMCPServer {
             // "list_attachments emlx validation failed" pattern (#24).
             if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let page = try reader.listEmailsPage(mailbox: mailbox, accountName: accountName, limit: limit)
+                    let page = try reader.listEmailsPage(mailbox: mailbox, accountName: accountName,
+                                                         accountId: decodeAccountId(arguments, tool: invokedTool), limit: limit)
                     return formatJSON(Self.resultEnvelope(results: page.results, limit: limit, truncated: page.truncated))
                 } catch MailSQLiteError.mailboxNotResolvable(let name, let candidates) {
                     // #344 — this catch exists for INFRASTRUCTURE failure
@@ -1340,24 +1341,10 @@ class CheAppleMailMCPServer {
                     // the same name and, on a miss, return the silent zero this
                     // diagnostic exists to abolish.
                     //
-                    // BUT only when AppleScript could not have done better
-                    // (#344 verify round 1). `listEmailsPage` takes no
-                    // `account_id`: it resolves a display name to the FIRST
-                    // matching UUID, so with two accounts sharing a name it can
-                    // scan the wrong one, miss, and report a near-miss for a
-                    // mailbox the caller never asked about — while the
-                    // AppleScript path below, which DOES take `account_id`,
-                    // would have resolved it correctly. Rethrowing there turns a
-                    // working call into an error, so when the caller supplied an
-                    // `account_id` the verdict is logged and the fallback runs.
-                    if appAccess == .never || (decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty {
-                        throw MailSQLiteError.mailboxNotResolvable(name: name, candidates: candidates)
-                    }
-                    Diagnostics.emit(
-                        "list_emails: SQLite mailbox filter found no match for '\(name)' "
-                        + "(near-miss: \(candidates.joined(separator: ", "))), but an account_id was "
-                        + "supplied and the fast path cannot use it — falling through to "
-                        + "AppleScript, which can (#344)\n")
+                    // The fast path takes `account_id` (#739), so it scanned
+                    // the account the caller named: there is no better-informed
+                    // path left to try, with or without an `account_id`.
+                    throw MailSQLiteError.mailboxNotResolvable(name: name, candidates: candidates)
                 } catch {
                     if appAccess == .never {
                         if Self.isIndexReadFailure(error) {
@@ -1578,7 +1565,8 @@ class CheAppleMailMCPServer {
             let accountName = arguments["account_name"]?.stringValue
             if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let count = try reader.getUnreadCount(mailbox: mailbox, accountName: accountName)
+                    let count = try reader.getUnreadCount(mailbox: mailbox, accountName: accountName,
+                                                          accountId: decodeAccountId(arguments, tool: invokedTool))
                     return "Unread count: \(count)"
                 } catch let error where Self.isIndexReadFailure(error) {
                     try logIndexFallback(invokedTool, error)

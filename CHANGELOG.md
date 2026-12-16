@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also refused when the capabilities cannot be read, or when the server
   advertises SPECIAL-USE and its special-use listing cannot be read, even if
   the plain listing marks exactly one Trash (#778).
+- `list_emails` and `get_unread_count` now honour `account_id` on the local
+  read. With two accounts sharing a display name, the local read used the
+  first one whichever `account_id` the caller gave, so the list or the unread
+  count could be the other account's. `%` and `_` in the identifier are
+  compared as written. `list_emails` no longer asks Mail for a mailbox the
+  local read did not find in the account that `account_id` names (#739).
 - The plain-text alternative that `create_draft` with `transport: "imap"` and
   `format: "html"` derives from the HTML body no longer shows part of a
   comment that holds `>`, no longer loses the text after a comment that holds

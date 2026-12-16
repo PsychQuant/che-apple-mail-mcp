@@ -1,0 +1,75 @@
+import XCTest
+import SQLite3
+@testable import MailSQLite
+
+/// #739 — `list_emails` and `get_unread_count` resolved a display name to the
+/// first matching account and had no way to take `account_id`. With two
+/// accounts sharing a display name the caller could not say which one.
+/// A synthetic index: no Mail data is read.
+final class AccountIdScopeTests: XCTestCase {
+    private func makeReader() throws -> EnvelopeIndexReader {
+        let fm = FileManager.default
+        let dir = fm.temporaryDirectory.appendingPathComponent("AccountIdScopeTests-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? fm.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("Envelope Index").path
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
+            throw NSError(domain: "AccountIdScopeTests", code: 1)
+        }
+        defer { sqlite3_close(db) }
+        let sql = """
+        CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+        CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT, comment TEXT);
+        CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER DEFAULT 0, unread_count INTEGER DEFAULT 0);
+        CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, subject INTEGER, sender INTEGER, mailbox INTEGER, date_received INTEGER, read INTEGER DEFAULT 0, flagged INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0);
+        CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER, address INTEGER, type INTEGER, position INTEGER);
+        INSERT INTO addresses VALUES (1, 'sender@example.com', 'Sender');
+        INSERT INTO mailboxes VALUES (1, 'imap://UUID-A/INBOX', 1, 3);
+        INSERT INTO mailboxes VALUES (2, 'imap://UUID-B/INBOX', 1, 5);
+        INSERT INTO subjects VALUES (1, 'from A'), (2, 'from B');
+        INSERT INTO messages (ROWID, subject, sender, mailbox, date_received) VALUES (1, 1, 1, 1, 1001), (2, 2, 1, 2, 1002);
+        """
+        var err: UnsafeMutablePointer<Int8>?
+        guard sqlite3_exec(db, sql, nil, nil, &err) == SQLITE_OK else {
+            throw NSError(domain: "AccountIdScopeTests", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: err.map { String(cString: $0) } ?? "?"])
+        }
+        return try EnvelopeIndexReader(databasePath: path, accountMapping: ["UUID-A": "Shared", "UUID-B": "Shared"])
+    }
+
+    private func subjects(_ reader: EnvelopeIndexReader, name: String, id: String?) throws -> [String] {
+        try reader.listEmailsPage(mailbox: "INBOX", accountName: name, accountId: id, limit: 50)
+            .results.compactMap { $0["subject"] as? String }
+    }
+
+    // spec-example: sqlite-query-engine / Same display name, two accounts
+    // spectra-scenario: sqlite-query-engine / Two accounts share a display name / Same display name, two accounts
+    func testAccountIdChoosesBetweenAccountsThatShareADisplayName() throws {
+        let reader = try makeReader()
+        XCTAssertEqual(try subjects(reader, name: "Shared", id: "UUID-A"), ["from A"])
+        XCTAssertEqual(try subjects(reader, name: "Shared", id: "UUID-B"), ["from B"])
+        XCTAssertEqual(try subjects(reader, name: "Other name", id: "UUID-B"), ["from B"], "account_id wins over the name")
+        XCTAssertEqual(try reader.listEmails(mailbox: "INBOX", accountName: "Shared", accountId: "UUID-B", limit: 50)
+            .compactMap { $0["subject"] as? String }, ["from B"])
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: "INBOX", accountName: "Shared", accountId: "UUID-A"), 3)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: "INBOX", accountName: "Shared", accountId: "UUID-B"), 5)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-B"), 5)
+        // `_` and `%` are characters of the identifier, not wildcards.
+        let wild = (try? subjects(reader, name: "Shared", id: "UUID-_")) ?? []
+        XCTAssertEqual(wild, [], "UUID-_ is not UUID-A or UUID-B")
+        let count = (try? reader.getUnreadCount(mailbox: "INBOX", accountName: "Shared", accountId: "UUID-%")) ?? 0
+        XCTAssertEqual(count, 0, "UUID-% names no account")
+        XCTAssertEqual((try? reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-%")) ?? 0, 0)
+    }
+
+    /// Without an identifier the name decides, as before: one of the two, never both.
+    func testAnEmptyAccountIdLeavesTheScopeToTheName() throws {
+        let reader = try makeReader()
+        for id in [nil, ""] as [String?] {
+            let listed = try subjects(reader, name: "Shared", id: id)
+            XCTAssertEqual(listed.count, 1, "\(listed)")
+            XCTAssertTrue([3, 5].contains(try reader.getUnreadCount(mailbox: "INBOX", accountName: "Shared", accountId: id)))
+        }
+    }
+}

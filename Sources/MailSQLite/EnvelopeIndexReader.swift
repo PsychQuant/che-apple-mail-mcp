@@ -647,7 +647,12 @@ public final class EnvelopeIndexReader {
     /// List emails in a mailbox via SQLite.
     /// List with truncation detection: fetches up to `limit + 1` rows so the
     /// caller can tell whether more existed than were returned (#204).
-    public func listEmailsPage(mailbox: String, accountName: String, limit rawLimit: Int = 50) throws -> (results: [[String: Any]], truncated: Bool) {
+    ///
+    /// - Parameter accountId: The account's UUID (#739). Non-empty wins over
+    ///   `accountName`, so a caller can choose between accounts that share a
+    ///   display name; the name alone resolves to an unspecified one of them.
+    public func listEmailsPage(mailbox: String, accountName: String, accountId: String? = nil,
+                               limit rawLimit: Int = 50) throws -> (results: [[String: Any]], truncated: Bool) {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         // Clamp limit: negative would trap `prefix()`, above Int32.max-1 would
@@ -658,10 +663,10 @@ public final class EnvelopeIndexReader {
         var bindings: [String] = []
 
         // Account filter
-        let accountUUID = accountUUIDs(forName: accountName).first
+        let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            conditions.append("mb.url LIKE ?")
-            bindings.append("%://\(uuid)/%")
+            conditions.append("mb.url LIKE ? ESCAPE '\\'")
+            bindings.append(Self.accountURLPattern(uuid))
         }
 
         // Mailbox filter (#317): decode-side ROWID resolution, not encode+LIKE.
@@ -714,23 +719,46 @@ public final class EnvelopeIndexReader {
 
     /// Backward-compatible array form — returns at most `limit` results without
     /// the truncation flag. Prefer `listEmailsPage` when truncation matters (#204).
-    public func listEmails(mailbox: String, accountName: String, limit: Int = 50) throws -> [[String: Any]] {
-        try listEmailsPage(mailbox: mailbox, accountName: accountName, limit: limit).results
+    public func listEmails(mailbox: String, accountName: String, accountId: String? = nil,
+                           limit: Int = 50) throws -> [[String: Any]] {
+        try listEmailsPage(mailbox: mailbox, accountName: accountName, accountId: accountId, limit: limit).results
+    }
+
+    /// The account a read is scoped to (#739): a non-empty `accountId` as
+    /// written, else the first account with that display name, else none.
+    private func scopedAccountUUID(accountId: String?, accountName: String?) -> String? {
+        if let accountId, !accountId.isEmpty { return accountId }
+        guard let accountName else { return nil }
+        return accountUUIDs(forName: accountName).first
+    }
+
+    /// The `url LIKE` pattern of one account's mailboxes, for `ESCAPE '\'`:
+    /// `%`, `_` and `\` in the identifier are that character, not a wildcard.
+    /// An identifier can come from the caller (#739).
+    static func accountURLPattern(_ uuid: String) -> String {
+        var literal = ""
+        for character in uuid {
+            if character == "%" || character == "_" || character == "\\" { literal.append("\\") }
+            literal.append(character)
+        }
+        return "%://\(literal)/%"
     }
 
     /// Get unread count via SQLite mailboxes table.
-    public func getUnreadCount(mailbox: String? = nil, accountName: String? = nil) throws -> Int {
+    ///
+    /// - Parameter accountId: The account's UUID (#739). Non-empty wins over `accountName`.
+    public func getUnreadCount(mailbox: String? = nil, accountName: String? = nil,
+                               accountId: String? = nil) throws -> Int {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         var sql = "SELECT SUM(unread_count) FROM mailboxes"
         var conditions: [String] = []
         var bindings: [String] = []
 
-        var accountUUID: String?
-        if let accountName = accountName, let uuid = accountUUIDs(forName: accountName).first {
-            accountUUID = uuid
-            conditions.append("url LIKE ?")
-            bindings.append("%://\(uuid)/%")
+        let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
+        if let uuid = accountUUID {
+            conditions.append("url LIKE ? ESCAPE '\\'")
+            bindings.append(Self.accountURLPattern(uuid))
         }
         if let mailbox = mailbox {
             // #317: decode-side ROWID resolution, not encode+LIKE. This query
