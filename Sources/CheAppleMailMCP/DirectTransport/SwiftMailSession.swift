@@ -16,8 +16,7 @@ extension SwiftMailSession: VerifiedIMAPSession {
                     && (!box.name.contains("/") || box.hierarchyDelimiter == "/")
             }.map(\.name)
             var trash = listed.filter { $0.attributes.contains(.trash) }.map(\.name)
-            if needTrash,
-               try await imap.fetchCapabilities().contains(where: { Self.isSpecialUse($0.name) }) {
+            if needTrash, try await specialUseMayBeAsked(imap.fetchCapabilities().map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }) {
                 // The special-use listing is the other half of the uniqueness
                 // check, not a fallback: a server may mark a second Trash only
                 // there (#778). Without an explicit SPECIAL-USE capability it is
@@ -272,7 +271,14 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
                 // Fetched after login: the capabilities a server gives before
                 // login can differ. `fetchCapabilities` also updates the set
                 // SwiftMail's special-use listing reads, so the two agree.
-                try await self.guarded { try await server.fetchCapabilities() }.contains { Self.isSpecialUse($0.name) }
+                // An advertisement SwiftMail would not match is refused here,
+                // with its own reason: `resolve` passes a refusal through.
+                do {
+                    return try self.specialUseMayBeAsked(try await self.guarded { try await server.fetchCapabilities() }
+                        .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name })
+                } catch is Failure {
+                    throw SendDraftRefusal(description: "\(SpecialUseAdvertisement.spellingRefusal); \(role.consequence)")
+                }
             },
             markedOnRequest: {
                 try await self.guarded { try await server.listSpecialUseMailboxes() }
@@ -300,10 +306,48 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
         return kept
     }
 
-    /// Whether a capability's text is SPECIAL-USE (RFC 6154). Capability names
-    /// are case-insensitive.
-    static func isSpecialUse(_ capability: String) -> Bool {
-        DirectTransportConfig.equalIgnoringASCIICase(capability, "SPECIAL-USE")
+    /// How a server advertises SPECIAL-USE (RFC 6154), as the two layers see it
+    /// (#781). Capability names are case-insensitive, so any letter case
+    /// advertises it. SwiftMail's `listSpecialUseMailboxes()` sends the query
+    /// only when its capability set holds the exact text `SPECIAL-USE`
+    /// (swift-nio-imap keeps the server's spelling), and otherwise infers roles
+    /// from mailbox names. Asking it in the second state would return guesses.
+    enum SpecialUseAdvertisement: Equatable, Sendable {
+        /// Not advertised: the listing is not asked.
+        case absent
+        /// Advertised as `SPECIAL-USE`: the library sends the query.
+        case asLibraryMatches
+        /// Advertised in another letter case: the library would guess from names.
+        case inAnotherSpelling
+
+        /// - Parameter capabilities: each capability's whole text, as the server
+        ///   spelled it (`AUTH=PLAIN`, not `AUTH`).
+        init(capabilities: [String]) {
+            if capabilities.contains(where: { $0.utf8.elementsEqual("SPECIAL-USE".utf8) }) {
+                self = .asLibraryMatches
+            } else if capabilities.contains(where: { DirectTransportConfig.equalIgnoringASCIICase($0, "SPECIAL-USE") }) {
+                self = .inAnotherSpelling
+            } else {
+                self = .absent
+            }
+        }
+
+        /// What a refusal says when the listing cannot be asked. No server text.
+        static let spellingRefusal = "the server advertises SPECIAL-USE in a letter case the IMAP library does not match, so its special-use mailboxes cannot be asked for and a mailbox is not chosen by its name"
+    }
+
+    /// Whether the special-use listing may be asked for, given the capabilities
+    /// just fetched. False when SPECIAL-USE is not advertised. Throws when it is
+    /// advertised in a spelling SwiftMail does not match: calling the listing
+    /// then would return roles inferred from mailbox names (#781).
+    /// - Parameter capabilities: each capability's whole text as the server
+    ///   spelled it (`AUTH=PLAIN`, not `AUTH`).
+    func specialUseMayBeAsked(_ capabilities: [String]) throws -> Bool {
+        switch SpecialUseAdvertisement(capabilities: capabilities) {
+        case .absent: return false
+        case .asLibraryMatches: return true
+        case .inAnotherSpelling: throw Failure(description: SpecialUseAdvertisement.spellingRefusal)
+        }
     }
 
     func drafts(withMessageID messageID: String, in mailbox: String) async throws -> [DraftSummary] {

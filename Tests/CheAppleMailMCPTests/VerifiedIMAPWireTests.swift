@@ -30,6 +30,91 @@ final class VerifiedIMAPWireTests: XCTestCase {
         rawTrace.filter { $0.hasPrefix("UID MOVE ") }.map { $0.replacingOccurrences(of: "\"", with: "") }
     }
 
+    /// Runs `body` against a session on the fixture in `mode`, and leaves the
+    /// conversation in `rawTrace`.
+    private func withSession<T: Sendable>(mode: String,
+                                          _ body: @Sendable (SwiftMailSession) async throws -> T) async throws -> T {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/imap_mutations.py")
+        let python = Process()
+        python.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
+        python.arguments = ["-I", script.path, temp.path, mode]
+        python.standardInput = FileHandle.nullDevice
+        try python.run()
+        defer { if python.isRunning { python.terminate() } }
+        let portFile = temp.appendingPathComponent("port")
+        let deadline = ContinuousClock.now.advanced(by: .seconds(8))
+        var port: Int?
+        while port == nil, python.isRunning && ContinuousClock.now < deadline {
+            if let info = try? String(contentsOf: portFile, encoding: .utf8) { port = Int(info) }
+            if port == nil { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        guard let port, port > 0 else { throw Problem.fixture }
+        let account = DirectTransportConfig.Account(accountID: identity.accountID, address: "fixture@example.invalid",
+            smtp: .init(host: "unused.invalid", port: 465), imap: .init(host: "127.0.0.1", port: port),
+            sentCopy: .append, allowedFrom: [])
+        let client = IMAPServer(host: "127.0.0.1", port: port, transportSecurity: .plainText)
+        try await client.connect()
+        try await client.login(username: "fixture", password: "test-only")
+        let session = SwiftMailSession(account: account, password: "test-only", imap: client)
+        let result: Result<T, Error>
+        do { result = .success(try await body(session)) } catch { result = .failure(error) }
+        await session.close()
+        let exitDeadline = ContinuousClock.now.advanced(by: .seconds(4))
+        while python.isRunning && ContinuousClock.now < exitDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        guard !python.isRunning, python.terminationReason == .exit, python.terminationStatus == 0 else {
+            throw Problem.fixture
+        }
+        rawTrace = try String(contentsOf: temp.appendingPathComponent("trace"), encoding: .utf8)
+            .split(separator: "\n").map(String.init)
+        return try result.get()
+    }
+
+    // spec-example: verified-imap-mutations / Spelling of the capability
+    // spectra-scenario: verified-imap-mutations / The capability is advertised in another letter case / Spelling of the capability
+    func testASpecialUseCapabilityInAnotherLetterCaseIsRefusedNotGuessed() async throws {
+        // Row 1: `Special-Use`, no marks, a mailbox named Trash.
+        let odd = try await exercise(.trash, mode: "odd-case-special", expected: nil)
+        XCTAssertEqual(odd, [], "a mailbox named Trash is not the Trash mailbox")
+        XCTAssertEqual(moves(), [])
+        XCTAssertFalse(askedForSpecialUse(), "the library would not send the query, so it is not called")
+        // Row 2: the same server, the drafts mailbox.
+        var taken: String?
+        var refusal: String?
+        do {
+            taken = try await withSession(mode: "odd-case-special") { try await $0.draftsMailbox() }
+        } catch let refused as SendDraftRefusal {
+            refusal = refused.description
+        }
+        XCTAssertNil(taken, "a mailbox was taken for the drafts mailbox because of its name")
+        XCTAssertTrue(refusal?.contains("letter case") == true, refusal ?? "no refusal")
+        XCTAssertFalse(refusal?.contains("Drafts") == true, "no mailbox name in the refusal")
+        XCTAssertFalse(askedForSpecialUse())
+        // Row 3: not advertised at all.
+        let plain = try await exercise(.trash, mode: "named-trash", expected: nil)
+        XCTAssertEqual(plain, [])
+        XCTAssertFalse(askedForSpecialUse())
+    }
+
+    // spec-example: verified-imap-mutations / Which spellings count
+    // spectra-scenario: verified-imap-mutations / The capability is advertised in another letter case / Which spellings count
+    func testWhichSpellingsOfTheCapabilityCount() {
+        typealias State = SwiftMailSession.SpecialUseAdvertisement
+        XCTAssertEqual(State(capabilities: ["IMAP4rev1", "SPECIAL-USE"]), .asLibraryMatches)
+        XCTAssertEqual(State(capabilities: ["Special-Use"]), .inAnotherSpelling)
+        XCTAssertEqual(State(capabilities: ["special-use"]), .inAnotherSpelling)
+        XCTAssertEqual(State(capabilities: ["SPECIAL-USE=1"]), .absent)
+        XCTAssertEqual(State(capabilities: ["IMAP4rev1"]), .absent)
+        XCTAssertEqual(State(capabilities: []), .absent)
+        // The exact spelling wins when a server lists both.
+        XCTAssertEqual(State(capabilities: ["special-use", "SPECIAL-USE"]), .asLibraryMatches)
+    }
+
     private func exercise(_ action: IMAPMessageAction, mode: String = "ordinary",
                           expected: IMAPMutationOutcome?) async throws -> [String] {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

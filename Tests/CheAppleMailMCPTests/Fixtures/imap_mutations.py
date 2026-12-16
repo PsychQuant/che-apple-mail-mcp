@@ -12,6 +12,9 @@ special_trash = {"second-trash": ["Archive"], "same-trash": ["Bin"], "only-plain
                  "only-special": ["Bin"], "hidden-second": ["Hidden"]}
 if mode in ("broken-special", "broken-special-marked") or mode in special_trash:
     capabilities += " SPECIAL-USE"
+if mode == "odd-case-special":
+    # Advertised, but not in the one spelling the IMAP library matches.
+    capabilities += " Special-Use"
 listed = False
 selected = None
 source = True
@@ -63,6 +66,11 @@ with socket.socket() as server:
                     names = ["INBOX", "Archive", "Bin"] + [n for n in special_trash[mode] if n == "Hidden"]
                     respond(*['* LIST (\\HasNoChildren%s) "/" "%s"'
                               % (" \\Trash" if n in special_trash[mode] else "", n) for n in names], done)
+                    continue
+                if mode in ("odd-case-special", "named-trash"):
+                    # No role marks at all; only names that look like roles.
+                    respond(*['* LIST (\\HasNoChildren) "/" "%s"' % n
+                              for n in ("INBOX", "Archive", "Trash", "Drafts")], done)
                     continue
                 trash = "\\Trash" if mode not in ("no-trash", "broken-special", "only-special") else "\\HasNoChildren"
                 respond('* LIST (\\HasNoChildren) "/" "INBOX"',

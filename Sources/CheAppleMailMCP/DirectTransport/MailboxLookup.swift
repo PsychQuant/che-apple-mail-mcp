@@ -113,6 +113,10 @@ enum MailboxLookup {
         let advertises: Bool
         do {
             advertises = try await advertisesSpecialUse()
+        } catch let refusal as SendDraftRefusal {
+            // The check itself refused, with its reason (a SPECIAL-USE
+            // advertisement the IMAP library does not match, #781).
+            throw refusal
         } catch {
             // Fail closed: without the capabilities it cannot be known whether
             // the server would mark a mailbox when asked (#748 round 2).
