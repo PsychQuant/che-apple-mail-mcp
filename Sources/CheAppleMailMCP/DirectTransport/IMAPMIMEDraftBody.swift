@@ -95,8 +95,6 @@ enum IMAPMIMEDraftBody {
         // The elements whose content is left out, innermost last: `head` only
         // at the bottom, `template` at any depth.
         var hidden: [String] = []
-        // How deep inside `svg` or `math`, where `<style/>` closes itself.
-        var foreign = 0
         var text: [UInt8] = []
         var i = 0
         while i < bytes.count {
@@ -116,17 +114,22 @@ enum IMAPMIMEDraftBody {
             let closing = bytes[i] == 47
             if closing { i += 1 }
             let start = i
-            while i < bytes.count, bytes[i] > 32, bytes[i] != 62, bytes[i] != 47 { i += 1 }
+            // A name ends at an HTML space, `/` or `>`; any other byte, a
+            // vertical tab included, is part of it.
+            while i < bytes.count, !nameEnd.contains(bytes[i]) { i += 1 }
             let tag = String(decoding: bytes[start..<i].prefix(16), as: UTF8.self).lowercased()
-            let end = endOfTag(in: bytes, from: i)
-            i = end.index
-            if tag == "svg" || tag == "math" {
-                if closing { foreign = max(0, foreign - 1) } else if !end.selfClosed { foreign += 1 }
-            } else if !closing, rawText.contains(tag) {
-                if !(foreign > 0 && end.selfClosed) { i = endOfRawText(tag, in: bytes, from: i) }
+            i = endOfTag(in: bytes, from: i)
+            // `/>` is not read as self-closing, in `svg` and `math` either:
+            // telling needs the element's namespace, which this scan does not
+            // have, and guessing wrong showed hidden text. It hides instead.
+            if !closing, rawText.contains(tag) {
+                i = endOfRawText(tag, in: bytes, from: i)
             } else if !closing, tag == "template" || (tag == "head" && hidden.isEmpty) {
                 hidden.append(tag)
             } else if closing, tag == hidden.last {
+                hidden.removeLast()
+            } else if !closing, tag == "body", hidden == ["head"] {
+                // `</head>` may be left out: the body starts here.
                 hidden.removeLast()
             } else if hidden.isEmpty, breaks.contains(tag), !text.isEmpty, text.last != 10 {
                 text.append(10)
@@ -137,22 +140,23 @@ enum IMAPMIMEDraftBody {
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// What ends a tag's name: an HTML space character, `/` or `>`.
+    private static let nameEnd: Set<UInt8> = [9, 10, 12, 13, 32, 47, 62]
+
     /// From just after a tag's name: the index just past its `>`, where a `>`
-    /// inside a quoted value does not count, and whether the tag closed itself
-    /// (`/>`). The end of the input when the tag has no end.
-    private static func endOfTag(in bytes: [UInt8], from: Int) -> (index: Int, selfClosed: Bool) {
+    /// inside a quoted value does not count. The end of the input when the tag
+    /// has no end.
+    private static func endOfTag(in bytes: [UInt8], from: Int) -> Int {
         var i = from
         var quote: UInt8?
-        var last: UInt8 = 0
         while i < bytes.count {
             let c = bytes[i]
             i += 1
             if c == quote { quote = nil }
             else if quote == nil && (c == 34 || c == 39) { quote = c }
-            else if quote == nil && c == 62 { return (i, last == 47) }
-            last = c
+            else if quote == nil && c == 62 { break }
         }
-        return (i, false)
+        return i
     }
 
     /// The index just past the first `needle` at or after `from`, or nil.
@@ -177,9 +181,7 @@ enum IMAPMIMEDraftBody {
                 let after = i + 2 + name.count
                 // The name ends at an HTML space, `/` or `>`: `</scripts>` and
                 // `</style` followed by a vertical tab are not the end tag.
-                if [9, 10, 12, 13, 32, 47, 62].contains(bytes[after]) {
-                    return endOfTag(in: bytes, from: after).index
-                }
+                if nameEnd.contains(bytes[after]) { return endOfTag(in: bytes, from: after) }
             }
             i += 1
         }

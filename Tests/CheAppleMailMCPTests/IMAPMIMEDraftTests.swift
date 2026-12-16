@@ -169,7 +169,11 @@ final class IMAPMIMEDraftTests: XCTestCase {
             ("<title>t</title>shown", "shown"),
             ("<style>p{}</style data-note=\"a > b\">shown", "shown"),
             ("<head><template></head>hidden</template></head>shown", "shown"),
-            ("<template><svg><style/></svg></template><p>shown</p>", "shown"),
+            ("a<svg><style data-note=x/>p{}</style></svg>shown", "ashown"),
+            ("a<svg><style/>p{}</svg>hidden", "a"),
+            ("a<svg><template/></svg>hidden", "a"),
+            ("<template>a</template\u{0B}>b</template>shown", "shown"),
+            ("<head><title>t</title><body>shown</body>", "shown"),
             ("<script><!--<script></script>rest", "rest"),
         ]
         for row in rows {
@@ -193,7 +197,29 @@ final class IMAPMIMEDraftTests: XCTestCase {
             input["body"] = .string(body)
             await refused(input, services)
             XCTAssertEqual(lookups.value, 0, body)
+            do {
+                _ = try await create(input, services)
+            } catch {
+                XCTAssertTrue("\(error)".contains(IMAPMIMEDraftBody.noVisibleText), "\(error)")
+            }
         }
+    }
+
+    /// The sender is checked before the body's visible text (#785 verify round 2).
+    func testAnUnknownSenderIsReportedBeforeAMissingVisibleText() async throws {
+        let services = try fixture()
+        var input = args
+        input["format"] = .string("html")
+        input["body"] = .string("<!-- only a comment -->")
+        input["account_id"] = .string("not-configured")
+        do {
+            _ = try await create(input, services)
+            XCTFail("unexpected direct draft")
+        } catch {
+            XCTAssertFalse("\(error)".contains(IMAPMIMEDraftBody.noVisibleText), "\(error)")
+        }
+        XCTAssertEqual(lookups.value, 0)
+        XCTAssertEqual(connections.value, 0)
     }
 
     func testMarkdownHasPlainAndEscapedFormattedAlternatives() async throws {

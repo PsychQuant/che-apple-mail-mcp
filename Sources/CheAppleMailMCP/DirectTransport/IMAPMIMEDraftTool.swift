@@ -50,17 +50,18 @@ enum IMAPMIMEDraftTool {
                                                  bcc: bcc.map(\.address), subject: subject, body: body, fromName: fromName) {
             throw MailError.invalidParameter(refusal)
         }
-        // Before the account, the credential and any connection: an HTML body
-        // whose text is all hidden has no plain-text alternative (#785).
-        if format == .html, !body.isEmpty, IMAPMIMEDraftBody.plainAlternative(body).isEmpty {
-            throw MailError.invalidParameter(IMAPMIMEDraftBody.noVisibleText)
-        }
         let (account, from) = try sender(arguments, directory: services.stateDirectory)
         if case .array(let paths)? = arguments["attachments"], paths.count > IMAPMIMEDraftAttachment.countLimit {
             throw MailError.invalidParameter("IMAP create_draft accepts at most 50 attachments")
         }
         let paths = try AppendDraftTool.strings(arguments, "attachments")
         let files = try await IMAPMIMEDraftAttachment.validate(paths)
+        // After the sender and the attachments, before the credential and any
+        // connection: an HTML body whose text is all hidden has no plain-text
+        // alternative (#785).
+        if format == .html, !body.isEmpty, IMAPMIMEDraftBody.plainAlternative(body).isEmpty {
+            throw MailError.invalidParameter(IMAPMIMEDraftBody.noVisibleText)
+        }
         try Task.checkCancellation()
         let environment = AppendDraftTool.Environment(stateDirectory: services.stateDirectory,
                                                       password: services.password, openSession: services.openSession,
