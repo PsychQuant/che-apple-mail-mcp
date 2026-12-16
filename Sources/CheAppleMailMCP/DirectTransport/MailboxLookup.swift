@@ -7,6 +7,11 @@ struct SpecialUseSpellingRefusal: Error {
     static let reason = "the server advertises SPECIAL-USE in a letter case the IMAP library does not match, so its special-use mailboxes cannot be asked for and a mailbox is not chosen by its name"
 }
 
+/// The server's capabilities could not be read when a deletion needed them to
+/// decide whether the special-use listing may be asked for. Carries no server
+/// text.
+struct CapabilitiesUnreadable: Error {}
+
 /// Which mailbox is the drafts mailbox, or the sent mailbox (#748).
 ///
 /// The decision table is closed. Rows are tried in this order and the first

@@ -16,15 +16,25 @@ extension SwiftMailSession: VerifiedIMAPSession {
                     && (!box.name.contains("/") || box.hierarchyDelimiter == "/")
             }.map(\.name)
             var trash = listed.filter { $0.attributes.contains(.trash) }.map(\.name)
-            if needTrash, try await specialUseMayBeAsked(imap.fetchCapabilities().map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }) {
-                // The special-use listing is the other half of the uniqueness
-                // check, not a fallback: a server may mark a second Trash only
-                // there (#778). Without an explicit SPECIAL-USE capability it is
-                // not asked, because SwiftMail then infers roles from names,
-                // which can never authorize a deletion.
-                let onRequest = try await imap.listSpecialUseMailboxes()
-                    .filter { $0.attributes.contains(.trash) }.map(\.name)
-                trash = Self.distinctNames(trash + onRequest)
+            if needTrash {
+                let capabilities: [String]
+                do {
+                    capabilities = try await imap.fetchCapabilities()
+                        .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }
+                } catch {
+                    // Its own reason, with no server text (#781).
+                    throw CapabilitiesUnreadable()
+                }
+                if try specialUseMayBeAsked(capabilities) {
+                    // The special-use listing is the other half of the uniqueness
+                    // check, not a fallback: a server may mark a second Trash only
+                    // there (#778). Without an explicit SPECIAL-USE capability it is
+                    // not asked, because SwiftMail then infers roles from names,
+                    // which can never authorize a deletion.
+                    let onRequest = try await imap.listSpecialUseMailboxes()
+                        .filter { $0.attributes.contains(.trash) }.map(\.name)
+                    trash = Self.distinctNames(trash + onRequest)
+                }
             }
             let move = await imap.supportsMove
             let uidPlus = await imap.supportsUIDPlus
@@ -221,6 +231,8 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
         } catch let refusal as SpecialUseSpellingRefusal {
             // A fixed reason with no server text: the caller words it.
             throw refusal
+        } catch let unreadable as CapabilitiesUnreadable {
+            throw unreadable
         } catch {
             throw Failure(description: Self.clip(redact(Self.describe(error))))
         }

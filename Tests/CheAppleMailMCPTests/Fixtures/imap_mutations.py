@@ -12,7 +12,7 @@ special_trash = {"second-trash": ["Archive"], "same-trash": ["Bin"], "only-plain
                  "only-special": ["Bin"], "hidden-second": ["Hidden"]}
 if mode in ("broken-special", "broken-special-marked") or mode in special_trash:
     capabilities += " SPECIAL-USE"
-if mode in ("odd-case-special", "odd-case-marked"):
+if mode in ("odd-case-special", "odd-case-marked", "odd-case-drafts-marked"):
     # Advertised, but not in the one spelling the IMAP library matches.
     capabilities += " Special-Use"
 listed = False
@@ -72,10 +72,18 @@ with socket.socket() as server:
                     respond(*['* LIST (\\HasNoChildren) "/" "%s"' % n
                               for n in ("INBOX", "Archive", "Trash", "Drafts")], done)
                     continue
+                if mode == "odd-case-drafts-marked":
+                    # The plain listing marks the drafts mailbox: that decides.
+                    respond('* LIST (\\HasNoChildren) "/" "INBOX"', '* LIST (\\HasNoChildren) "/" "Trash"',
+                            '* LIST (\\HasNoChildren \\Drafts) "/" "Drafts"', done)
+                    continue
                 trash = "\\Trash" if mode not in ("no-trash", "broken-special", "only-special") else "\\HasNoChildren"
                 respond('* LIST (\\HasNoChildren) "/" "INBOX"',
                         '* LIST (\\HasNoChildren) "/" "Archive"',
-                        '* LIST (%s) "/" "Bin"' % trash, done)
+                        '* LIST (%s) "/" "Bin"' % trash,
+                        # Names that look like roles, with no role mark (#781).
+                        *(['* LIST (\\HasNoChildren) "/" "Trash"', '* LIST (\\HasNoChildren) "/" "Drafts"']
+                          if mode in ("odd-case-marked", "broken-capability") else []), done)
             elif upper.startswith("SELECT "):
                 selected = command.split(" ", 1)[1].strip('"')
                 generation = 700 if selected == "INBOX" else 800

@@ -112,11 +112,32 @@ final class VerifiedIMAPWireTests: XCTestCase {
         XCTAssertNil(unread.name)
         XCTAssertTrue(unread.refusal?.contains("capabilities could not be read") == true, unread.refusal ?? "no refusal")
         XCTAssertFalse(unread.refusal?.contains("letter case") == true, "a failed read is not a spelling")
+        // The same failed read on the Trash side has its own reason too.
+        let trashUnread = try await exercise(.trash, mode: "broken-capability", expected: nil)
+        XCTAssertEqual(trashUnread, [])
+        XCTAssertTrue(lastRefusal?.contains("capabilities could not be read") == true, lastRefusal ?? "no refusal")
+        XCTAssertFalse(lastRefusal?.contains("letter case") == true)
         // Row 5: not advertised at all.
         let plain = try await exercise(.trash, mode: "named-trash", expected: nil)
         XCTAssertEqual(plain, [])
         XCTAssertFalse(lastRefusal?.contains("letter case") == true)
         XCTAssertFalse(askedForSpecialUse())
+    }
+
+    func testTheSentMailboxIsRefusedTheSameWayAndAPlainMarkStillDecides() async throws {
+        // The sent mailbox goes through the same lookup as the drafts mailbox.
+        var sentRefusal: String?
+        do {
+            let name = try await withSession(mode: "odd-case-special") { try await $0.sentMailbox() }
+            XCTAssertNil(Optional(name), "a mailbox was taken for the sent mailbox")
+        } catch let refused as SendDraftRefusal { sentRefusal = refused.description }
+        XCTAssertTrue(sentRefusal?.contains("letter case") == true, sentRefusal ?? "no refusal")
+        // A plain listing that marks the drafts mailbox decides without the
+        // capabilities being read, whatever their spelling.
+        let marked = try await draftsLookup(mode: "odd-case-drafts-marked")
+        XCTAssertEqual(marked.name, "Drafts")
+        XCTAssertNil(marked.refusal)
+        XCTAssertFalse(readCapabilitiesAfterListing(), "the mark decided; the capabilities were not read")
     }
 
     // spec-example: verified-imap-mutations / Which spellings count

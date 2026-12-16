@@ -64,13 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also refused when the capabilities cannot be read, or when the server
   advertises SPECIAL-USE and its special-use listing cannot be read, even if
   the plain listing marks exactly one Trash (#778).
-- A server that advertises SPECIAL-USE in a letter case other than
-  `SPECIAL-USE` is no longer asked for its special-use mailboxes. The IMAP
+- A server whose capabilities hold SPECIAL-USE only in a letter case other
+  than `SPECIAL-USE` is no longer asked for its special-use mailboxes. The IMAP
   library sends that query only for the exact spelling and otherwise infers
   roles from mailbox names, so a mailbox named Trash or Drafts could be chosen
-  by its name. `delete_email` with `transport: "imap"`, and the drafts and sent
-  mailbox lookups of `send_draft`, `append_draft` and the IMAP `create_draft`,
-  now refuse on such a server and say why (#781).
+  by its name. `delete_email` with `transport: "imap"` now refuses on such a
+  server and says why. The drafts and sent mailbox lookups of `send_draft`,
+  `append_draft` and the IMAP `create_draft` refuse the same way when the
+  plain mailbox listing does not mark the mailbox; a listing that marks it
+  still decides. A server that also lists the exact spelling is asked as
+  before (#781).
 
 ## [5.0.0] - 2026-11-23
 
