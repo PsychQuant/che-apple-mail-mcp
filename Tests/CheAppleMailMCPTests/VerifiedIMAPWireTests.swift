@@ -15,6 +15,18 @@ final class VerifiedIMAPWireTests: XCTestCase {
     /// case kept.
     private var rawTrace: [String] = []
 
+    /// Why the last `exercise` was refused, or nil when it was not.
+    private var lastRefusal: String?
+
+    /// What finding the drafts mailbox on the fixture in `mode` gave.
+    private func draftsLookup(mode: String) async throws -> (name: String?, refusal: String?) {
+        do {
+            return (try await withSession(mode: mode) { try await $0.draftsMailbox() }, nil)
+        } catch let refused as SendDraftRefusal {
+            return (nil, refused.description)
+        }
+    }
+
     private func askedForSpecialUse() -> Bool {
         rawTrace.contains { $0.uppercased().hasSuffix("RETURN (SPECIAL-USE)") }
     }
@@ -82,22 +94,28 @@ final class VerifiedIMAPWireTests: XCTestCase {
         let odd = try await exercise(.trash, mode: "odd-case-special", expected: nil)
         XCTAssertEqual(odd, [], "a mailbox named Trash is not the Trash mailbox")
         XCTAssertEqual(moves(), [])
-        XCTAssertFalse(askedForSpecialUse(), "the library would not send the query, so it is not called")
-        // Row 2: the same server, the drafts mailbox.
-        var taken: String?
-        var refusal: String?
-        do {
-            taken = try await withSession(mode: "odd-case-special") { try await $0.draftsMailbox() }
-        } catch let refused as SendDraftRefusal {
-            refusal = refused.description
-        }
-        XCTAssertNil(taken, "a mailbox was taken for the drafts mailbox because of its name")
-        XCTAssertTrue(refusal?.contains("letter case") == true, refusal ?? "no refusal")
-        XCTAssertFalse(refusal?.contains("Drafts") == true, "no mailbox name in the refusal")
+        XCTAssertTrue(lastRefusal?.contains("letter case") == true, lastRefusal ?? "no refusal")
         XCTAssertFalse(askedForSpecialUse())
-        // Row 3: not advertised at all.
+        // Row 2: `Special-Use`, and the plain listing marks Bin. The mark alone is not enough.
+        let marked = try await exercise(.trash, mode: "odd-case-marked", expected: nil)
+        XCTAssertEqual(marked, [])
+        XCTAssertEqual(moves(), [])
+        XCTAssertTrue(lastRefusal?.contains("letter case") == true, lastRefusal ?? "no refusal")
+        // Row 3: the same spelling, the drafts mailbox.
+        let drafts = try await draftsLookup(mode: "odd-case-special")
+        XCTAssertNil(drafts.name, "a mailbox was taken for the drafts mailbox because of its name")
+        XCTAssertTrue(drafts.refusal?.contains("letter case") == true, drafts.refusal ?? "no refusal")
+        XCTAssertFalse(drafts.refusal?.contains("Drafts") == true, "no mailbox name in the refusal")
+        XCTAssertFalse(askedForSpecialUse())
+        // Row 4: the capabilities cannot be read. That is its own reason.
+        let unread = try await draftsLookup(mode: "broken-capability")
+        XCTAssertNil(unread.name)
+        XCTAssertTrue(unread.refusal?.contains("capabilities could not be read") == true, unread.refusal ?? "no refusal")
+        XCTAssertFalse(unread.refusal?.contains("letter case") == true, "a failed read is not a spelling")
+        // Row 5: not advertised at all.
         let plain = try await exercise(.trash, mode: "named-trash", expected: nil)
         XCTAssertEqual(plain, [])
+        XCTAssertFalse(lastRefusal?.contains("letter case") == true)
         XCTAssertFalse(askedForSpecialUse())
     }
 
@@ -146,8 +164,9 @@ final class VerifiedIMAPWireTests: XCTestCase {
         try await client.login(username: "fixture", password: "test-only")
         let session = SwiftMailSession(account: account, password: "test-only", imap: client)
         let observed: IMAPMutationOutcome?
+        lastRefusal = nil
         do { observed = try await VerifiedIMAP.perform(action, on: identity, using: session) }
-        catch is IMAPRefusal { observed = nil }
+        catch let refused as IMAPRefusal { observed = nil; lastRefusal = refused.reason }
         await session.close()
         let exitDeadline = ContinuousClock.now.advanced(by: .seconds(4))
         while python.isRunning && ContinuousClock.now < exitDeadline {

@@ -1,5 +1,12 @@
 import Foundation
 
+/// A server advertises SPECIAL-USE only in a letter case the IMAP library does
+/// not match, so its special-use listing cannot be asked for (#781). Carries no
+/// server text. Each caller turns it into its own refusal with `reason`.
+struct SpecialUseSpellingRefusal: Error {
+    static let reason = "the server advertises SPECIAL-USE in a letter case the IMAP library does not match, so its special-use mailboxes cannot be asked for and a mailbox is not chosen by its name"
+}
+
 /// Which mailbox is the drafts mailbox, or the sent mailbox (#748).
 ///
 /// The decision table is closed. Rows are tried in this order and the first
@@ -7,9 +14,11 @@ import Foundation
 ///
 /// 1. The plain mailbox list marks exactly one mailbox with the attribute: that one.
 /// 2. The plain list marks more than one: refused.
-/// 3. The plain list marks none and the server advertises SPECIAL-USE: the
-///    server is asked for its special-use mailboxes. Exactly one marked: that
-///    one. More than one: refused. None: continue.
+/// 3. The plain list marks none and the server advertises SPECIAL-USE: when
+///    the capability is spelled exactly `SPECIAL-USE`, the server is asked for
+///    its special-use mailboxes. Exactly one marked: that one. More than one:
+///    refused. None: continue. Advertised only in another letter case: refused
+///    (#781), because the IMAP library would guess from names instead of asking.
 /// 4. `direct-transport.json` names a mailbox for the account: it is used when
 ///    the server lists exactly one mailbox whose name is that name scalar by
 ///    scalar and that mailbox can be selected; refused otherwise.

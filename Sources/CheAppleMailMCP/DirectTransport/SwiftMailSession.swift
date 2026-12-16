@@ -218,6 +218,9 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
             return try await body()
         } catch let refusal as SendDraftRefusal {
             throw refusal
+        } catch let refusal as SpecialUseSpellingRefusal {
+            // A fixed reason with no server text: the caller words it.
+            throw refusal
         } catch {
             throw Failure(description: Self.clip(redact(Self.describe(error))))
         }
@@ -271,13 +274,15 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
                 // Fetched after login: the capabilities a server gives before
                 // login can differ. `fetchCapabilities` also updates the set
                 // SwiftMail's special-use listing reads, so the two agree.
-                // An advertisement SwiftMail would not match is refused here,
+                // A failed read stays a failed read (`resolve` words it). Only
+                // an advertisement SwiftMail would not match is refused here,
                 // with its own reason: `resolve` passes a refusal through.
+                let texts = try await self.guarded { try await server.fetchCapabilities() }
+                    .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }
                 do {
-                    return try self.specialUseMayBeAsked(try await self.guarded { try await server.fetchCapabilities() }
-                        .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name })
-                } catch is Failure {
-                    throw SendDraftRefusal(description: "\(SpecialUseAdvertisement.spellingRefusal); \(role.consequence)")
+                    return try self.specialUseMayBeAsked(texts)
+                } catch is SpecialUseSpellingRefusal {
+                    throw SendDraftRefusal(description: "\(SpecialUseSpellingRefusal.reason); \(role.consequence)")
                 }
             },
             markedOnRequest: {
@@ -311,7 +316,8 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
     /// advertises it. SwiftMail's `listSpecialUseMailboxes()` sends the query
     /// only when its capability set holds the exact text `SPECIAL-USE`
     /// (swift-nio-imap keeps the server's spelling), and otherwise infers roles
-    /// from mailbox names. Asking it in the second state would return guesses.
+    /// from mailbox names. Asking it in the `inAnotherSpelling` state would
+    /// return guesses, so that state is refused.
     enum SpecialUseAdvertisement: Equatable, Sendable {
         /// Not advertised: the listing is not asked.
         case absent
@@ -331,22 +337,20 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
                 self = .absent
             }
         }
-
-        /// What a refusal says when the listing cannot be asked. No server text.
-        static let spellingRefusal = "the server advertises SPECIAL-USE in a letter case the IMAP library does not match, so its special-use mailboxes cannot be asked for and a mailbox is not chosen by its name"
     }
 
     /// Whether the special-use listing may be asked for, given the capabilities
-    /// just fetched. False when SPECIAL-USE is not advertised. Throws when it is
-    /// advertised in a spelling SwiftMail does not match: calling the listing
-    /// then would return roles inferred from mailbox names (#781).
+    /// just fetched. False when SPECIAL-USE is not advertised. Throws
+    /// `SpecialUseSpellingRefusal` when it is advertised only in a spelling
+    /// SwiftMail does not match: calling the listing then would return roles
+    /// inferred from mailbox names (#781).
     /// - Parameter capabilities: each capability's whole text as the server
     ///   spelled it (`AUTH=PLAIN`, not `AUTH`).
     func specialUseMayBeAsked(_ capabilities: [String]) throws -> Bool {
         switch SpecialUseAdvertisement(capabilities: capabilities) {
         case .absent: return false
         case .asLibraryMatches: return true
-        case .inAnotherSpelling: throw Failure(description: SpecialUseAdvertisement.spellingRefusal)
+        case .inAnotherSpelling: throw SpecialUseSpellingRefusal()
         }
     }
 

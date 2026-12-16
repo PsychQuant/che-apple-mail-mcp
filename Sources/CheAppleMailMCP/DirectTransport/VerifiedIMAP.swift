@@ -88,6 +88,9 @@ enum VerifiedIMAP {
             } catch { return .unknown }
         } catch let refusal as IMAPRefusal {
             throw refusal
+        } catch is SpecialUseSpellingRefusal {
+            // Fixed text, no server wording (#781).
+            throw IMAPRefusal("The Trash mailbox cannot be identified: \(SpecialUseSpellingRefusal.reason).")
         } catch {
             throw IMAPRefusal("Unable to confirm the mailbox and message before dispatch.")
         }

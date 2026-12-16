@@ -12,7 +12,7 @@ special_trash = {"second-trash": ["Archive"], "same-trash": ["Bin"], "only-plain
                  "only-special": ["Bin"], "hidden-second": ["Hidden"]}
 if mode in ("broken-special", "broken-special-marked") or mode in special_trash:
     capabilities += " SPECIAL-USE"
-if mode == "odd-case-special":
+if mode in ("odd-case-special", "odd-case-marked"):
     # Advertised, but not in the one spelling the IMAP library matches.
     capabilities += " Special-Use"
 listed = False
