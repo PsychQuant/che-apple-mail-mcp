@@ -6,7 +6,7 @@ import sys
 directory = Path(sys.argv[1])
 mode = sys.argv[2]
 capabilities = "IMAP4rev1 UIDPLUS" + ("" if mode == "no-move" else " MOVE")
-if mode == "broken-special":
+if mode in ("broken-special", "broken-special-marked", "second-trash", "same-trash"):
     capabilities += " SPECIAL-USE"
 selected = None
 source = True
@@ -39,8 +39,13 @@ with socket.socket() as server:
             elif upper.startswith("LOGIN ") or upper == "NOOP":
                 respond(done)
             elif upper.startswith("LIST "):
-                if mode == "broken-special" and "SPECIAL-USE" in upper:
+                if mode in ("broken-special", "broken-special-marked") and "SPECIAL-USE" in upper:
                     respond(tag + " BAD unavailable")
+                    continue
+                if mode in ("second-trash", "same-trash") and "SPECIAL-USE" in upper:
+                    # The special-use listing: what the server marks only when asked.
+                    marked = "Archive" if mode == "second-trash" else "Bin"
+                    respond('* LIST (\\HasNoChildren \\Trash) "/" "%s"' % marked, done)
                     continue
                 trash = "\\Trash" if mode not in ("no-trash", "broken-special") else "\\HasNoChildren"
                 respond('* LIST (\\HasNoChildren) "/" "INBOX"',

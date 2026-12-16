@@ -53,6 +53,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   available for configured accounts. Mail sees these changes on its next sync.
   An empty or unrecognized setting fails startup.
 
+### Fixed
+
+- `delete_email` with `transport: "imap"` now judges the unique Trash mailbox on
+  both mailbox listings. On a server that advertises SPECIAL-USE, the mailboxes
+  marked `\Trash` in the plain listing and in the special-use listing are taken
+  together; more than one distinct mailbox is refused before any write. Until
+  now the special-use listing was read only when the plain listing marked
+  none, so a second Trash marked only there went unseen (#778).
+
 ## [5.0.0] - 2026-11-23
 
 ### Fixed

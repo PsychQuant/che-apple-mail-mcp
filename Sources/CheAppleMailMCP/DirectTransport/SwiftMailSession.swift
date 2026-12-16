@@ -16,12 +16,16 @@ extension SwiftMailSession: VerifiedIMAPSession {
                     && (!box.name.contains("/") || box.hierarchyDelimiter == "/")
             }.map(\.name)
             var trash = listed.filter { $0.attributes.contains(.trash) }.map(\.name)
-            if needTrash, trash.isEmpty,
+            if needTrash,
                try await imap.fetchCapabilities().contains(where: { Self.isSpecialUse($0.name) }) {
-                // Without an explicit SPECIAL-USE capability SwiftMail infers
-                // roles from names, which can never authorize a deletion.
-                trash = try await imap.listSpecialUseMailboxes()
+                // The special-use listing is the other half of the uniqueness
+                // check, not a fallback: a server may mark a second Trash only
+                // there (#778). Without an explicit SPECIAL-USE capability it is
+                // not asked, because SwiftMail then infers roles from names,
+                // which can never authorize a deletion.
+                let onRequest = try await imap.listSpecialUseMailboxes()
                     .filter { $0.attributes.contains(.trash) }.map(\.name)
+                trash = Self.distinctNames(trash + onRequest)
             }
             let move = await imap.supportsMove
             let uidPlus = await imap.supportsUIDPlus
@@ -280,6 +284,17 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
 
     private static func listed(_ info: Mailbox.Info) -> MailboxLookup.Listed {
         MailboxLookup.Listed(name: info.name, selectable: !info.attributes.contains(.noSelect))
+    }
+
+    /// The names with repeats removed, in their first order. Compared scalar by
+    /// scalar (`MailboxLookup.sameName`): two listings that name one mailbox
+    /// count once, and names that only look alike stay distinct.
+    static func distinctNames(_ names: [String]) -> [String] {
+        var kept: [String] = []
+        for name in names where !kept.contains(where: { MailboxLookup.sameName($0, name) }) {
+            kept.append(name)
+        }
+        return kept
     }
 
     /// Whether a capability's text is SPECIAL-USE (RFC 6154). Capability names

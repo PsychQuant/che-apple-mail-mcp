@@ -90,7 +90,20 @@ final class VerifiedIMAPWireTests: XCTestCase {
         XCTAssertTrue(refused.isEmpty)
     }
 
-    // spectra-scenario: verified-imap-mutations / Lost response during a flag change / Missing flag evidence
+    // spec-example: verified-imap-mutations / Trash marks across the two listings
+    // spectra-scenario: verified-imap-mutations / A second Trash appears only in the special-use listing / Trash marks across the two listings
+    func testTrashUniquenessCoversThePlainAndTheSpecialUseListings() async throws {
+        // The plain listing marks Bin; the special-use listing marks Archive as well.
+        let second = try await exercise(.trash, mode: "second-trash", expected: nil)
+        XCTAssertEqual(second, [], "a second Trash in the special-use listing refuses the deletion")
+        // Both listings mark Bin: one mailbox, named twice.
+        let same = try await exercise(.trash, mode: "same-trash", expected: .confirmed)
+        XCTAssertEqual(same.map { $0.replacingOccurrences(of: "\"", with: "") }, ["UID MOVE 501 BIN"])
+        // SPECIAL-USE is advertised and the request for the listing fails.
+        let broken = try await exercise(.trash, mode: "broken-special", expected: nil)
+        XCTAssertEqual(broken, [])
+    }
+
     func testAnOmittedFlagsFieldCannotProveThatAFlagIsClear() async throws {
         let clear = IMAPMessageAction.flag(.seen, false)
         let empty = try await exercise(clear, expected: .unchanged)
