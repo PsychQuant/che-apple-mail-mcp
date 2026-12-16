@@ -478,7 +478,7 @@ code:
 ---
 ### Requirement: Trash uniqueness covers the plain and the special-use listings
 
-When a deletion needs the Trash mailbox, the direct path SHALL read the server's capabilities. When the server advertises SPECIAL-USE, the direct path SHALL ask for the special-use mailboxes and SHALL judge uniqueness on the union of the mailboxes marked `\Trash` in the plain listing and in the special-use listing, with names compared scalar by scalar. More than one distinct mailbox in that union SHALL be refused before any write. A capability read that fails, or a special-use request that fails on a server that advertises SPECIAL-USE, SHALL be refused before any write, also when the plain listing marks exactly one mailbox. A server that does not advertise SPECIAL-USE SHALL NOT be asked for its special-use mailboxes.
+When a deletion needs the Trash mailbox, the direct path SHALL read the server's capabilities. When the special-use listing may be asked for (the capabilities hold the exact text `SPECIAL-USE`), the direct path SHALL ask for the special-use mailboxes and SHALL judge uniqueness on the union of the mailboxes marked `\Trash` in the plain listing and in the special-use listing, with names compared scalar by scalar. More than one distinct mailbox in that union SHALL be refused before any write. A capability read that fails, or a special-use request that fails, SHALL be refused before any write, also when the plain listing marks exactly one mailbox. A server whose capabilities hold SPECIAL-USE only in another letter case SHALL be refused as the requirement on the special-use listing states, also when the plain listing marks exactly one mailbox. A server that does not advertise SPECIAL-USE in any letter case SHALL NOT be asked for its special-use mailboxes.
 
 #### Scenario: A second Trash appears only in the special-use listing
 
@@ -508,35 +508,38 @@ When a deletion needs the Trash mailbox, the direct path SHALL read the server's
 ---
 ### Requirement: The special-use listing is asked only when the library sends the query
 
-The direct transport SHALL treat a server as advertising SPECIAL-USE when a capability equals `SPECIAL-USE` without regard to ASCII letter case. It SHALL call the IMAP library's special-use listing only when the capability is spelled exactly `SPECIAL-USE`, because the library sends the query only for that spelling and otherwise infers mailbox roles from mailbox names. When the server advertises SPECIAL-USE in any other spelling, the direct transport SHALL NOT call the listing and SHALL refuse the operation that needed it before any write, for the Trash mailbox, the drafts mailbox and the sent mailbox alike. The refusal SHALL say that the capability's spelling is the reason. A mailbox SHALL NOT be chosen for a role because of its name.
+The direct transport SHALL call the IMAP library's special-use listing only when the server's capabilities hold the exact text `SPECIAL-USE`, because the library sends the query only for that spelling and otherwise infers mailbox roles from mailbox names. When the capabilities hold that exact text, the listing may be asked for whatever other spellings are also present. When the capabilities hold SPECIAL-USE only in another ASCII letter case, the direct transport SHALL NOT call the listing and SHALL refuse the operation that would have needed it, before any write. A deletion needs the listing whenever it needs the Trash mailbox. A lookup of the drafts mailbox or the sent mailbox needs it only when the plain listing marks no mailbox for that role; a plain listing that marks the role decides without the capabilities being read. The refusal SHALL say that the capability's letter case is the reason and SHALL hold no mailbox name. A capability read that fails SHALL be refused with its own reason, not with the letter-case reason. A mailbox SHALL NOT be chosen for a role because of its name.
 
 #### Scenario: The capability is advertised in another letter case
 
-- **WHEN** the server's capabilities hold `Special-Use` and an operation needs the Trash, drafts or sent mailbox
-- **THEN** the operation is refused before any write and no special-use listing is requested
+- **WHEN** the server's capabilities hold `Special-Use` and not `SPECIAL-USE`, and an operation needs the special-use listing
+- **THEN** the operation is refused before any write, the refusal names the capability's letter case, and no special-use listing is requested
 
 ##### Example: Spelling of the capability
 
-- **GIVEN** a server whose plain listing marks no mailbox and lists mailboxes named `Trash` and `Drafts`, with message UID 501 in INBOX
+- **GIVEN** a server with message UID 501 in INBOX that lists mailboxes named `Trash` and `Drafts`
 
-| Capability as the server spells it | Operation | Result |
-| --- | --- | --- |
-| `Special-Use` | deletion of UID 501 | refused, no `UID MOVE`, no `LIST … RETURN (SPECIAL-USE)` |
-| `Special-Use` | find the drafts mailbox | refused; the refusal names the capability's spelling; no `LIST … RETURN (SPECIAL-USE)` |
-| (absent) | deletion of UID 501 | refused, no `UID MOVE`, no `LIST … RETURN (SPECIAL-USE)` |
+| Capabilities | Plain listing marks | Operation | Result |
+| --- | --- | --- | --- |
+| hold `Special-Use` | nothing | deletion of UID 501 | refused for the letter case, no `UID MOVE`, no `LIST … RETURN (SPECIAL-USE)` |
+| hold `Special-Use` | Bin as `\Trash` | deletion of UID 501 | refused for the letter case, no `UID MOVE` |
+| hold `Special-Use` | nothing | find the drafts mailbox | refused for the letter case; no mailbox name in the refusal |
+| cannot be read | nothing for drafts | find the drafts mailbox | refused because the capabilities could not be read; the letter case is not named |
+| hold no SPECIAL-USE | nothing | deletion of UID 501 | refused without the letter-case reason, no `UID MOVE` |
 
 - **WHEN** the direct transport performs the operation
 - **THEN** the result is the one in the row's last column
 
 ##### Example: Which spellings count
 
-| Capability text | Advertised | Listing may be asked |
-| --- | --- | --- |
-| `SPECIAL-USE` | yes | yes |
-| `Special-Use` | yes | no |
-| `special-use` | yes | no |
-| `SPECIAL-USE=1` | no | no |
-| `IMAP4rev1` | no | no |
+| Capability texts | Special-use listing |
+| --- | --- |
+| `SPECIAL-USE` | may be asked |
+| `Special-Use` | refused for the letter case |
+| `special-use` | refused for the letter case |
+| `special-use` and `SPECIAL-USE` | may be asked |
+| `SPECIAL-USE=1` | not advertised |
+| `IMAP4rev1` | not advertised |
 
-- **WHEN** the capability text is classified
-- **THEN** the two answers are the ones in the row
+- **WHEN** the capability texts are classified
+- **THEN** the answer is the one in the row
