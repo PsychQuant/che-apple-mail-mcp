@@ -310,6 +310,11 @@ final class VerifiedIMAPWireTests: XCTestCase {
             XCTAssertEqual(commands.count, 1)
             XCTAssertTrue(commands.first?.hasPrefix("UID STORE 501 +FLAGS") == true)
             XCTAssertTrue(commands.first?.contains("\\" + flag.rawValue.uppercased()) == true)
+            // Exactly one flag in the list: no other flag rides along (#798).
+            let command = try XCTUnwrap(commands.first)
+            let open = try XCTUnwrap(command.firstIndex(of: "(")), close = try XCTUnwrap(command.lastIndex(of: ")"))
+            XCTAssertEqual(command[command.index(after: open)..<close].split(separator: " ").map(String.init),
+                           ["\\" + flag.rawValue.uppercased()], command)
         }
     }
 }

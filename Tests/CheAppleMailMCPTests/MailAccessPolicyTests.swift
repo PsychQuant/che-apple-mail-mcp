@@ -334,7 +334,8 @@ final class MailAccessPolicyTests: XCTestCase {
     func testInvalidOrUnsupportedTransportNeverDispatches() async throws {
         for mode in ["auto", "never"] {
             let instance = try await server(mode)
-            for bad: Value in [.string("IMAP"), .string("smtp"), .string(""), .null, .bool(true)] {
+            for bad: Value in [.string("IMAP"), .string("smtp"), .string(""), .null, .bool(true),
+                               .int(1), .double(1), .string("imapp"), .string("imap "), .array([.string("imap")])] {
                 var args = mutation
                 args["transport"] = bad
                 do {
@@ -398,6 +399,18 @@ final class MailAccessPolicyTests: XCTestCase {
                     if format != "rtf" { XCTAssertTrue(message.contains(format), message) }
                 }
             }
+        }
+        XCTAssertEqual(calls.all, [])
+    }
+
+    /// Under `never`, asking for Mail by name is refused like leaving the choice
+    /// out: on all six tools that publish the choice, the draft tool included (#798).
+    func testNeverRefusesAnExplicitMailTransportOnEveryToolThatOffersTheChoice() async throws {
+        let instance = try await server("never")
+        XCTAssertEqual(MailToolRoute.mailOrIMAP.names.count, 6)
+        for name in MailToolRoute.mailOrIMAP.names {
+            await expectDisabled(instance, name, ["transport": .string("mail")])
+            await expectDisabled(instance, name, [:])
         }
         XCTAssertEqual(calls.all, [])
     }
@@ -519,6 +532,57 @@ final class MailAccessPolicyTests: XCTestCase {
         } catch {}
         XCTAssertEqual(calls.all, [])
         XCTAssertTrue(f.writes.isEmpty)
+    }
+
+    /// A receipt stands in for a local row only on the two flag tools: moving
+    /// or copying by receipt is refused before a credential is read (#798).
+    func testADraftReceiptCannotMoveOrCopy() async throws {
+        let f = VerifiedIMAPTests.Fixture()
+        f.source[0].draft = true
+        let server = try await directServer(.never, session: f)
+        for name in ["move_email", "copy_email"] {
+            var args = receiptArgs()
+            args.removeValue(forKey: "read")
+            args.removeValue(forKey: "mailbox")
+            args["from_mailbox"] = .string("INBOX")
+            args["to_mailbox"] = .string("Archive")
+            do {
+                _ = try await server.executeToolCall(name: name, arguments: args)
+                XCTFail("\(name) accepted a receipt")
+            } catch MailError.invalidParameter(let text) {
+                XCTAssertTrue(text.contains("draft_receipt"), text)
+            }
+        }
+        XCTAssertEqual(calls.all, [])
+        XCTAssertTrue(f.writes.isEmpty)
+    }
+
+    /// While another direct operation holds the submission lock, a mutation
+    /// reads no credential and opens no session (#798). Reached here through a
+    /// receipt; the three tools that need a local row share the same `run`.
+    func testAHeldSubmissionLockStopsAMutationBeforeTheCredential() async throws {
+        let f = VerifiedIMAPTests.Fixture()
+        f.source[0].draft = true
+        let server = try await directServer(.never, session: f)
+        var flag = receiptArgs()
+        flag.removeValue(forKey: "read")
+        flag["flagged"] = .bool(true)
+        try await SendRecordStore(directory: root).withSubmissionLock {
+            for (name, args) in [("mark_read", receiptArgs()), ("flag_email", flag)] {
+                do {
+                    _ = try await server.executeToolCall(name: name, arguments: args)
+                    XCTFail("\(name) ran while the lock was held")
+                } catch {
+                    XCTAssertTrue(error.localizedDescription.contains("Another direct mail operation is in progress"),
+                                  error.localizedDescription)
+                }
+            }
+        }
+        XCTAssertEqual(calls.all, [])
+        XCTAssertTrue(f.writes.isEmpty)
+        // Released: the same request goes through.
+        let after = try await directResult(server, "mark_read", receiptArgs())
+        XCTAssertEqual(after["outcome"] as? String, "confirmed")
     }
 
     private func directResult(_ server: CheAppleMailMCPServer, _ name: String,
