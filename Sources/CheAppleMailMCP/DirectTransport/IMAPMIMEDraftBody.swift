@@ -3,6 +3,8 @@ import Foundation
 /// Writes RFC 5322 wire bytes directly. HTML is never handed to WebKit or
 /// an attributed-string HTML importer, and attachments are opaque bytes.
 enum IMAPMIMEDraftBody {
+    static let noVisibleText = "HTML needs visible text for the plain-text alternative"
+
     static func encode(headers: [String], body: String, format: BodyFormat,
                        files: [IMAPMIMEDraftAttachment]) throws -> Data {
         let plain: String
@@ -15,7 +17,7 @@ enum IMAPMIMEDraftBody {
             plain = plainAlternative(body)
             html = body
             if !body.isEmpty, plain.isEmpty {
-                throw MailError.invalidParameter("HTML needs visible text for the plain-text alternative")
+                throw MailError.invalidParameter(noVisibleText)
             }
         case .markdown:
             (plain, html) = try markdown(body)
@@ -79,30 +81,34 @@ enum IMAPMIMEDraftBody {
     /// scripts, resolving references or treating the document as XML.
     ///
     /// Three kinds of markup end in three different ways (#785): a comment at
-    /// its `-->`, the content of `script` and `style` at that element's end
-    /// tag, and any other tag at its first `>` outside a quoted value. Reading
-    /// a comment as a tag made a `>` inside it end it early, and an apostrophe
-    /// inside it swallow the text after it.
+    /// its `-->`; the content of `script`, `style` and `title`, which is not
+    /// markup, at that element's first end tag; and any tag, an end tag
+    /// included, at its first `>` outside a quoted value. Reading a comment as
+    /// a tag made a `>` inside it end it early, and an apostrophe inside it
+    /// swallow the text after it. This is not an HTML parser: the spec's
+    /// examples say what is promised.
     static func plainAlternative(_ html: String) -> String {
         let bytes = Array(html.utf8)
         let breaks: Set<String> = ["br", "p", "div", "tr", "li", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]
+        let rawText: Set<String> = ["script", "style", "title"]
         let comment = Array("<!--".utf8)
-        // The element whose content is left out, and how deep inside it we are.
-        // Only `template` nests.
-        var hidden: String?
-        var depth = 0
+        // The elements whose content is left out, innermost last: `head` only
+        // at the bottom, `template` at any depth.
+        var hidden: [String] = []
+        // How deep inside `svg` or `math`, where `<style/>` closes itself.
+        var foreign = 0
         var text: [UInt8] = []
         var i = 0
         while i < bytes.count {
             guard bytes[i] == 60, i + 1 < bytes.count,
                   [33, 47, 63].contains(bytes[i + 1]) || (65...90).contains(bytes[i + 1]) || (97...122).contains(bytes[i + 1]) else {
-                if hidden == nil { text.append(bytes[i]) }
+                if hidden.isEmpty { text.append(bytes[i]) }
                 i += 1
                 continue
             }
             if bytes[i...].starts(with: comment) {
-                // The search starts at the opener's own dashes: `<!-->` is an
-                // empty comment. A comment without an end hides the rest.
+                // The search starts at the opener's own dashes: `<!-->` and
+                // `<!--->` are empty comments. One without an end hides the rest.
                 i = index(after: Array("-->".utf8), in: bytes, from: i + 2) ?? bytes.count
                 continue
             }
@@ -112,32 +118,41 @@ enum IMAPMIMEDraftBody {
             let start = i
             while i < bytes.count, bytes[i] > 32, bytes[i] != 62, bytes[i] != 47 { i += 1 }
             let tag = String(decoding: bytes[start..<i].prefix(16), as: UTF8.self).lowercased()
-            var quote: UInt8?
-            while i < bytes.count {
-                let c = bytes[i]
-                i += 1
-                if c == quote { quote = nil }
-                else if quote == nil && (c == 34 || c == 39) { quote = c }
-                else if quote == nil && c == 62 { break }
-            }
-            if !closing, tag == "script" || tag == "style" {
-                // Raw text: its `<`, `>` and quotes are not markup.
-                i = endOfRawText(tag, in: bytes, from: i)
-            } else if let active = hidden {
-                if tag == active {
-                    if closing { depth -= 1 } else if active == "template" { depth += 1 }
-                    if depth == 0 { hidden = nil }
-                }
-            } else if !closing, tag == "head" || tag == "template" {
-                hidden = tag
-                depth = 1
-            } else if breaks.contains(tag), !text.isEmpty, text.last != 10 {
+            let end = endOfTag(in: bytes, from: i)
+            i = end.index
+            if tag == "svg" || tag == "math" {
+                if closing { foreign = max(0, foreign - 1) } else if !end.selfClosed { foreign += 1 }
+            } else if !closing, rawText.contains(tag) {
+                if !(foreign > 0 && end.selfClosed) { i = endOfRawText(tag, in: bytes, from: i) }
+            } else if !closing, tag == "template" || (tag == "head" && hidden.isEmpty) {
+                hidden.append(tag)
+            } else if closing, tag == hidden.last {
+                hidden.removeLast()
+            } else if hidden.isEmpty, breaks.contains(tag), !text.isEmpty, text.last != 10 {
                 text.append(10)
             }
         }
         let raw = String(decoding: text, as: UTF8.self)
         let decoded = CFXMLCreateStringByUnescapingEntities(nil, raw as CFString, ["nbsp": " "] as CFDictionary) as String?
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// From just after a tag's name: the index just past its `>`, where a `>`
+    /// inside a quoted value does not count, and whether the tag closed itself
+    /// (`/>`). The end of the input when the tag has no end.
+    private static func endOfTag(in bytes: [UInt8], from: Int) -> (index: Int, selfClosed: Bool) {
+        var i = from
+        var quote: UInt8?
+        var last: UInt8 = 0
+        while i < bytes.count {
+            let c = bytes[i]
+            i += 1
+            if c == quote { quote = nil }
+            else if quote == nil && (c == 34 || c == 39) { quote = c }
+            else if quote == nil && c == 62 { return (i, last == 47) }
+            last = c
+        }
+        return (i, false)
     }
 
     /// The index just past the first `needle` at or after `from`, or nil.
@@ -150,21 +165,20 @@ enum IMAPMIMEDraftBody {
         return nil
     }
 
-    /// The index just past the end tag of the raw-text element `tag` (given in
-    /// lower case, letters only) whose content starts at `from`; the end of the
-    /// input when there is no end tag.
+    /// The index just past the first end tag of the element `tag` (given in
+    /// lower case, letters only) whose content starts at `from` and is not
+    /// markup; the end of the input when there is no end tag.
     private static func endOfRawText(_ tag: String, in bytes: [UInt8], from: Int) -> Int {
         let name = Array(tag.utf8)
         var i = from
-        while i + 2 + name.count <= bytes.count {
+        while i + 2 + name.count < bytes.count {
             if bytes[i] == 60, bytes[i + 1] == 47,
                zip(bytes[(i + 2)...], name).allSatisfy({ ($0 | 0x20) == $1 }) {
                 let after = i + 2 + name.count
-                // `</scripts>` is not the end tag of `script`.
-                if after == bytes.count || bytes[after] <= 32 || bytes[after] == 47 || bytes[after] == 62 {
-                    var j = after
-                    while j < bytes.count, bytes[j] != 62 { j += 1 }
-                    return min(j + 1, bytes.count)
+                // The name ends at an HTML space, `/` or `>`: `</scripts>` and
+                // `</style` followed by a vertical tab are not the end tag.
+                if [9, 10, 12, 13, 32, 47, 62].contains(bytes[after]) {
+                    return endOfTag(in: bytes, from: after).index
                 }
             }
             i += 1
