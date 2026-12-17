@@ -183,6 +183,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   still decides. A server that also lists the exact spelling is asked as
   before (#781).
 
+- A local read scoped by `account_id` now matches the account part of the
+  mailbox URL exactly. Until now a path under an account (`UUID/Parent`),
+  another letter case, or `%` and `_` followed by a combining mark could match
+  another account's mailboxes. `list_mailboxes` uses the same condition (#739).
+- A role configured in `mailbox-roles.json` is looked up among the account's
+  own mailboxes: an On My Mac mailbox that carries the account's id is not
+  taken for it. Two roles may name paths that differ only in Unicode spelling.
+- `list_smart_mailbox_messages` with configured roles: once Mail's account
+  list has been read it is applied to every indexed account, so the mailboxes
+  of an account Mail no longer has are left out even when its roles are all
+  configured; a configured path is compared as written; one mailbox
+  established for two roles fails the call; and mailboxes left out on the
+  strength of Mail's account list are reported as `exclusion_source: "mail"`.
+- The plain-text alternative of an IMAP HTML draft keeps the visible text when
+  `</head>` and `<body>` are left out, when an unquoted attribute value holds
+  an apostrophe, and when a `textarea` holds `</template>` (#785).
+  `get_signature` keeps the text of nested `template` elements hidden.
+- A flag tool called with a `draft_receipt` now reports the drafts lookup's own
+  refusal, for example a SPECIAL-USE capability in another letter case,
+  instead of a failed session (#781).
+- `get_account_info` in `auto` asks Mail again when no local account directory
+  carries the requested name, as it did before the local account scan.
+
 ### Tests
 
 - Properties of the Mail access policy and of the direct IMAP operations that
