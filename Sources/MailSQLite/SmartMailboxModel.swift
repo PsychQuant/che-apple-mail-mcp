@@ -295,13 +295,22 @@ extension SmartMailboxCriterion {
     private static let dateUnits: [Int: SmartMailboxDateUnit] = [1: .days, 2: .weeks]
 
     /// Maps one plist criterion to the model; nil when its shape is not a calibrated one.
+    ///
+    /// A `Qualifier` or `Expression` that is present but not a string is not a calibrated
+    /// shape: reading it as absent would turn, for example, an unknown qualifier into
+    /// `contains` and widen the definition.
     public static func fromPlist(_ dict: [String: Any]) -> SmartMailboxCriterion? {
         guard let header = dict["Header"] as? String else { return nil }
+        if let present = dict["Qualifier"], !(present is String) { return nil }
+        if let present = dict["Expression"], !(present is String) { return nil }
         let qualifier = dict["Qualifier"] as? String
         let expression = dict["Expression"] as? String
 
         if let field = textHeaders[header] {
-            guard let expression, !expression.isEmpty else { return nil }
+            // A control character (NUL included) is a value Mail's editor cannot hold, and a
+            // NUL would also cut the SQLite binding short.
+            guard let expression, !expression.isEmpty,
+                  !SmartMailboxDefinition.containsControlCharacter(expression) else { return nil }
             guard let qualifier else { return .text(field, .contains, expression) }
             guard let textQualifier = textQualifiers[qualifier] else { return nil }
             return .text(field, textQualifier, expression)
@@ -343,7 +352,11 @@ extension SmartMailbox {
         guard let id = dict["MailboxID"] as? String, !id.isEmpty,
               let name = dict["MailboxName"] as? String, !name.isEmpty else { return nil }
         let outerAll = dict["MailboxAllCriteriaMustBeSatisfied"] as? Bool
-        let outer = (dict["MailboxCriteria"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
+        let outerAny = dict["MailboxCriteria"] as? [Any] ?? []
+        // An entry that is not a dictionary is kept (listed raw) rather than dropped: dropping
+        // it would make the remaining definition look complete.
+        let outer = outerAny.compactMap { $0 as? [String: Any] }
+        let malformedOuter = outerAny.count - outer.count
 
         var includeTrash = true
         var includeSent = true
@@ -366,21 +379,25 @@ extension SmartMailbox {
         }
 
         let match: SmartMailboxMatch
-        let userItems: [[String: Any]]
+        let userItems: [Any]
         let standardShape: Bool
+        let malformed: [Any] = Array(repeating: NSNull(), count: malformedOuter)
         if wrappers.count == 1, let wrapper = wrappers.first {
             match = (wrapper["AllCriteriaMustBeSatisfied"] as? Bool == false) ? .any : .all
-            userItems = (wrapper["Criteria"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? []
-            standardShape = outerAll == true && others.isEmpty && sawJunkExclusion
+            // Outer entries that are neither an exclusion nor the wrapper are listed after the
+            // user criteria, so the listing shows everything that limits membership.
+            userItems = (wrapper["Criteria"] as? [Any] ?? []) + others + malformed
+            standardShape = outerAll == true && others.isEmpty && malformedOuter == 0 && sawJunkExclusion
                 && wrapper["AllCriteriaMustBeSatisfied"] is Bool
         } else {
             // Not the shape Mail writes: list what is there, read-only.
             match = (outerAll == false) ? .any : .all
-            userItems = wrappers.flatMap { ($0["Criteria"] as? [Any])?.compactMap { $0 as? [String: Any] } ?? [] } + others
+            userItems = wrappers.flatMap { $0["Criteria"] as? [Any] ?? [] } + others + malformed
             standardShape = false
         }
 
-        let criteria: [SmartMailboxListedCriterion] = userItems.map { item in
+        let criteria: [SmartMailboxListedCriterion] = userItems.map { element in
+            guard let item = element as? [String: Any] else { return .raw(header: nil, qualifier: nil, expression: nil) }
             if let criterion = SmartMailboxCriterion.fromPlist(item) { return .editable(criterion) }
             let header = item["Header"] as? String
             // A nested compound is identified by its name.

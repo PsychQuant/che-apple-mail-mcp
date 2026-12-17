@@ -38,8 +38,8 @@ protocol SmartMailboxMailControl: Sendable {
     func smartMailboxAccessibilityTrusted() async -> Bool
     /// Fills Mail's smart mailbox editor once (`SmartMailboxEditorDriver`). Never retried by callers.
     func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport
-    /// Mail's account list (`list_accounts`); each entry's `id` is the account uuid.
-    func listAccounts() async throws -> [[String: Any]]
+    /// The uuid of every account Mail lists; throws when any record of the list cannot be read.
+    func listAccountIdsComplete() async throws -> [String]
 }
 
 extension MailController: SmartMailboxMailControl {
@@ -95,7 +95,7 @@ struct SmartMailboxMessages {
                                         detail: "no smart mailbox has id \(id); list_smart_mailboxes lists the ids")
         }
         // Placeholder exclusions: this asks only whether the definition is translatable.
-        let placeholder = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [])
+        let placeholder = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: [])
         if case .notEvaluable(let reasons) = SmartMailboxQuery.plan(for: mailbox, exclusions: placeholder) {
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.notEvaluable,
@@ -127,6 +127,14 @@ struct SmartMailboxMessages {
             let page = try reader.smartMailboxMessages(mailbox, exclusions: exclusions, limit: limit,
                                                        now: now(), calendar: calendar)
             return ["messages": page.results, "truncated": page.truncated, "evaluation": "sqlite"]
+        } catch let unclassified as SmartMailboxUnclassifiedMatchError {
+            let why = unclassified.localizedDescription
+            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved "
+                + "(\(why)); no messages were returned\n")
+            throw SmartMailboxToolError(
+                code: SmartMailboxToolError.exclusionsUnresolved,
+                detail: "\(why). Listing without the exclusion could include junk, trash or sent messages "
+                    + "Mail does not show in this smart mailbox, so nothing was returned.")
         } catch {
             Diagnostics.emit("SQLite list_smart_mailbox_messages failed for smart mailbox \(id): "
                 + "\(error.localizedDescription); no messages were returned\n")
@@ -170,16 +178,19 @@ struct SmartMailboxMessages {
     func resolveExclusions(for mailbox: SmartMailbox, reader: EnvelopeIndexReader) async -> ExclusionResolution {
         let roles = Self.neededRoles(for: mailbox)
         let schemes: [String: Set<String>]
-        do { schemes = try reader.mailboxAccountSchemes() }
+        let classified: Set<Int>
+        do { (schemes, classified) = try reader.mailboxAccountSnapshot() }
         catch { return .unresolved("the Envelope Index mailbox list could not be read: \(error.localizedDescription)") }
         let accounts = schemes.filter { $0.value != ["local"] }.keys.sorted()
-        guard !accounts.isEmpty else { return .resolved(SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [])) }
+        guard !accounts.isEmpty else {
+            return .resolved(SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: classified))
+        }
 
         let mailAccounts: Set<String>
-        do { mailAccounts = Set(try await control.listAccounts().compactMap { $0["id"] as? String }.filter { !$0.isEmpty }) }
+        do { mailAccounts = Set(try await control.listAccountIdsComplete().filter { !$0.isEmpty }) }
         catch { return .unresolved("Mail's account list could not be read: \(error.localizedDescription)") }
-        // The account-list parser skips records it cannot read. An empty list would turn every
-        // account into one Mail no longer has and exclude every message, so it is not trusted.
+        // An empty list would turn every account into one Mail no longer has and exclude every
+        // message, so it is not trusted; a record that cannot be read fails the read above.
         guard !mailAccounts.isEmpty else { return .unresolved("Mail's account list is empty") }
 
         var resolved: [String: Set<Int>] = [:]
@@ -197,7 +208,8 @@ struct SmartMailboxMessages {
             }
         }
         return .resolved(SmartMailboxExclusionMailboxes(junk: resolved["junk"] ?? [], trash: resolved["trash"] ?? [],
-                                                        sent: resolved["sent"] ?? [], unavailable: unavailable))
+                                                        sent: resolved["sent"] ?? [], unavailable: unavailable,
+                                                        classified: classified))
     }
 
     struct Unresolved: Error { let text: String }
@@ -230,7 +242,6 @@ struct SmartMailboxMessages {
             }
             leaves.append((role, leaf))
         }
-        guard !leaves.isEmpty else { return .success([:]) }
         let entries: [(path: String, components: [String])]
         do {
             entries = try reader.listMailboxes(accountId: account).compactMap { row in

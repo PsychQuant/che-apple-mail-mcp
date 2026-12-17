@@ -37,6 +37,16 @@ final class SmartMailboxReadbackTests: XCTestCase {
         ])
     }
 
+    // spec-example: smart-mailboxes / read-back outcomes
+    func testANonStandardStoredDefinitionIsNeverVerified() {
+        // For example the stored entry lost its junk exclusion: same fields, not the standard shape.
+        let stored = listed("A", requested, editable: false)
+        let lines = SmartMailboxReadback.diff(requested: requested, stored: stored.mailbox)
+        XCTAssertEqual(lines, ["shape: the stored definition is not the standard shape this version writes"])
+        let outcome = SmartMailboxReadback.poll(requested: requested, read: { [stored] }, locate: { $0.first }, sleep: { _ in })
+        XCTAssertEqual(outcome, .mismatch(id: "A", diff: lines))
+    }
+
     func testDiffReportsCountAndUnsupportedCriteria() {
         var shorter = requested
         shorter.criteria.removeLast()
@@ -47,6 +57,7 @@ final class SmartMailboxReadbackTests: XCTestCase {
         let withRaw = listed("A", shorter, editable: false, extra: [.raw(header: "SenderIsVIP", qualifier: nil, expression: nil)])
         XCTAssertEqual(SmartMailboxReadback.diff(requested: requested, stored: withRaw.mailbox), [
             "criteria[2]: requested has_attachment, stored unsupported header SenderIsVIP",
+            "shape: the stored definition is not the standard shape this version writes",
         ])
     }
 

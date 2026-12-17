@@ -18,12 +18,34 @@ public struct SmartMailboxExclusionMailboxes: Sendable {
     /// Envelope Index). Always excluded: Mail does not show those messages in any smart
     /// mailbox, whatever include_sent / include_trash say.
     public var unavailable: Set<Int>
+    /// Every mailbox row the resolution classified: the rows of every account it looked at,
+    /// taken in the same read as the account list. The sets above are part of it by
+    /// construction. A matching message in any other mailbox (a row whose URL does not decode,
+    /// a mailbox indexed after the resolution, no mailbox row at all) is one whose exclusion is
+    /// not known, so the evaluation refuses rather than list or drop it.
+    public var classified: Set<Int>
 
-    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = []) {
+    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = [], classified: Set<Int>) {
         self.junk = junk
         self.trash = trash
         self.sent = sent
         self.unavailable = unavailable
+        self.classified = classified
+    }
+
+    /// `classified` plus the exclusion sets, which are classified by definition.
+    var allClassified: Set<Int> { classified.union(junk).union(trash).union(sent).union(unavailable) }
+}
+
+/// A message matches the criteria but sits in a mailbox the exclusion resolution did not
+/// classify, so whether an exclusion applies to it is not known. No messages are returned.
+public struct SmartMailboxUnclassifiedMatchError: Error, Equatable, LocalizedError {
+    public let count: Int
+    public init(count: Int) { self.count = count }
+    public var errorDescription: String? {
+        "\(count) matching message\(count == 1 ? "" : "s") \(count == 1 ? "is" : "are") in a mailbox whose junk, "
+            + "trash or sent role was not established (its URL does not decode, it was indexed after the check, "
+            + "or it has no mailbox row)"
     }
 }
 
@@ -93,13 +115,16 @@ public enum SmartMailboxQuery {
     static let likeEscape: Character = "\\"
 
     /// Escapes the escape character first, then `%` and `_`, so user text is literal.
+    /// Escapes per Unicode scalar, not per grapheme: SQLite reads the pattern scalar by
+    /// scalar, so a `%` or `_` combined with a following mark into one `Character` is
+    /// still a wildcard and must be escaped too.
     static func escapeLike(_ text: String) -> String {
-        var escaped = ""
-        for character in text {
-            if character == likeEscape || character == "%" || character == "_" { escaped.append(likeEscape) }
-            escaped.append(character)
+        var escaped = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if Character(scalar) == likeEscape || scalar == "%" || scalar == "_" { escaped.append("\\") }
+            escaped.append(scalar)
         }
-        return escaped
+        return String(escaped)
     }
 
     /// The LIKE pattern for a positive text qualifier. `does_not_contain` uses the
@@ -258,8 +283,10 @@ extension EnvelopeIndexReader {
                 "smart mailbox \(mailbox.id) cannot be evaluated in SQLite: \(reasons.joined(separator: "; "))")
         }
         let limit = min(max(limit, 1), SmartMailboxQuery.maxLimit)
-        let (whereSQL, bindings) = try SmartMailboxQuery.whereClause(mailbox, exclusions: exclusions,
+        let (matchSQL, bindings) = try SmartMailboxQuery.whereClause(mailbox, exclusions: exclusions,
                                                                       now: now, calendar: calendar)
+        let classifiedList = exclusions.allClassified.sorted().map(String.init).joined(separator: ",")
+        let whereSQL = "\(matchSQL) AND m.mailbox IN (\(classifiedList))"
         // LEFT JOINs: a message with no sender row (or a missing subject or mailbox row)
         // is still a member when its criteria match.
         let sql = """
@@ -314,6 +341,12 @@ extension EnvelopeIndexReader {
             results.append(row)
         }
         let truncated = results.count > limit
+        // Checked after the page is read, so a message that reaches an unclassified mailbox
+        // between the two reads refuses the call rather than being missed. A message that leaves
+        // one in that window was already excluded from the page.
+        let unclassified = try countMatches(matchSQL + " AND (m.mailbox IS NULL OR m.mailbox NOT IN (\(classifiedList)))",
+                                            bindings: bindings)
+        if unclassified > 0 { throw SmartMailboxUnclassifiedMatchError(count: unclassified) }
         return (Array(results.prefix(limit)), truncated)
     }
 }
@@ -322,6 +355,47 @@ extension EnvelopeIndexReader {
     /// task 2.3: the decoded rows of `mailboxes`, every one scanned. A scan that stops
     /// part-way throws (`forEachRow`), so a caller never mistakes a partial list for a
     /// complete one. Rows whose URL does not decode, or has no mailbox path, are skipped.
+    /// The number of messages matching `whereSQL` (same aliases as the page query).
+    private func countMatches(_ whereSQL: String, bindings: [SmartMailboxBinding]) throws -> Int {
+        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        let sql = """
+            SELECT COUNT(*) FROM messages m
+            LEFT JOIN subjects s ON m.subject = s.ROWID
+            LEFT JOIN addresses a ON m.sender = a.ROWID
+            LEFT JOIN mailboxes mb ON m.mailbox = mb.ROWID
+            WHERE \(whereSQL)
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, binding) in bindings.enumerated() {
+            let index = Int32(offset + 1)
+            switch binding {
+            case .text(let text): sqlite3_bind_text(stmt, index, text, -1, transient)
+            case .integer(let value): sqlite3_bind_int64(stmt, index, value)
+            }
+        }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            throw MailSQLiteError.queryFailed("Count failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        return Int(sqlite3_column_int64(stmt, 0))
+    }
+
+    /// The account schemes and every decodable mailbox row, from one read of `mailboxes`, so
+    /// the rows a resolution classifies are the rows of the accounts it looked at.
+    public func mailboxAccountSnapshot() throws -> (schemes: [String: Set<String>], rowIds: Set<Int>) {
+        var schemes: [String: Set<String>] = [:]
+        var rowIds: Set<Int> = []
+        for row in try decodedMailboxRows() {
+            schemes[row.url.accountUUID, default: []].insert(row.url.scheme)
+            rowIds.insert(row.rowId)
+        }
+        return (schemes, rowIds)
+    }
+
     private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL)] {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
         var stmt: OpaquePointer?
@@ -349,9 +423,7 @@ extension EnvelopeIndexReader {
     /// Mail V10: `local://<uuid>/Outbox`, `…/SendLater`, recovered and imported folders);
     /// that uuid is not an account in Mail's AppleScript account list.
     public func mailboxAccountSchemes() throws -> [String: Set<String>] {
-        var result: [String: Set<String>] = [:]
-        for row in try decodedMailboxRows() { result[row.url.accountUUID, default: []].insert(row.url.scheme) }
-        return result
+        try mailboxAccountSnapshot().schemes
     }
 
     /// Every `mailboxes.ROWID` of `accountId` (compared exactly, never as a LIKE pattern).

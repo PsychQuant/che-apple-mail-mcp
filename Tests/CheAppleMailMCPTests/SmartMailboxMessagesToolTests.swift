@@ -85,7 +85,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     /// 10 alice/inbox, 11 alice/trash, 12 alice/junk, 13 alice/sent, 14 bob/inbox,
     /// 15 alice/inbox (older), 16 alice in UUID-R's inbox, 17 alice in the local Outbox (oldest).
     /// `recipients: false` leaves the `recipients` table out, so an any_recipient query fails.
-    private func writeIndex(at path: String, recipients: Bool = true) throws {
+    private func writeIndex(at path: String, recipients: Bool = true, extraSQL: String = "") throws {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         guard sqlite3_open(path, &db) == SQLITE_OK else { throw NSError(domain: "fixture", code: 1) }
@@ -111,6 +111,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
                 (10, 1, 10, 1795000000, 1), (11, 1, 11, 1795000000, 3), (12, 1, 12, 1795000000, 2),
                 (13, 1, 13, 1795000000, 4), (14, 2, 14, 1795000000, 1), (15, 1, 15, 1794000000, 1),
                 (16, 1, 16, 1793500000, 5), (17, 1, 17, 1793000000, 6);
+            \(extraSQL)
             """
         guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
             throw NSError(domain: "fixture", code: 2, userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
@@ -130,14 +131,15 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     private let fromAlice: [String: Any] = ["Header": "from", "Expression": "alice"]
     private let bodyHello: [String: Any] = ["Header": "Body", "Expression": "hello"]
 
-    private func makeServer(_ mailboxes: [[String: Any]], recipients: Bool = true) async throws -> CheAppleMailMCPServer {
+    private func makeServer(_ mailboxes: [[String: Any]], recipients: Bool = true,
+                            extraSQL: String = "") async throws -> CheAppleMailMCPServer {
         let root = try makeRoot()
         let mailData = root.appendingPathComponent("MailData", isDirectory: true)
         try FileManager.default.createDirectory(at: mailData, withIntermediateDirectories: true)
         try PropertyListSerialization.data(fromPropertyList: mailboxes, format: .binary, options: 0)
             .write(to: mailData.appendingPathComponent("SyncedSmartMailboxes.plist"))
         let index = root.appendingPathComponent("Envelope Index").path
-        try writeIndex(at: index, recipients: recipients)
+        try writeIndex(at: index, recipients: recipients, extraSQL: extraSQL)
         return try await CheAppleMailMCPServer(
             databasePath: index, initialSync: false,
             classificationDirectory: root.appendingPathComponent("classification", isDirectory: true),
@@ -322,6 +324,22 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.proofs + mail.other.count, 0)
     }
 
+    /// A matching message in a mailbox whose URL does not decode is not classified, so the
+    /// call is refused rather than listing it or dropping it.
+    // spec-example: smart-mailboxes / unclassified mailbox
+    func testAMatchInAnUndecodableMailboxIsUnresolved() async throws {
+        let mail = await installMail()
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])], extraSQL: """
+            INSERT INTO mailboxes (ROWID, url) VALUES (7, 'not a mailbox url');
+            INSERT INTO subjects VALUES (18, 's18');
+            INSERT INTO messages (ROWID, sender, subject, date_received, mailbox) VALUES (18, 1, 18, 1795000000, 7);
+            """)
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED: 1 matching message is in a mailbox"), message)
+        XCTAssertTrue(message.hasSuffix("so nothing was returned."), message)
+        XCTAssertEqual(mail.other.count, 0)
+    }
+
     func testAFailedOrEmptyAccountListIsUnresolved() async throws {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
@@ -335,6 +353,13 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         mail.accountsReply = ""
         message = await callError(server, ["id": .string("A")])
         XCTAssertEqual(message, unresolved("Mail's account list is empty"))
+
+        // A record the parser cannot read (here an empty account name) is not taken for an
+        // account Mail no longer has: the whole list is not trusted.
+        mail.accountsReply = "Alice\u{1F}alice@example.com\u{1F}UUID-A\u{1F}alice@example.com\u{1F}true"
+            + "\u{1E}\u{1F}bob@example.com\u{1F}UUID-B\u{1F}bob@example.com\u{1F}true"
+        message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("Mail's account list could not be read: Mail's account list has a record that could not be read"))
         XCTAssertEqual(mail.names + mail.proofs + mail.other.count, 0)
     }
 
@@ -382,7 +407,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
             _ = try mail.run("proofRows"); throw MailError.operationFailed("unreachable")
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
-        func listAccounts() async throws -> [[String: Any]] { _ = try mail.run("repeat with acc in accounts"); return [] }
+        func listAccountIdsComplete() async throws -> [String] { _ = try mail.run("repeat with acc in accounts"); return [] }
         func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport {
             _ = try mail.run("no listing may fill the editor"); throw MailError.operationFailed("unreachable")
         }

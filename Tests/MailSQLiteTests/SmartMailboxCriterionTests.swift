@@ -326,6 +326,47 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertFalse(c.editable)
     }
 
+    // spec-example: smart-mailboxes / malformed plist entries
+    func testMalformedEntriesStayListedAsRawAndMakeTheMailboxReadOnly() throws {
+        func entry(outer extra: [Any] = [], user: [Any]) -> [String: Any] {
+            [
+                "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+                "MailboxCriteria": [["Header": "NotInJunkMailbox"] as [String: Any]] + extra + [
+                    ["Header": "Compound", "Name": "user criteria", "AllCriteriaMustBeSatisfied": true, "Criteria": user]
+                        as [String: Any],
+                ],
+            ]
+        }
+        let valid: [String: Any] = ["Header": "from", "Expression": "x"]
+
+        // A user criterion that is not a dictionary is listed raw, not dropped.
+        let a = try XCTUnwrap(SmartMailbox.fromPlist(entry(user: [valid, "oops"])))
+        XCTAssertEqual(a.criteria, [.editable(.text(.from, .contains, "x")), .raw(header: nil, qualifier: nil, expression: nil)])
+        XCTAssertFalse(a.editable)
+        XCTAssertNil(a.definition)
+
+        // A Qualifier that is present but not a string is not read as an absent one (contains).
+        let b = try XCTUnwrap(SmartMailbox.fromPlist(entry(user: [["Header": "subject", "Qualifier": 5, "Expression": "x"]])))
+        XCTAssertEqual(b.criteria, [.raw(header: "subject", qualifier: nil, expression: "x")])
+        XCTAssertFalse(b.editable)
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "from", "Qualifier": NSNull(), "Expression": "x"]))
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "ContainsAttachments", "Expression": 1]))
+
+        // A stored text value Mail's editor could not hold (NUL, newline) is not editable.
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "subject", "Expression": "\u{0}x"]))
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "from", "Qualifier": "BeginsWith", "Expression": "a\nb"]))
+
+        // An outer entry that is not a dictionary breaks the standard shape and is listed.
+        let c = try XCTUnwrap(SmartMailbox.fromPlist(entry(outer: [42], user: [valid])))
+        XCTAssertFalse(c.editable)
+        XCTAssertTrue(c.criteria.contains(.raw(header: nil, qualifier: nil, expression: nil)), "\(c.criteria)")
+
+        // An extra outer predicate next to the wrapper is listed, not hidden.
+        let d = try XCTUnwrap(SmartMailbox.fromPlist(entry(outer: [["Header": "SenderIsVIP"]], user: [valid])))
+        XCTAssertFalse(d.editable)
+        XCTAssertEqual(d.criteria, [.editable(.text(.from, .contains, "x")), .raw(header: "SenderIsVIP", qualifier: nil, expression: nil)])
+    }
+
     func testEntryWithoutIdOrNameIsSkipped() {
         XCTAssertNil(SmartMailbox.fromPlist(["MailboxName": "n"]))
         XCTAssertNil(SmartMailbox.fromPlist(["MailboxID": "X"]))

@@ -14,7 +14,8 @@ final class SmartMailboxQueryTests: XCTestCase {
     /// Mailbox ROWIDs in the fixture.
     private static let inbox = 1, junk = 2, trash = 3, sent = 4
 
-    private static let exclusions = SmartMailboxExclusionMailboxes(junk: [junk], trash: [trash], sent: [sent])
+    private static let exclusions = SmartMailboxExclusionMailboxes(junk: [junk], trash: [trash], sent: [sent],
+                                                                    classified: [inbox, junk, trash, sent])
 
     /// One message row. `sender` is an `addresses` ROWID (see `addressRows`), nil for none.
     private struct Row {
@@ -176,13 +177,47 @@ final class SmartMailboxQueryTests: XCTestCase {
             Row(id: 3, sender: 1, mailbox: Self.trash, received: 1_795_000_001),
         ])
         let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
-                                                        unavailable: [9])
+                                                        unavailable: [9], classified: [Self.inbox])
         for (includeSent, includeTrash, expected) in [(true, true, [1, 3]), (false, false, [1])] {
             let page = try reader.smartMailboxMessages(
                 mailbox([.text(.from, .contains, "alice")], includeSent: includeSent, includeTrash: includeTrash),
                 exclusions: exclusions, limit: 50, now: Self.now, calendar: Self.calendar)
             XCTAssertEqual(page.results.compactMap { ($0["id"] as? String).flatMap(Int.init) }, expected)
         }
+    }
+
+    // MARK: - Mailboxes the resolution did not classify (#763 fix round 1)
+
+    /// A matching message whose mailbox the exclusion resolution never saw (a mailbox row whose
+    /// URL does not decode, a mailbox indexed after the resolution, or no mailbox row at all)
+    /// refuses the call: whether an exclusion applies to it is not known.
+    // spec-example: smart-mailboxes / unclassified mailbox
+    func testAMatchInAnUnclassifiedMailboxRefusesTheCall() throws {
+        let reader = try makeReader([
+            Row(id: 1, sender: 1, received: 1_795_000_003),
+            Row(id: 2, sender: 1, mailbox: 7, received: 1_795_000_002),   // no mailbox row 7
+            Row(id: 3, sender: 2, mailbox: 8, received: 1_795_000_001),   // unclassified, but does not match
+        ])
+        XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, "alice")])) { error in
+            XCTAssertEqual(error as? SmartMailboxUnclassifiedMatchError, SmartMailboxUnclassifiedMatchError(count: 1))
+            XCTAssertTrue(error.localizedDescription.contains("1 matching message"), error.localizedDescription)
+        }
+        // Row 3 is unclassified too, but a criterion it does not match does not refuse.
+        XCTAssertEqual(try ids(reader, [.text(.from, .contains, "dave")]), [])
+    }
+
+    /// `%` and `_` are escaped per Unicode scalar: a wildcard combined with a following mark
+    /// into one grapheme is still a literal.
+    // spec-example: smart-mailboxes / literal wildcard with a combining mark
+    func testAWildcardCombinedWithAMarkIsStillLiteral() throws {
+        let reader = try makeReader([
+            Row(id: 1, subject: "x\u{0301}y", received: 1_795_000_002),
+            Row(id: 2, subject: "a%\u{0301}b", received: 1_795_000_001),
+            Row(id: 3, subject: "a_\u{0301}b", received: 1_795_000_000),
+        ])
+        XCTAssertEqual(try ids(reader, [.text(.subject, .contains, "%\u{0301}")]), [2])
+        XCTAssertEqual(try ids(reader, [.text(.subject, .contains, "_\u{0301}")]), [3])
+        XCTAssertEqual(SmartMailboxQuery.escapeLike("%\u{0301}"), "\\%\u{0301}")
     }
 
     // MARK: - plan: the spec's "evaluation outcome" table
@@ -603,11 +638,17 @@ final class SmartMailboxQueryTests: XCTestCase {
             .inLast(.dateLastViewed, amount: 1, unit: .weeks), .flagged(true), .readStatus(read: false),
             .hasAttachment,
         ]
-        let none = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [])
+        // Every decodable row is classified; a match in an undecodable one refuses, which is also "it runs".
+        let none = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [],
+                                                  classified: try reader.mailboxAccountSnapshot().rowIds)
         for kind in kinds {
-            let page = try reader.smartMailboxMessages(mailbox([kind]), exclusions: none, limit: 1,
-                                                       now: Date(), calendar: Calendar.current)
-            XCTAssertLessThanOrEqual(page.results.count, 1)
+            do {
+                let page = try reader.smartMailboxMessages(mailbox([kind]), exclusions: none, limit: 1,
+                                                           now: Date(), calendar: Calendar.current)
+                XCTAssertLessThanOrEqual(page.results.count, 1)
+            } catch is SmartMailboxUnclassifiedMatchError {
+                continue
+            }
         }
     }
 }

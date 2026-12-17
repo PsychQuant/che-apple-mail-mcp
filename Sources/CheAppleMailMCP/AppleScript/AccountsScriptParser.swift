@@ -100,6 +100,20 @@ public enum AccountsScriptParser {
             .compactMap { parseRecord(String($0)) }
     }
 
+    /// Like `parse`, but nil when any non-empty record cannot be read. For callers that infer
+    /// something from an account being absent (#763): a skipped record would look like an
+    /// account Mail does not have.
+    public static func parseComplete(_ raw: String) -> [AccountInfo]? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        var result: [AccountInfo] = []
+        for record in trimmed.split(separator: recordSeparator, omittingEmptySubsequences: true) {
+            guard let info = parseRecord(String(record)) else { return nil }
+            result.append(info)
+        }
+        return result
+    }
+
     private static func parseRecord(_ record: String) -> AccountInfo? {
         let fields = record.split(
             separator: unitSeparator,

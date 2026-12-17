@@ -73,6 +73,11 @@ public enum SmartMailboxReadback {
             }
             if want != have { lines.append("criteria[\(index)]: requested \(want), stored \(have)") }
         }
+        // The fields can agree while the stored entry is not the shape Mail writes (a missing
+        // junk exclusion, an extra outer predicate): that entry is not the requested definition.
+        if !stored.editable {
+            lines.append("shape: the stored definition is not the standard shape this version writes")
+        }
         return lines
     }
 

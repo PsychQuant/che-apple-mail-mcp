@@ -49,7 +49,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof {
             throw unexpected()
         }
-        func listAccounts() async throws -> [[String: Any]] { throw unexpected() }
+        func listAccountIdsComplete() async throws -> [String] { throw unexpected() }
     }
 
     /// A clock that moves only when the read-back sleeps.
