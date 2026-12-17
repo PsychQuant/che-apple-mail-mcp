@@ -100,8 +100,22 @@ final class FakeMailUI {
     var nameValueFilter: ((String) -> String)?
     /// The name field shows this for a moment after it is set, then the name it was given.
     var nameTransientValue: String?
+    /// After this many reads of the window list, a window in which a message is written appears.
+    var composeWindowAppearsAfterReads: Int?
+    /// While false, the menu items do not tell whether they are enabled.
+    var menuEnabledReadable = true
+    /// The smart mailbox row at this position does not tell its name.
+    var unreadableSmartMailboxRow: Int?
+    /// The entries of a popup menu stop answering once the menu is closed.
+    var menuEntriesDieOnClose = false
+    /// After this item is chosen, its popup shows the other item for a moment first.
+    var transientChoice: (item: Item, shows: Item)?
+    /// Expanding the section makes it stop telling whether it is expanded.
+    var disclosureUnreadableAfterExpand = false
     /// A viewer window the user opened during the run.
     private(set) var userViewerOpen = false
+    /// Closes the editor at once, as when Mail takes it away.
+    func closeEditorNow() { close() }
 
     // MARK: What a test reads afterwards
     private(set) var log: [String] = []
@@ -140,6 +154,10 @@ final class FakeMailUI {
         app.attributes[kAXWindowsAttribute] = { [unowned self] in
             guard self.answersWindows else { return nil }
             if self.windowsAnswerOnce { self.answersWindows = false }
+            if let after = self.composeWindowAppearsAfterReads {
+                if after == 0 { self.otherWindows = ["_NS:41"]; self.composeWindowAppearsAfterReads = nil }
+                else { self.composeWindowAppearsAfterReads = after - 1 }
+            }
             var windows = self.otherWindows.map { FakeNode(kAXWindowRole, id: $0) }
             if self.hasViewer { windows.append(self.viewer) }
             if self.userViewerOpen { windows.append(self.userViewer) }
@@ -151,6 +169,7 @@ final class FakeMailUI {
         func item(_ id: String, enabled: @escaping () -> Bool = { true }, _ run: @escaping () -> Void) -> FakeNode {
             let item = FakeNode(kAXMenuItemRole, id: id)
             item.attributes[kAXEnabledAttribute] = enabled
+            item.unreadable = { [unowned self] in $0 == kAXEnabledAttribute && !self.menuEnabledReadable }
             item.actions[kAXPressAction] = run
             return item
         }
@@ -212,10 +231,17 @@ final class FakeMailUI {
         section.setters[kAXDisclosingAttribute] = { [unowned self] value in
             self.sectionExpanded = value as? Bool == true
             self.log.append(self.sectionExpanded ? "expand" : "collapse")
+            if self.sectionExpanded, self.disclosureUnreadableAfterExpand { self.sectionDisclosureReadable = false }
             if !self.sectionExpanded, self.smartMailboxes.contains(self.selectedLabel ?? "") { self.selectedLabel = nil }
         }
         var rows = [row("Favourites", level: 0, role: kAXStaticTextRole), row("Inbox", level: 1, role: kAXTextFieldRole), section]
-        if sectionExpanded { rows += smartMailboxes.map { row($0, level: 1, role: kAXTextFieldRole) } }
+        if sectionExpanded {
+            rows += smartMailboxes.enumerated().map { index, name in
+                let node = row(name, level: 1, role: kAXTextFieldRole)
+                if index == unreadableSmartMailboxRow { node.kids()[0].kids()[0].unreadable = { $0 == kAXValueAttribute } }
+                return node
+            }
+        }
         // An ordinary mailbox with a smart mailbox's name, outside the section.
         return rows + [row("Account", level: 0, role: kAXStaticTextRole), row("Existing", level: 2, role: kAXTextFieldRole, selectable: false)]
     }
@@ -359,7 +385,12 @@ final class FakeMailUI {
 
     private func popup(_ items: [Item], at point: CGPoint = .zero, get: @escaping () -> Item, choose: @escaping (Item) -> Void) -> FakeNode {
         var menu: FakeNode?
-        let popup = FakeNode(kAXPopUpButtonRole, value: { [unowned self] in self.editor == nil ? nil : self.name(get()) }, at: point)
+        var transient: (item: Item, until: Date)?
+        let popup = FakeNode(kAXPopUpButtonRole, value: { [unowned self] in
+            if self.editor == nil { return nil }
+            if let shown = transient, self.time < shown.until { return self.name(shown.item) }
+            return self.name(get())
+        }, at: point)
         popup.kids = { menu.map { [$0] } ?? [] }
         popup.actions[kAXPressAction] = { [unowned self] in
             if self.ignoredMenuOpens > 0 { self.ignoredMenuOpens -= 1; return }
@@ -367,15 +398,23 @@ final class FakeMailUI {
             let entries = items.enumerated().map { index, item -> FakeNode in
                 let entry = FakeNode(kAXMenuItemRole, title: self.name(item))
                 entry.actions[kAXPressAction] = {
+                    if self.menuEntriesDieOnClose { menu?.kids().forEach { $0.alive = false } }
                     menu = nil
                     self.log.append("choose \(item)")
+                    if let choice = self.transientChoice, choice.item == item {
+                        transient = (choice.shows, self.time.addingTimeInterval(0.2))
+                    }
                     if self.ignoredEntryPresses > 0 { self.ignoredEntryPresses -= 1; return }
                     choose(item == self.misdirectedItem ? items[(index + 1) % items.count] : item)
                 }
                 return entry
             }
             opened.kids = { entries }
-            opened.actions[kAXCancelAction] = { self.log.append("cancel menu"); menu = nil }
+            opened.actions[kAXCancelAction] = {
+                self.log.append("cancel menu")
+                if self.menuEntriesDieOnClose { entries.forEach { $0.alive = false } }
+                menu = nil
+            }
             self.after(0.1) { menu = opened }
         }
         return popup

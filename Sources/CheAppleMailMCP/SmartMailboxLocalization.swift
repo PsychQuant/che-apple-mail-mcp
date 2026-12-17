@@ -160,7 +160,9 @@ struct SmartMailboxLocalization {
         let (table, keys) = SmartMailboxUIString.sectionTitle.source
         var titles = Set<String>()
         for strings in (tables[table] ?? [:]).values {
-            for key in keys { if let title = strings[key] { titles.insert(title) } }
+            for key in keys {
+                if let title = strings[key], !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { titles.insert(title) }
+            }
         }
         return titles
     }

@@ -149,6 +149,13 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         XCTAssertFalse(languages.contains { $0.items.contains { $0.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } } })
     }
 
+    /// A blank section title is not a title to look for in the sidebar.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testABlankSectionTitleIsNotOffered() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "fr": "F"], extraNames: ["fr": [.sectionTitle: " "]])
+        XCTAssertEqual(try SmartMailboxLocalization(mailAppPath: app.path).allSectionTitles(), ["E-sectionTitle"])
+    }
+
     /// Two languages that agree on every name one of them has are still two entries.
     // spec-example: smart-mailboxes / incomplete interface languages
     func testAnIncompleteTwinOfACompleteLanguageIsItsOwnEntry() throws {

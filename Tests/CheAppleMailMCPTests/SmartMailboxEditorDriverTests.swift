@@ -344,6 +344,77 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertTrue(report.uiRestored)
     }
 
+    /// A window that appears after the first check is seen before any menu item is pressed.
+    // spec-example: smart-mailboxes / Another Mail window is open
+    func testAWindowThatAppearsAfterTheFirstCheckIsSeenBeforeAnyPress() {
+        for target in [nil, "Existing"] as [String?] {
+            let mail = FakeMailUI(); mail.composeWindowAppearsAfterReads = 1
+            assertRefused(run(mail, target: target), mail, "MAIL_BUSY", "1 open window(s)")
+            XCTAssertEqual(mail.log.filter { $0 != "select Existing" && $0 != "select Inbox" }, [], "\(String(describing: target)): \(mail.log)")
+            XCTAssertFalse(mail.log.contains("open editor"))
+        }
+    }
+
+    /// A menu item that does not tell whether it is enabled is not pressed.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testAMenuItemThatDoesNotTellItsStateIsNotPressed() {
+        let mail = FakeMailUI(); mail.menuEnabledReadable = false
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertEqual(mail.log, [])
+        let noViewer = FakeMailUI(); noViewer.hasViewer = false; noViewer.menuEnabledReadable = false
+        _ = run(noViewer, target: "Existing")
+        XCTAssertEqual(noViewer.log, [], "the new-viewer item is not pressed either")
+    }
+
+    /// A row that does not tell its name could be the target's namesake: nothing is selected.
+    // spec-example: smart-mailboxes / unreadable sidebar state
+    func testASidebarRowThatDoesNotTellItsNameStopsTheSelection() {
+        let mail = FakeMailUI(); mail.smartMailboxes = ["Existing", "Existing"]; mail.unreadableSmartMailboxRow = 1
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("select Existing"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("open editor"), "\(mail.log)")
+    }
+
+    /// Menu entries are read once, while the menu is open; Mail may drop them when it closes.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testMenuEntriesThatStopAnsweringOnceTheMenuClosesAreNotReadAgain() {
+        let mail = FakeMailUI(); mail.menuEntriesDieOnClose = true
+        let report = run(mail)
+        XCTAssertTrue(report.confirmed, "\(String(describing: report.error))")
+        XCTAssertEqual(mail.saved, expected)
+    }
+
+    /// A popup that shows a third value for a moment cancels, like a text field.
+    // spec-example: smart-mailboxes / popup lands on another entry
+    func testAPopupShowingAThirdValueWhileWaitingCancels() {
+        let mail = FakeMailUI(); mail.transientChoice = (.qualifierEndsWith, .qualifierIsEqualTo)
+        assertRefused(run(mail), mail, "UI_MISMATCH", "reads back \"L-qualifierIsEqualTo\" after \"L-qualifierEndsWith\" was chosen")
+        XCTAssertEqual(mail.log.filter { $0 == "choose qualifierEndsWith" }.count, 1, "\(mail.log)")
+    }
+
+    /// The editor is gone when the last store check returns: its default button is not pressed.
+    // spec-example: smart-mailboxes / target changed before confirming
+    func testAnEditorThatClosedDuringTheLastCheckIsNotConfirmed() {
+        let mail = FakeMailUI()
+        let report = run(mail, target: "Existing", beforeConfirm: { mail.closeEditorNow(); return nil })
+        XCTAssertFalse(report.confirmed)
+        XCTAssertFalse(report.defaultPressed)
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+    }
+
+    /// A section this run expanded that no longer tells its state is not written to.
+    // spec-example: smart-mailboxes / unreadable sidebar state
+    func testCleanupDoesNotCollapseASectionThatDoesNotTellItsState() {
+        let mail = FakeMailUI(); mail.sectionExpanded = false; mail.disclosureUnreadableAfterExpand = true
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(mail.log.contains("expand"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("collapse"), "\(mail.log)")
+        XCTAssertFalse(report.uiRestored)
+    }
+
     /// The name field keeps another value than the one it was given.
     // spec-example: smart-mailboxes / text field shows a third value
     func testANameFieldShowingAThirdValueCancels() {
