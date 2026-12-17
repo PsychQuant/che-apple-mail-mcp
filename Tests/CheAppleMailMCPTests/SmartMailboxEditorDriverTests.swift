@@ -460,7 +460,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     }
 
     /// A window that opens while the menu item's state is read is seen before the press.
-    // spec-example: smart-mailboxes / Another Mail window is open
+    // spec-example: smart-mailboxes / window that opens while the menu item is looked for
     func testAWindowThatAppearsWhileTheMenuItemIsReadIsSeenBeforeThePress() {
         for target in [nil, "Existing"] as [String?] {
             let mail = FakeMailUI(); mail.composeWindowAppearsOnEnabledRead = true

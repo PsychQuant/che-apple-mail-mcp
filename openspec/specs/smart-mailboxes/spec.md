@@ -8,7 +8,7 @@ Lets callers list Mail's smart mailboxes, list the messages a smart mailbox cont
 
 ### Requirement: List smart mailboxes from Mail's plist store
 
-The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the active `~/Library/Mail/V*/MailData` directory, merged by MailboxID with `SmartMailboxesLocalProperties.plist`, and SHALL return one entry per smart mailbox with `id`, `name`, `match` (`"all"` or `"any"`), `include_sent`, `include_trash`, `criteria`, `editable`, `unread_count` (Mail's `MailboxUnreadCount` from the local properties file, or null when absent), and `in_folder`. Smart mailboxes inside smart mailbox folders (`MailboxChildren`) SHALL be listed with `in_folder: true`, every other with `in_folder: false`; the folders themselves, which carry no criteria, SHALL NOT. Each criterion whose plist `Header` is in the criterion mapping table SHALL be returned as `field`, `qualifier`, `value` with `editable: true`. Each criterion whose `Header` is not in the table SHALL be returned with `field: null`, the raw `header`, `qualifier_raw` and `expression_raw`, and `editable: false`. A smart mailbox's `editable` SHALL be true only when every one of its criteria is editable. The tool SHALL NOT use AppleScript to read smart mailboxes.
+The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the active `~/Library/Mail/V*/MailData` directory, merged by MailboxID with `SmartMailboxesLocalProperties.plist`, and SHALL return one entry per smart mailbox with `id`, `name`, `match` (`"all"` or `"any"`), `include_sent`, `include_trash`, `criteria`, `editable`, `unread_count` (Mail's `MailboxUnreadCount` from the local properties file, or null when absent), and `in_folder`. Smart mailboxes inside smart mailbox folders (`MailboxChildren`) SHALL be listed with `in_folder: true`, every other with `in_folder: false`; the folders themselves, which carry no criteria, SHALL NOT. Each criterion whose plist `Header` is in the criterion mapping table SHALL be returned with `editable: true` and the keys the write tools take for its field, so that a listed criterion can be passed back unchanged: `field`, `qualifier` and `value` for a text or date field, `field` and `value` for `flagged` and `read_status`, and `field` alone for `has_attachment`. A key the field does not take SHALL be omitted, not returned as null. Each criterion whose `Header` is not in the table SHALL be returned with `field: null`, the raw `header`, `qualifier_raw` and `expression_raw`, and `editable: false`. A smart mailbox's `editable` SHALL be true only when every one of its criteria is editable. The tool SHALL NOT use AppleScript to read smart mailboxes.
 
 #### Scenario: Mixed supported and unsupported criteria
 
@@ -34,7 +34,7 @@ The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the a
 
 
 <!-- @trace
-source: add-smart-mailboxes
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -179,7 +179,7 @@ code:
 ---
 ### Requirement: Verify the editor contents before confirming
 
-After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it. A control that still shows its old value after it was operated MAY be operated again, at most 3 times in all; a control that shows any third value SHALL be a mismatch, and a text field that shows one SHALL NOT be set again. For a text field, a popup button and a checkbox every read made while waiting for the value counts: a third value seen once cancels, even when the control shows the requested value afterwards. The default button SHALL be pressed at most once per call.
+After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it. A control that still shows its old value after it was operated MAY be operated again, at most 3 times in all; a control that shows any third value SHALL be a mismatch, and a text field that shows one SHALL NOT be set again. For a text field, a popup button and a checkbox every read made while waiting for the value counts: a third value seen once cancels, even when the control shows the requested value afterwards. The old value is the one the control showed before the server first operated it in this call: a later attempt SHALL NOT take a new reading as the old value, so a value that is neither that one nor the requested one cancels also when it is first seen at the start of the next attempt. For a checkbox the mixed state is such a value, whichever state was requested. The default button SHALL be pressed at most once per call.
 
 #### Scenario: Popup reads back a different name
 
@@ -194,6 +194,16 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 | comparison, showing `contains` | `ends_with` | `is_equal_to` for a moment, then `ends_with` | `UI_MISMATCH` naming `is_equal_to`, chosen once, default button not pressed |
 | a checkbox, showing off | on | the mixed state for a moment, then on | `UI_MISMATCH`, cancelled, default button not pressed |
 
+##### Example: third value at the next attempt
+
+Each control ignores what is done to it and keeps its old value while it is waited for; the first read of the next attempt shows another value.
+
+| control | old value | first read of the next attempt | Result |
+| ------- | --------- | ------------------------------ | ------ |
+| a checkbox | off | the mixed state | `UI_MISMATCH`, pressed once, cancelled, default button not pressed |
+| the name field | empty | `third` | `UI_MISMATCH` naming `third`, set once, cancelled |
+| a comparison popup | `contains` | another entry than the one chosen | `UI_MISMATCH`, chosen once, cancelled |
+
 ##### Example: text field shows a third value
 
 | text set | field reads back | Result |
@@ -204,7 +214,7 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -213,7 +223,7 @@ code:
 ---
 ### Requirement: Create a smart mailbox through Mail's editor
 
-`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before pressing any menu item. This check SHALL be made at the start and again immediately before each press that opens a window or the editor, because a window can open in between. A menu item SHALL be pressed only when Mail says it is enabled; a state that cannot be read is not enabled. The server SHALL operate the editor through the Accessibility API and SHALL NOT activate Mail, send any keyboard event, move the pointer or use the clipboard; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not running, does not answer, or the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, including when its own time limit runs out, the server SHALL search both places for an open panel and press its cancel button.
+`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before pressing any menu item. This check SHALL be made at the start and again as the last read before each press that opens a window or the editor, because a window can open in between. The order at such a press is fixed: the menu item is found and seen enabled first, because finding it and waiting for its state can take seconds; Mail's windows are then read; the item is then pressed, with nothing read between that read and the press. A menu item SHALL be pressed only when Mail said it is enabled; a state that cannot be read is not enabled. The server SHALL operate the editor through the Accessibility API and SHALL NOT activate Mail, send any keyboard event, move the pointer or use the clipboard; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not running, does not answer, or the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, including when its own time limit runs out, the server SHALL search both places for an open panel and press its cancel button.
 
 #### Scenario: Panel opens as a standalone window
 
@@ -235,6 +245,13 @@ code:
 - **WHEN** `create_smart_mailbox` is called with name `測試-763-a`, match `all` and three supported criteria while Accessibility is granted
 - **THEN** a smart mailbox with that name appears in the plist with the three criteria, and the result carries its `id` and `verified: true`
 
+##### Example: window that opens while the menu item is looked for
+
+| press | while the menu item's state is read | Result |
+| ----- | ----------------------------------- | ------ |
+| the new-smart-mailbox item, for a create | a window in which a message is written opens | `MAIL_BUSY` naming 1 open window; nothing pressed |
+| the new-viewer item, for an update with no viewer | a window in which a message is written opens | `MAIL_BUSY` naming 1 open window; nothing pressed |
+
 ##### Example: create outcomes
 
 | Mail's interface | Result |
@@ -246,7 +263,7 @@ code:
 
 
 <!-- @trace
-source: idd-763-fix3
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -291,7 +308,7 @@ code:
 ---
 ### Requirement: Select a smart mailbox in the sidebar and restore the window state
 
-Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that this row is the only selected one and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled; and, after the editor opens and before anything in it is changed, confirm that its name field shows the target name, cancelling with `UI_MISMATCH` when it does not. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label (or, when the recorded row was the target itself, its new name), and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that this row is the only selected one and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled; and, after the editor opens and before anything in it is changed, confirm that its name field shows the target name, cancelling with `UI_MISMATCH` when it does not. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label, the label taken from the reading of the sidebar on which the target is found, not from a further read of the row. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label (or, when the recorded row was the target itself, its new name), and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
 
 #### Scenario: Editor opens on another smart mailbox
 
@@ -308,6 +325,12 @@ Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in
 - **WHEN** Mail has no viewer window and the Smart Mailboxes section is collapsed
 - **THEN** the server opens a viewer window, expands the section, selects the target, performs the operation, then collapses the section and closes the window it opened
 
+##### Example: selection restored
+
+| selected before the update | Mail answers for that row's name | Result |
+| -------------------------- | -------------------------------- | ------ |
+| another smart mailbox | once per look at the sidebar | the update is saved and that row is selected again; `ui_restored: true` |
+
 ##### Example: window state after an update
 
 | before | after |
@@ -318,7 +341,7 @@ Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in
 
 
 <!-- @trace
-source: add-smart-mailboxes
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -327,7 +350,7 @@ code:
 ---
 ### Requirement: Read back the plist after every write
 
-After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. The 5 seconds are counted from the moment the editor run returns, which is after Mail's window was put back; the time that takes is not part of them. A read that comes back after the 5 seconds SHALL NOT decide the outcome: the result is then `verified: "pending"`. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"`, with `id` null for a create and the target's id for an update, and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. A stored definition that is not in the standard shape this capability writes SHALL NOT be verified: its `diff` SHALL carry a line saying so, even when every criterion equals the request. When the default button was pressed but the editor was not seen to close, the server SHALL read the plist back the same way. When the plist then holds the requested definition the result SHALL carry `verified: true`, with `panel_left_open: true` when the editor could not be closed afterwards. When the plist holds an entry that differs from the request the call SHALL fail with the editor's error, naming the smart mailbox id and every difference, telling the caller to check `list_smart_mailboxes`, and still saying what was left in Mail's windows (the editor left open, the selection or the window not restored), because a save that was not seen to complete cannot be told from a change made by something else. When nothing matching appears it SHALL fail with the editor's error and tell the caller to check `list_smart_mailboxes`. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
+After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. The 5 seconds are counted from the moment the editor run returns, which is after Mail's window was put back; the time that takes is not part of them. A read that comes back after the 5 seconds SHALL NOT decide the outcome: the result is then `verified: "pending"`. No read SHALL be started after the 5 seconds. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"`, with `id` null for a create and the target's id for an update, and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. A stored definition that is not in the standard shape this capability writes SHALL NOT be verified: its `diff` SHALL carry a line saying so, even when every criterion equals the request. When the default button was pressed but the editor was not seen to close, the server SHALL read the plist back the same way. When the plist then holds the requested definition the result SHALL carry `verified: true`, with `panel_left_open: true` when the editor could not be closed afterwards. When the plist holds an entry that differs from the request the call SHALL fail with the editor's error, naming the smart mailbox id and every difference, telling the caller to check `list_smart_mailboxes`, and still saying what was left in Mail's windows (the editor left open, the selection or the window not restored), because a save that was not seen to complete cannot be told from a change made by something else. When nothing matching appears it SHALL fail with the editor's error and tell the caller to check `list_smart_mailboxes`. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
 
 #### Scenario: Stored definition differs
 
@@ -359,6 +382,7 @@ After confirming the editor, the server SHALL poll the plist every 0.25 seconds 
 | the requested criteria in a non-standard shape | not verified; the `diff` has a line about the shape |
 | the requested definition, from a first read that takes 6 seconds | `verified: "pending"` |
 | the requested definition, from a first read that takes 1 second | `verified: true` |
+| nothing new, from a first read that takes 4.9 seconds | `verified: "pending"` after 1 read |
 
 #### Scenario: Unconfirmed save that differs
 
@@ -379,7 +403,7 @@ After confirming the editor, the server SHALL poll the plist every 0.25 seconds 
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -388,15 +412,15 @@ code:
 ---
 ### Requirement: List the messages of a smart mailbox
 
-`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit`, an integer from 1 to 500 with a default of 50 (any other value SHALL be refused as an invalid parameter before anything is read), and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. A date criterion "in the last N days" SHALL match a date at or after the start of the local day that lies N minus 1 days before today, a week counting as 7 days; it has no upper bound, so a date after now matches. This range is the server's reading of the criterion; what Mail shows for dates at the edges and in the future was not calibrated, and a difference there is a known limit. A text value SHALL match literally: `%`, `_` and the escape character in it SHALL each be escaped as a Unicode scalar, so that one followed by a combining mark is still escaped. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so. Every mailbox of an account that the Envelope Index holds and Mail's account list does not SHALL be excluded, because Mail does not show the messages of an account it no longer has; the tool description SHALL say so. Mailboxes of the On My Mac store, which is not an account in Mail's list, SHALL be kept. Mail's account list SHALL be read only when the Envelope Index holds a mailbox of an account other than the On My Mac store; when it holds On My Mac mailboxes only, no account's role can apply and Mail SHALL NOT be asked anything. When the list is read, an empty list SHALL NOT be taken as Mail having no accounts: like a list that cannot be read, it is not established and the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`.
+`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit`, an integer from 1 to 500 with a default of 50 (any other value SHALL be refused as an invalid parameter before anything is read), and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. A date criterion "in the last N days" SHALL match a date at or after the start of the local day that lies N minus 1 days before today, a week counting as 7 days; it has no upper bound, so a date after now matches. This range is the server's reading of the criterion; what Mail shows for dates at the edges and in the future was not calibrated, and a difference there is a known limit. A text value SHALL match literally: `%`, `_` and the escape character in it SHALL each be escaped as a Unicode scalar, so that one followed by a combining mark is still escaped. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so. Every mailbox of an account that the Envelope Index holds and Mail's account list does not SHALL be excluded, because Mail does not show the messages of an account it no longer has; the tool description SHALL say so. Mailboxes of the On My Mac store (URL scheme `local`), which is not an account in Mail's list, SHALL be kept, also when their URL carries the same id as mailboxes of an account Mail no longer lists. Mail's account list SHALL be read only when the Envelope Index holds a mailbox of an account other than the On My Mac store; when it holds On My Mac mailboxes only, no account's role can apply and Mail SHALL NOT be asked anything. When the list is read, an empty list SHALL NOT be taken as Mail having no accounts: like a list that cannot be read, it is not established and the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`.
 
 The call SHALL fail, returning no messages, with the first of these that applies, checked in this order:
 
 1. `SMART_MAILBOX_NOT_FOUND` when no smart mailbox has the `id`.
 2. `SMART_MAILBOX_NOT_EVALUABLE` when the smart mailbox is not evaluable. The message SHALL name every criterion that cannot be translated, each with its position in `criteria` and the reason, and SHALL say when the shape is not standard, next to the criteria it names when both apply. No Apple Event SHALL be sent in this case.
-3. `ENVELOPE_INDEX_UNAVAILABLE` when the Envelope Index cannot be opened, including when the connection the listing opens for itself (see below) cannot be opened.
+3. `ENVELOPE_INDEX_UNAVAILABLE` when the Envelope Index cannot be opened, including when the connection the listing opens for itself (see below) cannot be opened. Whether that connection opens SHALL be asked before the exclusions are resolved and before Mail is asked anything, so that this failure comes before the ones below.
 4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox that an applicable exclusion needs cannot be established. For each account Mail lists that has a mailbox in the Envelope Index, a needed role is established only when Mail names a mailbox for it and confirms exactly one Envelope Index mailbox as that role. Mail naming no mailbox for the role, and an index with no candidate for the named mailbox, are not established, because the name read cannot tell a missing mailbox from a failed read and the candidate search skips mailboxes it cannot verify. The account list is established only when every record Mail returns for it can be read; a list with a record that cannot be read is not established.
-5. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox row whose role was established is, when the messages are read, gone, no longer decodable, or holding another URL than the one it was classified with. A row id alone SHALL NOT be taken as the same mailbox: every row used for an exclusion SHALL carry the URL recorded when the roles were established, and the roles SHALL be established on that one read alone: the accounts, the candidates offered to Mail for each role, and the rows a confirmed path stands for all come from it, so that the URL checked again when the messages are read is the URL a role was proved with. A mailbox URL that holds a NUL SHALL NOT be read as the text before the NUL: its row is not classified.
+5. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox row whose role was established is, when the messages are read, gone, no longer decodable, or holding another URL than the one it was classified with. A row id alone SHALL NOT be taken as the same mailbox: every row used for an exclusion SHALL carry the URL recorded when the roles were established, and the roles SHALL be established on that one read alone: the accounts, the candidates offered to Mail for each role, and the rows a confirmed path stands for all come from it, so that the URL checked again when the messages are read is the URL a role was proved with. A mailbox URL whose stored bytes hold a NUL or are not valid UTF-8 SHALL NOT be read as shortened or repaired text: its row is not classified. The URL read again SHALL be compared with the recorded one as stored, code unit by code unit: another spelling of the same characters is another URL.
 6. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a message matching the criteria is in a mailbox whose junk, trash or sent role was not established: a mailbox row whose URL cannot be decoded, a message with no mailbox row, or a message with no mailbox at all. The count SHALL be taken over the criteria alone, without the exclusions, and the message SHALL give the number of such messages. A message in such a mailbox that does not match the criteria SHALL NOT cause this failure.
 7. The query's own error, stating that no messages were returned, when a read fails or SQLite refuses to bind a value.
 
@@ -478,6 +502,7 @@ A smart mailbox id written to the diagnostics log SHALL have its control charact
 | has a record with an empty account name | a mailbox of an account | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
 | has an empty record between two records, or before the first | a mailbox of an account | the list is not taken as read |
 | cannot be read, and the index holds On My Mac mailboxes only | the Outbox of the On My Mac store | returned; Mail is asked nothing |
+| lists the other accounts only | a `local` mailbox whose URL carries the id of an account the list lacks | returned; the remote mailbox with that id is left out |
 
 ##### Example: classified mailbox changed
 
@@ -489,6 +514,8 @@ A smart mailbox id written to the diagnostics log SHALL have its control charact
 | the junk row, used for the exclusion without a recorded URL | unchanged | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
 | the junk row, renamed while Mail confirms the roles, with a new row taking the junk URL | renamed | the role stays on the row it was proved for: `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
 | a row whose URL is the inbox URL, a NUL and three more characters | holds a matching message | not classified: `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 matching message |
+| a row whose URL bytes are not valid UTF-8, with a NUL after them or without one | any | not classified |
+| a row classified under one spelling of an accented path | holds the other spelling of the same characters | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
 
 ##### Example: value SQLite cannot bind
 
@@ -526,6 +553,7 @@ A smart mailbox id written to the diagnostics log SHALL have its control charact
 | ------------------------------ | ------- |
 | has a transaction open | the listing returns its messages; that transaction is still open afterwards |
 | is open, but the index file is gone when the listing opens its own | the listing fails as index unavailable, not as a query error |
+| is open, the index file is gone, and Mail's account list cannot be read | index unavailable; Mail is asked nothing |
 
 ##### Example: id in the diagnostics log
 
@@ -536,7 +564,7 @@ A smart mailbox id written to the diagnostics log SHALL have its control charact
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -573,7 +601,7 @@ code:
 
 When reading a smart mailbox from the plist, the server SHALL NOT drop or reinterpret an entry it cannot read as a criterion. An entry of the user criteria that is not a dictionary SHALL be listed as a criterion with `field: null` and null raw values. A `Qualifier` or `Expression` that is present with a type other than string SHALL make its criterion raw; only an absent `Qualifier` SHALL mean the default qualifier. A stored text value containing a control character SHALL make its criterion raw, because the editor cannot hold it. An entry of `MailboxCriteria` that is not a dictionary, and an outer predicate other than the ones the standard shape has, SHALL be listed after the user criteria. In each of these cases the smart mailbox SHALL be `editable: false`.
 
-An exclusion (`NotInJunkMailbox`, `NotInTrashMailbox`, `NotInASpecialMailbox` of type 3) and the user-criteria wrapper SHALL count as such only in the shape Mail writes: the fields `Header`, `CriterionUniqueId` and `Name` as strings, plus `SpecialMailboxType` as an integer on the sent exclusion, and `AllCriteriaMustBeSatisfied` as a boolean and `Criteria` as a list on the wrapper. One with any other field, or a field of another type, SHALL be listed as a raw criterion and SHALL NOT switch an include option; such a wrapper SHALL be listed raw as a whole, and neither its criteria nor its match flag SHALL be read out of it. Each exclusion counts once: a second one of the same kind SHALL be listed raw. The wrapper is opened only when there is exactly one: with none, or with several, each wrapper SHALL be listed raw as a whole, because merging several would lose which criteria belong together and how each list is matched. `MailboxCriteria` that is not a list SHALL be listed as one entry that cannot be read, not as no criteria. A criterion SHALL likewise hold only the fields of its kind. A plist boolean SHALL NOT be read as a number, nor a number as a boolean. A stored text value that is blank SHALL make its criterion raw. An unread count in the local properties that is not a plist integer SHALL count as absent.
+An exclusion (`NotInJunkMailbox`, `NotInTrashMailbox`, `NotInASpecialMailbox` of type 3) and the user-criteria wrapper SHALL count as such only in the shape Mail writes: the fields `Header`, `CriterionUniqueId` and `Name` as strings, plus `SpecialMailboxType` as an integer on the sent exclusion, and `AllCriteriaMustBeSatisfied` as a boolean and `Criteria` as a list on the wrapper. One with any other field, or a field of another type, SHALL be listed as a raw criterion and SHALL NOT switch an include option; such a wrapper SHALL be listed raw as a whole, and neither its criteria nor its match flag SHALL be read out of it. Each exclusion counts once: a second one of the same kind SHALL be listed raw. The wrapper is opened only when exactly one entry presents itself as the wrapper (a `Compound` entry with the wrapper's name) and that one has the shape above: with none, with several, or with a well-formed one beside a malformed namesake, each SHALL be listed raw as a whole, because merging several would lose which criteria belong together and how each list is matched. `MailboxCriteria` that is not a list SHALL be listed as one entry that cannot be read, not as no criteria. A criterion SHALL likewise hold only the fields of its kind. A plist boolean SHALL NOT be read as a number, nor a number as a boolean. A stored text value that is blank SHALL make its criterion raw. An unread count in the local properties that is not a plist integer SHALL count as absent.
 
 The store as a whole SHALL be refused with `SMART_MAILBOX_STORE_UNREADABLE` when two smart mailboxes share one id, when an entry is not a dictionary, when an entry with criteria has no id or no name, when an entry has neither criteria nor children (it is not shown to be a folder), or when an entry's children are not a list: an id is how every tool names a smart mailbox, and a listing with a hole would pass for the whole store.
 
@@ -605,6 +633,7 @@ The store as a whole SHALL be refused with `SMART_MAILBOX_STORE_UNREADABLE` when
 | two wrappers, one matching all and one matching any | not editable; two raw `Compound` entries, no criterion read out of either |
 | `MailboxCriteria` that is a string | not standard, not editable; one raw entry with null header |
 | a wrapper with an `Expression` | not editable |
+| a well-formed wrapper and a second one whose match flag is the number 1 | not editable; two raw `Compound` entries, no criterion read out of either |
 
 ##### Example: plist scalar types
 
@@ -628,7 +657,7 @@ The store as a whole SHALL be refused with `SMART_MAILBOX_STORE_UNREADABLE` when
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -639,7 +668,7 @@ code:
 
 While filling the editor the server SHALL act only on the viewer window in which it selected the target and on the editor panel it found after pressing the menu item, each compared by Accessibility element identity. Once the panel is bound, whether Mail still shows it SHALL be decided by looking for that element among Mail's windows and their sheets, without reading an identifier.
 
-Before opening a viewer window the server SHALL read Mail's windows and their identifiers; when Mail does not answer, the call SHALL fail with `UI_NOT_FOUND` and no menu item SHALL be pressed. That read SHALL be the last look before the press, and a viewer found on it SHALL be used: no second one is opened beside it. After pressing the new-viewer menu item it SHALL read the viewers again half a second after the first one appears. Exactly one viewer is taken as the one this call opened. With more than one, none SHALL be used or closed, the call SHALL fail with `UI_NOT_FOUND` and the result SHALL carry `ui_restored: false`. A viewer that was asked for and never identified, because it appeared after the wait, SHALL also end in `ui_restored: false`. The server SHALL close only a viewer it identified as its own.
+Before opening a viewer window the server SHALL read Mail's windows and their identifiers; when Mail does not answer, the call SHALL fail with `UI_NOT_FOUND` and no menu item SHALL be pressed. The last read before the new-viewer press SHALL be of Mail's windows, made after the menu item was found and seen enabled, and a viewer found on it SHALL be used: the item is then not pressed, and no second viewer is opened beside it. After pressing the new-viewer menu item it SHALL read the viewers again half a second after the first one appears. Exactly one viewer is taken as the one this call opened. With more than one, none SHALL be used or closed, the call SHALL fail with `UI_NOT_FOUND` and the result SHALL carry `ui_restored: false`. A viewer that was asked for and never identified, because it appeared after the wait, SHALL also end in `ui_restored: false`. The server SHALL close only a viewer it identified as its own.
 
 Element identity does not say who opened a window. A single viewer, or a single editor panel, that appears after the server's press is taken as the call's own; a window the user opens in that moment, while Mail ignores the server's press, cannot be told apart. This limit is accepted.
 
@@ -663,8 +692,8 @@ When the panel it bound is no longer present, the server SHALL NOT fill or confi
 | the editor panel is replaced by another one while it is being filled | default button not pressed, nothing saved, `UI_NOT_FOUND` |
 | a viewer of the user's appears together with the one the server asked for | `UI_NOT_FOUND` naming 2 viewer windows; neither is closed, the editor is not opened, `ui_restored: false` |
 | the viewer the server asked for appears 12 seconds after the press | `UI_NOT_FOUND`; nothing is closed, `ui_restored: false` |
-| a viewer of the user's is there on the last look before the new-viewer press | that viewer is used; no viewer is opened, none is closed |
-| the editor closes a moment after it opened, before its rows were read | `UI_NOT_FOUND`, default button not pressed |
+| a viewer of the user's is there on the last look before the new-viewer press | that viewer is used and the update is saved in it; no viewer is opened, none is closed |
+| the editor closes a moment after it opened, before any of its criterion rows showed | `UI_NOT_FOUND`, default button not pressed |
 
 ##### Example: unreadable window contents
 
@@ -677,7 +706,7 @@ When the panel it bound is no longer present, the server SHALL NOT fill or confi
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -700,6 +729,8 @@ Immediately before pressing the editor's default button, the server SHALL, for a
 
 ##### Example: target changed before confirming
 
+The check is the one the tool makes: it reads the store again and compares the target with what was read before the editor opened.
+
 | store when checked | Result |
 | ------------------ | ------ |
 | the target as read before the editor opened | the default button is pressed |
@@ -715,10 +746,11 @@ Immediately before pressing the editor's default button, the server SHALL, for a
 | ---------- | -------------------------------- | ------ |
 | 90 seconds | 120 seconds | default button not pressed, nothing saved, editor cancelled, the failure says `within 90 seconds` |
 | 90 seconds | 120 seconds on its second read, after the store check | default button not pressed, nothing saved, the failure says `within 90 seconds` |
+| 90 seconds | no time; the store check takes 200 seconds and the editor is gone after it | default button not pressed; the failure says `within 90 seconds`, not that the editor is gone |
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -818,7 +850,7 @@ code:
 ---
 ### Requirement: Treat a read Mail does not answer as unknown
 
-Inside the editor and the sidebar, a read Mail does not answer SHALL NOT be taken as "not there". The children of the editor and of its criterion area, and the role of each of them, SHALL be readable for the criterion rows to be counted; a control that does not tell its role SHALL stop the run with `UI_MISMATCH`, because skipping it could leave an old criterion row uncounted. A checkbox or a menu entry that does not tell its title SHALL NOT be passed over when the wanted one is looked for. The titles of a menu's entries SHALL be read once, while the menu is open, and the match and the press SHALL use that one reading; Mail may stop answering for the entries when the menu closes. A menu item that does not tell whether it is enabled SHALL NOT be pressed; this holds for the entries of a popup menu as for the items of the menu bar, and the state SHALL be the last thing read before the press. A popup's menu SHALL count as closed only when the popup was read and shows none; a menu that is open but does not list its entries SHALL be waited for, not pressed again. A popup, text field or checkbox whose current value cannot be read SHALL NOT be operated, because whether it later "still shows its old value" could not be told. The Smart Mailboxes section SHALL tell whether it is expanded before the server expands it; when it does not, the call SHALL fail with `UI_NOT_FOUND` and the section SHALL be left as it is. A sidebar row that does not tell whether it is selected SHALL leave the previous selection unrecorded and SHALL NOT count as unselected when the target's selection is checked. Before the target row is chosen, every sidebar row SHALL tell its level, and every section row and every row directly inside the Smart Mailboxes section its name; otherwise the call SHALL fail with `UI_NOT_FOUND` and nothing SHALL be selected, because a row that does not answer could be the target's namesake. The section and the target SHALL be found on that same reading of levels and names, not on a second one. When restoring, the server SHALL collapse the section only when the section says it is expanded; when it does not answer, nothing is written and the result carries `ui_restored: false`.
+Inside the editor and the sidebar, a read Mail does not answer SHALL NOT be taken as "not there". The children of the editor and of its criterion area, and the role of each of them, SHALL be readable for the criterion rows to be counted; a control that does not tell its role SHALL stop the run with `UI_MISMATCH`, because skipping it could leave an old criterion row uncounted. A checkbox or a menu entry that does not tell its title SHALL NOT be passed over when the wanted one is looked for. The titles of a menu's entries SHALL be read once, while the menu is open, and the match and the press SHALL use that one reading; Mail may stop answering for the entries when the menu closes. A menu item that does not tell whether it is enabled SHALL NOT be pressed; this holds for the entries of a popup menu as for the items of the menu bar. For an entry of a popup menu the state SHALL be the last thing read before the press; for a menu bar item that opens a window or the editor, Mail's windows are read once more after it, as the create requirement orders. A popup's menu SHALL count as closed only when the popup was read and shows none, or when every popup of the editor was read and that popup is no longer among them: choosing a field makes Mail replace the row's controls, and a popup Mail removed has no menu. A reading of the editor's popups that fails says nothing. No popup SHALL be pressed, on a first attempt as on a later one, while a menu the server opened earlier is not known to be closed; a menu that is open but does not list its entries SHALL be waited for, not pressed again. A popup, text field or checkbox whose current value cannot be read SHALL NOT be operated, because whether it later "still shows its old value" could not be told; this includes the popup whose menu is opened to recognise the interface language. The Smart Mailboxes section SHALL tell whether it is expanded before the server expands it; when it does not, the call SHALL fail with `UI_NOT_FOUND` and the section SHALL be left as it is. A sidebar row that does not tell whether it is selected SHALL leave the previous selection unrecorded and SHALL NOT count as unselected when the target's selection is checked. Before the target row is chosen, every sidebar row SHALL tell its level, and every section row and every row directly inside the Smart Mailboxes section its name; otherwise the call SHALL fail with `UI_NOT_FOUND` and nothing SHALL be selected, because a row that does not answer could be the target's namesake. The section and the target SHALL be found on that same reading of levels and names, not on a second one. When restoring, the server SHALL collapse the section only when the section says it is expanded; when it does not answer, nothing is written and the result carries `ui_restored: false`.
 
 #### Scenario: Criterion control without a role
 
@@ -838,6 +870,13 @@ Inside the editor and the sidebar, a read Mail does not answer SHALL NOT be take
 | whether a menu item is enabled | `UI_NOT_FOUND`, nothing pressed, neither the editor item nor the new-viewer item |
 | whether the entries of a popup menu are enabled | `UI_NOT_FOUND`, no entry chosen, cancelled, default button not pressed |
 | the entries of a popup menu, once that menu has closed | no effect: the smart mailbox is saved as requested |
+| the current value of the popup buttons | `UI_NOT_FOUND` while the interface language is recognised; no menu opened |
+
+##### Example: menu that does not close
+
+| the menu opened to recognise the language | Result |
+| ----------------------------------------- | ------ |
+| stays open when it is cancelled | `UI_NOT_FOUND` saying a menu could not be closed; no popup is pressed over it, no entry chosen, nothing saved |
 
 ##### Example: unreadable sidebar state
 
@@ -850,7 +889,7 @@ Inside the editor and the sidebar, a read Mail does not answer SHALL NOT be take
 
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
@@ -874,16 +913,17 @@ The following are known and accepted, and are not defects of this capability. Th
 11. The criterion controls are grouped into rows by their position; a control between two rows is not counted (tracked in #811).
 12. When Mail's window is put back, the Smart Mailboxes section is found again by its title, not by the row that was expanded.
 13. While the editor is being filled, the other tools that talk to Mail through AppleScript wait for it, as they do for `compose_email` and `create_draft`: two flows driving Mail's windows at once would interfere.
+14. The look at Mail's windows and the press that follows it are two separate Accessibility calls. A window that opens after that look and before the press is not seen.
 
 #### Scenario: A limit is not reported as a failure
 
 - **WHEN** the server opens a viewer window and exactly one viewer window appears
 - **THEN** the server uses and later closes that window as its own
 
-No executable check: the list states what the capability does not promise; each item is either covered by the Example of the requirement it belongs to (items 1 to 3, 12 and 13) or tracked in the issue it names (items 4 to 11).
+No executable check: the list states what the capability does not promise; each item is either covered by the Example of the requirement it belongs to (items 1 to 3 and 12 to 14) or tracked in the issue it names (items 4 to 11).
 
 <!-- @trace
-source: idd-763-fix4
+source: idd-763-fix5
 updated: 2026-12-17
 code:
   - .spectra.yaml
