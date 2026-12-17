@@ -176,6 +176,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.total, 0)
     }
 
+    // spec-example: smart-mailboxes / limit values
     func testLimitOutsideOneToFiveHundredOrNotAnIntegerIsRefused() async throws {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
@@ -339,6 +340,14 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED: 1 matching message is in a mailbox"), message)
         XCTAssertTrue(message.hasSuffix("so nothing was returned."), message)
         XCTAssertEqual(mail.other.count, 0)
+    }
+
+    /// An id written to the log carries no control characters and is cut short.
+    // spec-example: smart-mailboxes / id in the diagnostics log
+    func testAnIdIsWrittenToTheLogWithoutControlCharacters() {
+        XCTAssertEqual(SmartMailboxMessages.forLog("A\nB\u{1B}[0m\u{0}C"), "AB[0mC")
+        XCTAssertEqual(SmartMailboxMessages.forLog(String(repeating: "x", count: 200)).count, 64)
+        XCTAssertEqual(SmartMailboxMessages.forLog("60BF0A8E-4805"), "60BF0A8E-4805")
     }
 
     /// With only On My Mac mailboxes in the index there is no account whose roles could apply:

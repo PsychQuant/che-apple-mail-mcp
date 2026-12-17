@@ -94,6 +94,12 @@ struct SmartMailboxMessages {
     /// 4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`: the junk / trash / sent mailboxes could not
     ///    be established.
     /// 5. The SQLite query itself failed.
+    /// An id as it is written to the diagnostics log: the id comes from a plist and is only
+    /// known to be a non-empty string, so control characters are dropped and it is cut at 64.
+    static func forLog(_ id: String) -> String {
+        String(String.UnicodeScalarView(id.unicodeScalars.filter { $0.properties.generalCategory != .control }).prefix(64))
+    }
+
     func run(id: String, limit: Int) async throws -> [String: Any] {
         guard let mailbox = try store.list().map(\.mailbox).first(where: { $0.id == id }) else {
             throw SmartMailboxToolError(code: SmartMailboxToolError.notFound,
@@ -109,7 +115,7 @@ struct SmartMailboxMessages {
                     + ". The messages of this smart mailbox cannot be listed by this version; Mail shows them in its window.")
         }
         guard let reader else {
-            Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index is not available for smart mailbox \(id); "
+            Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index is not available for smart mailbox \(Self.forLog(id)); "
                 + "no messages were returned\n")
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.envelopeIndexUnavailable,
@@ -121,7 +127,7 @@ struct SmartMailboxMessages {
         case .unresolved(let why):
             // The reason can name an account, a mailbox or Mail's own error text; it goes to the
             // caller in the tool error and is not copied into the log.
-            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved; "
+            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(Self.forLog(id)) unresolved; "
                 + "no messages were returned\n")
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.exclusionsUnresolved,
@@ -138,14 +144,14 @@ struct SmartMailboxMessages {
             let why = error.localizedDescription
             // The reason can name an account, a mailbox or Mail's own error text; it goes to the
             // caller in the tool error and is not copied into the log.
-            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved; "
+            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(Self.forLog(id)) unresolved; "
                 + "no messages were returned\n")
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.exclusionsUnresolved,
                 detail: "\(why). Listing without the exclusion could include junk, trash or sent messages "
                     + "Mail does not show in this smart mailbox, so nothing was returned.")
         } catch {
-            Diagnostics.emit("SQLite list_smart_mailbox_messages failed for smart mailbox \(id): "
+            Diagnostics.emit("SQLite list_smart_mailbox_messages failed for smart mailbox \(Self.forLog(id)): "
                 + "\(error.localizedDescription); no messages were returned\n")
             throw MailError.operationFailed(
                 "SQLite evaluation of smart mailbox \(id) failed: \(error.localizedDescription); no messages were returned.")

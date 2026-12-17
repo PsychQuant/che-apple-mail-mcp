@@ -79,6 +79,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     title or the sidebar section does not answer. After a create that ended
     without its entry showing, another create of that name fails with
     `SMART_MAILBOX_WRITE_UNCONFIRMED` until Mail's store shows it.
+  - Third round. The message listing opens a connection of its own for its
+    transaction (the shared one failed a second listing running beside it),
+    and every excluded mailbox row has to carry the URL it was classified
+    with. The editor driver checks Mail's windows again immediately before
+    each press that opens something, presses a menu item only when Mail says
+    it is enabled, reads menu titles once, and treats a third value in a
+    popup like one in a text field. The spec now names, as a closed list, the
+    limits this version accepts.
   - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
     most of a large mail store can keep Mail busy for minutes when such a smart
     mailbox is changed repeatedly (seen at about 100,000 messages).

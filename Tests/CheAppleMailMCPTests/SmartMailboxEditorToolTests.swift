@@ -472,6 +472,23 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(try storedIds(), ["OLD-1", "NEW-1"], "the smart mailbox is kept")
     }
 
+    /// The scenario's own case: the second criterion is stored with another qualifier.
+    // spec-example: smart-mailboxes / Stored definition differs
+    func testCreateMismatchNamesAStoredQualifierThatDiffers() async throws {
+        try writeStore([existing])
+        let requested: [Value] = [attachment, .object(["field": .string("subject"), "qualifier": .string("contains"), "value": .string("x")])]
+        let stored: [[String: Any]] = [["Header": "ContainsAttachments"], ["Header": "subject", "Qualifier": "BeginsWith", "Expression": "x"]]
+        let control = Control()
+        control.reply = { _ in
+            try self.writeStore([self.existing, SmartMailboxFixtures.plistEntry(id: "NEW-1", name: "測試-763-a", criteria: stored)])
+            return Self.report()
+        }
+        let result = try await editor(control).run(update: false, arguments: arguments(criteria: requested))
+        XCTAssertEqual(result["verified"] as? Bool, false)
+        XCTAssertEqual(result["diff"] as? [String], ["criteria[1]: requested subject contains \"x\", stored subject begins_with \"x\""])
+        XCTAssertEqual(try storedIds(), ["OLD-1", "NEW-1"], "the smart mailbox is kept")
+    }
+
     // spec-example: smart-mailboxes / Plist not updated within the limit
     func testCreatePendingWhenThePlistDoesNotChange() async throws {
         try writeStore([existing])

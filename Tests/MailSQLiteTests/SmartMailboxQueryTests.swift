@@ -519,6 +519,7 @@ final class SmartMailboxQueryTests: XCTestCase {
 
     // MARK: - in_last (calendar days in the given time zone)
 
+    // spec-example: smart-mailboxes / relative date range
     func testDateReceivedInLastDaysUsesTheLocalDayBoundary() throws {
         // Cutoff for 3 days at 2026-11-23 10:00 +08:00 is 2026-11-21 00:00 +08:00 = 1795190400.
         let reader = try makeReader([
@@ -530,6 +531,15 @@ final class SmartMailboxQueryTests: XCTestCase {
         XCTAssertEqual(try ids(reader, [.inLast(.dateReceived, amount: 3, unit: .days)]), [1, 2])
     }
 
+    /// The range has a lower bound only: a date after now is inside it.
+    // spec-example: smart-mailboxes / relative date range
+    func testAFutureDateIsInsideTheRange() throws {
+        // `now` is 2026-11-23 10:00 +08:00 = 1795399200; one day later is 1795485600.
+        let reader = try makeReader([Row(id: 1, received: 1_795_485_600), Row(id: 2, received: 1_795_363_199)])
+        XCTAssertEqual(try ids(reader, [.inLast(.dateReceived, amount: 1, unit: .days)]), [1])
+    }
+
+    // spec-example: smart-mailboxes / relative date range
     func testDateReceivedInLastOneDayIsToday() throws {
         // Start of 2026-11-23 +08:00 = 1795363200.
         let reader = try makeReader([
