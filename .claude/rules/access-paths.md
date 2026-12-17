@@ -3,7 +3,7 @@
 ## 規則
 
 這個 server 碰到郵件資料的方式只有下列五條路徑。討論、issue、spec、design 與 commit 訊息裡，
-用「Path N」指稱做法，不要每次重新描述。這是封閉列舉，**只有這五條，不得依性質相似類推第六條**；
+用「Path N」指稱做法，不要每次重新描述。這是封閉列舉，**只有這五條（Path 2 再分 2a 與 2b），不得依性質相似類推第六條**；
 出現放不進任何一條的做法時，先改本檔再實作。
 「碰到什麼」這一欄同樣是封閉列舉：一條路徑用到表上沒列的來源（例如 Path 0 讀到一種新的本機檔案），
 也先補進本檔再實作。既有的做法若發現沒列在表上或下一節，在發現的那個改動裡就補上，不留到之後。
@@ -12,9 +12,12 @@
 |---|---|---|---|
 | **0** | 直接讀寫本機底層 | Envelope Index（SQLite）、`.emlx`、Mail 的附件快取（`Attachments/<rowid>/<部分>/`）、Mail 的 plist | Full Disk Access |
 | **1** | Mail 的 AppleScript 字典 | 送 Apple Event 給 Mail，由 Mail 自己讀寫 | Automation |
-| **2** | 操作 Mail 的介面 | 經 System Events 與 Accessibility 按選單、填欄位、貼上 | Accessibility ＋ Automation |
+| **2a** | 操作 Mail 的介面，直接呼叫輔助使用 API | 用 Swift 的 `AXUIElement` 拿住控制項本身，讀值、設值、執行它提供的動作 | Accessibility |
+| **2b** | 操作 Mail 的介面，經 System Events | 用 AppleScript 請 System Events 按選單、填欄位、貼上、送按鍵 | Accessibility ＋ Automation |
 | **3** | 交給系統開啟 | `mailto:` 經 LaunchServices，開出 Mail 的撰寫視窗 | 無 |
 | **4** | 不經 Mail、直接對伺服器 | IMAP 與 SMTP 連線 | 伺服器自己的 keychain 項目、網路 |
+
+只寫「Path 2」時指 2a 與 2b 兩者。
 
 編號由近到遠：Path 0 離本機資料最近，Path 4 完全不經過這台機器上的 Mail。編號不是優先順序，
 選哪一條看下面兩節。
@@ -36,7 +39,9 @@
   - 直接寫入草稿之後，觸發 Mail 上傳的已讀切換也是 Path 1。
   - 附件：Path 0 取不到時，`save_attachment` 退回 Mail 的 `save`；`download_if_missing` 請 Mail
     抓整封信再重試（#272）。
-- **Path 2**
+- **Path 2a**
+  - 目前沒有任何工具使用。第一個候選是下面兩個智慧型信箱工具（#763）。
+- **Path 2b**
   - 寫信：`compose_email`、`create_draft`、`update_draft`、`reply_email`、`forward_email` 的內文都由
     Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
   - 智慧型信箱：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯視窗（#763）。
@@ -71,6 +76,27 @@
   寫進 `r-must-direct-db.md`，不得拿現有那一處當前例。
 - **Path 4 只限設定過的帳號**，而且沒有退回其他路徑的後路（`direct-transport.md`）。
 
+## Path 2a 與 2b 的差別
+
+兩者操作的都是 Mail 的介面，差在怎麼指到控制項、經過誰。**2a 取代的是 2b，不是 Path 1**：字典裡
+有對應動作的事仍走 Path 1，那是請 Mail 自己做，不依賴畫面長什麼樣子。
+
+| | 2a（`AXUIElement`） | 2b（System Events） |
+|---|---|---|
+| 指到控制項 | 拿住控制項本身，可核對是不是同一個、屬於哪個程式 | 每次用「第幾個視窗的第幾個面板」重找 |
+| 視窗順序改變 | 參照不跟著變 | 可能指錯或找不到（#763，2026-11-27 與 12-17 實測） |
+| 經過的程式 | 直接問 Mail | 先問 System Events，再由它問 Mail |
+
+**新寫的 Path 2 流程先用 2a**；2a 做不到的步驟才用 2b，並在該處註明原因。既有的寫信流程不因此改寫。
+
+還不知道的事，不得當成 2a 的優點寫進說明或 spec，要先實測：
+
+- Mail 留在背景時能不能完成操作。已知 2b 在背景按「新增智慧型信箱」不會開出面板；2a 沒有測過。
+- 比 2b 快多少。
+
+參考的實作是 `che-msg` 的 `che-line-mcp`。它的 `line-background` 在 LINE 留在背景時用這組 API，但只讀取、
+不選取；需要選取的 `line-capture` 仍要求 LINE 在前景。所以它不能證明背景選取可行。
+
 ## 每條路徑壞掉時的樣子
 
 選路徑時把失敗的方式一起算進去：
@@ -95,6 +121,8 @@ Path 2 的每一步都要讀回比對，失敗時取消並還原畫面；它的�
 每次討論都要重新描述一次，容易把「用 AppleScript」說成一件事，實際上 Path 1（問 Mail）與
 Path 2（操作介面）的代價差很多。維護者在 2026-11-24 討論 #763 的列信做法時提出要分成幾條路徑，
 並指定 Path 0 是直接修改底層；其餘四條的分法由實作者依現有做法擬定，維護者同意。
+2026-12-17 看過 LINE MCP 的做法後，維護者提出應該多一條比 AppleScript 更底層的路徑；因為編號已被 README、
+測試與 #777 的文件引用，實作者把它寫成 2a，不另編新號。
 2026-12-05 處理 #774 時發現 Path 0 的「碰到什麼」漏列附件快取，`save_attachment` 與 `list_attachments`
 也沒有列在上一節，討論時一度把讀快取說成一條新路徑。維護者要求從 Path 0 開始逐條對照、漏掉的補進來，
 並把「漏列要補」寫成規則。分法不變：附件快取的權限與失敗方式都和 Path 0 相同。
