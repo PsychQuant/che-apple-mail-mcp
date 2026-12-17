@@ -45,6 +45,7 @@
 - move_email / copy_email / delete_email
 - create/delete mailbox / rule
 - check_for_new_mail / synchronize_account
+- create_smart_mailbox / update_smart_mailbox(經 Mail 自己的編輯視窗,以 Accessibility 操作;絕不直接寫入 plist,#763)
 
 ### 不經 Mail 寫到伺服器的 send_draft(#742)與 append_draft(#744)不是這裡的例外
 

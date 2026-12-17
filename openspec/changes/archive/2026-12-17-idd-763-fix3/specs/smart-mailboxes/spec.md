@@ -1,0 +1,409 @@
+## ADDED Requirements
+
+### Requirement: Limits this version accepts
+
+The following are known and accepted, and are not defects of this capability. The list is closed: a limit is accepted only when it is named here.
+
+1. Element identity does not say who opened a window. A single viewer window, or a single editor panel, that appears after the server's press is taken as the call's own.
+2. The write gate and the note about an unconfirmed create cover one server process. A write made by another process, or by the user in Mail, is outside them.
+3. The range of an "in the last N days" criterion was not calibrated against what Mail shows at its edges and for dates after now.
+4. A call cancelled while it waits for the write gate still runs (tracked in #804).
+5. The read-back compares text by canonical equivalence, the SQLite evaluation by Unicode scalars (tracked in #805).
+6. The editor's time limit is measured with the wall clock (tracked in #806).
+
+#### Scenario: A limit is not reported as a failure
+
+- **WHEN** the server opens a viewer window and exactly one viewer window appears
+- **THEN** the server uses and later closes that window as its own
+
+No executable check: the list states what the capability does not promise; each item is either covered by the Example of the requirement it belongs to (items 1 to 3) or tracked in the issue it names (items 4 to 6).
+
+## MODIFIED Requirements
+
+### Requirement: List the messages of a smart mailbox
+
+`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit`, an integer from 1 to 500 with a default of 50 (any other value SHALL be refused as an invalid parameter before anything is read), and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. A date criterion "in the last N days" SHALL match a date at or after the start of the local day that lies N minus 1 days before today, a week counting as 7 days; it has no upper bound, so a date after now matches. This range is the server's reading of the criterion; what Mail shows for dates at the edges and in the future was not calibrated, and a difference there is a known limit. A text value SHALL match literally: `%`, `_` and the escape character in it SHALL each be escaped as a Unicode scalar, so that one followed by a combining mark is still escaped. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so. Every mailbox of an account that the Envelope Index holds and Mail's account list does not SHALL be excluded, because Mail does not show the messages of an account it no longer has; the tool description SHALL say so. Mailboxes of the On My Mac store, which is not an account in Mail's list, SHALL be kept. Mail's account list SHALL be read only when the Envelope Index holds a mailbox of an account other than the On My Mac store; when it holds On My Mac mailboxes only, no account's role can apply and Mail SHALL NOT be asked anything. When the list is read, an empty list SHALL NOT be taken as Mail having no accounts: like a list that cannot be read, it is not established and the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`.
+
+The call SHALL fail, returning no messages, with the first of these that applies, checked in this order:
+
+1. `SMART_MAILBOX_NOT_FOUND` when no smart mailbox has the `id`.
+2. `SMART_MAILBOX_NOT_EVALUABLE` when the smart mailbox is not evaluable. The message SHALL name every criterion that cannot be translated, each with its position in `criteria` and the reason, and SHALL say when the shape is not standard, next to the criteria it names when both apply. No Apple Event SHALL be sent in this case.
+3. `ENVELOPE_INDEX_UNAVAILABLE` when the Envelope Index cannot be opened.
+4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox that an applicable exclusion needs cannot be established. For each account Mail lists that has a mailbox in the Envelope Index, a needed role is established only when Mail names a mailbox for it and confirms exactly one Envelope Index mailbox as that role. Mail naming no mailbox for the role, and an index with no candidate for the named mailbox, are not established, because the name read cannot tell a missing mailbox from a failed read and the candidate search skips mailboxes it cannot verify. The account list is established only when every record Mail returns for it can be read; a list with a record that cannot be read is not established.
+5. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox row whose role was established is, when the messages are read, gone, no longer decodable, or holding another URL than the one it was classified with. A row id alone SHALL NOT be taken as the same mailbox: every row used for an exclusion SHALL carry the URL recorded when the roles were established, and a row the role resolution finds that was not in that read SHALL make the exclusions unresolved.
+6. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a message matching the criteria is in a mailbox whose junk, trash or sent role was not established: a mailbox row whose URL cannot be decoded, a message with no mailbox row, or a message with no mailbox at all. The count SHALL be taken over the criteria alone, without the exclusions, and the message SHALL give the number of such messages. A message in such a mailbox that does not match the criteria SHALL NOT cause this failure.
+7. The query's own error, stating that no messages were returned, when a read fails or SQLite refuses to bind a value.
+
+The checks of steps 5 and 6 and the read of the messages SHALL run in one SQLite read transaction, so that they see the same state of the index. That transaction SHALL run on a connection opened for the call: the connection the server's other requests share SHALL NOT carry it, because a second listing would fail on it and other reads would be taken into its snapshot.
+
+A smart mailbox id written to the diagnostics log SHALL have its control characters removed and SHALL be cut at 64 characters; the id comes from the plist and is only known to be a non-empty string.
+
+#### Scenario: Entire-message criterion is refused
+
+- **WHEN** the smart mailbox has the criteria `from contains` and `entire_message contains`, in that order
+- **THEN** the call fails with `SMART_MAILBOX_NOT_EVALUABLE`, the message names `criteria[1]` and `entire_message`, and no Apple Event is sent
+
+#### Scenario: Every untranslatable criterion is named
+
+- **WHEN** the smart mailbox has an `entire_message` criterion at position 0 and a criterion with the raw header `FlaggedStatus` at position 2
+- **THEN** the message of the `SMART_MAILBOX_NOT_EVALUABLE` failure names both `criteria[0]` and `criteria[2]`
+
+#### Scenario: Exclusion mailboxes cannot be established
+
+- **WHEN** every criterion is translatable and Mail does not confirm the junk mailbox of an account
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` and returns no messages
+
+#### Scenario: Mail names no junk mailbox
+
+- **WHEN** every criterion is translatable and Mail returns no junk mailbox name for an account
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, the message names the account and the junk role, and no messages are returned
+
+#### Scenario: Named junk mailbox with no candidate
+
+- **WHEN** every criterion is translatable, Mail names the junk mailbox of an account `Spam`, and no Envelope Index mailbox of that account has `Spam` as its name
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, the message names the junk role and `Spam`, and no messages are returned
+
+##### Example: evaluation outcome
+
+| Criteria | Exclusion mailboxes established | Outcome |
+| -------- | ------------------------------- | ------- |
+| `from contains`, `flagged` | yes | messages, `evaluation: "sqlite"` |
+| `subject begins_with`, `read_status` | yes | messages, `evaluation: "sqlite"` |
+| `from contains`, `entire_message contains` | yes | `SMART_MAILBOX_NOT_EVALUABLE` |
+| `from contains`, `entire_message contains` | no | `SMART_MAILBOX_NOT_EVALUABLE` |
+| `from contains` | no | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| raw header outside the mapping table | yes | `SMART_MAILBOX_NOT_EVALUABLE` |
+
+#### Scenario: Match in a mailbox that could not be classified
+
+- **WHEN** every criterion is translatable, the exclusion mailboxes are established, and one matching message is in a mailbox row whose URL cannot be decoded
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, the message says 1 matching message is in such a mailbox, and no messages are returned
+
+##### Example: unclassified mailbox
+
+| message | matches the criteria | Outcome |
+| ------- | -------------------- | ------- |
+| in a mailbox row whose URL cannot be decoded | yes | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, 1 matching message, nothing returned |
+| with no mailbox row | yes | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, 1 matching message |
+| with no mailbox row | no | not a failure; the listing is unaffected |
+| with no mailbox at all, while junk, trash and sent exclusions apply | yes | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, 1 matching message |
+| in the junk mailbox | yes | left out; not a failure |
+
+##### Example: literal wildcard with a combining mark
+
+| `subject contains` value | stored subjects | messages matched |
+| ------------------------ | --------------- | ---------------- |
+| `%` followed by U+0301 | `x` U+0301 `y`; `a%` U+0301 `b`; `a_` U+0301 `b` | only `a%` U+0301 `b` |
+| `_` followed by U+0301 | the same three | only `a_` U+0301 `b` |
+
+#### Scenario: Account Mail no longer lists
+
+- **WHEN** the Envelope Index holds mailboxes of an account that Mail's account list does not contain, and a message in one of them matches the criteria
+- **THEN** that message is not returned, and a matching message in the On My Mac store is returned
+
+##### Example: accounts Mail no longer lists
+
+| Mail's account list | matching message in | Outcome |
+| ------------------- | ------------------- | ------- |
+| lists the other accounts only | the inbox of an indexed account the list lacks | left out |
+| lists the other accounts only | the Outbox of the On My Mac store | returned |
+| cannot be read | a mailbox of an account | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| empty | a mailbox of an account | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| has a record with an empty account name | a mailbox of an account | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| has an empty record between two records, or before the first | a mailbox of an account | the list is not taken as read |
+| cannot be read, and the index holds On My Mac mailboxes only | the Outbox of the On My Mac store | returned; Mail is asked nothing |
+
+##### Example: classified mailbox changed
+
+| classified mailbox row | when the messages are read | Outcome |
+| ---------------------- | -------------------------- | ------- |
+| rows 1 to 4, each with its URL | unchanged; a matching message sits in row 9, never classified | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 matching message |
+| row 9 | no such row | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
+| row 1, classified as `…/Archive` | holds `…/INBOX` | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
+| the junk row, used for the exclusion without a recorded URL | unchanged | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` for 1 changed mailbox |
+
+##### Example: value SQLite cannot bind
+
+| value | SQLite's length limit | Outcome |
+| ----- | --------------------- | ------- |
+| 30,000 characters in one of two `from contains` criteria, match any | 20,000 | the call fails with the bind error; no messages from the other criterion |
+
+##### Example: criterion and shape both named
+
+| stored smart mailbox | Message of `SMART_MAILBOX_NOT_EVALUABLE` |
+| -------------------- | ---------------------------------------- |
+| no junk exclusion; criteria `from`, then `entire_message` | names `criteria[1]`: `entire_message`, then the non-standard shape |
+
+##### Example: limit values
+
+| `limit` | Outcome |
+| ------- | ------- |
+| absent | 50 |
+| 0, 501, -1, 2.5, the string `5`, true, null | refused as an invalid parameter; Mail is asked nothing |
+
+##### Example: relative date range
+
+| criterion, evaluated on 2026-11-23 10:00 +08:00 | date received | Matches |
+| ----------------------------------------------- | ------------- | ------- |
+| in the last 3 days | 2026-11-21 00:00:00 +08:00 | yes |
+| in the last 3 days | 2026-11-20 23:59:59 +08:00 | no |
+| in the last 3 days | none | no |
+| in the last 1 day | 2026-11-23 00:00:00 +08:00 | yes |
+| in the last 1 day | 2026-11-22 23:59:59 +08:00 | no |
+| in the last 1 day | 2026-11-24 10:00 +08:00, after now | yes |
+
+##### Example: listing beside another read
+
+| the server's shared connection | Outcome |
+| ------------------------------ | ------- |
+| has a transaction open | the listing returns its messages; that transaction is still open afterwards |
+
+##### Example: id in the diagnostics log
+
+| id | written to the log as |
+| -- | --------------------- |
+| `A`, newline, `B`, escape, `[0m`, NUL, `C` | `AB[0mC` |
+| 200 characters | its first 64 |
+
+### Requirement: Keep malformed store entries listed and read-only
+
+When reading a smart mailbox from the plist, the server SHALL NOT drop or reinterpret an entry it cannot read as a criterion. An entry of the user criteria that is not a dictionary SHALL be listed as a criterion with `field: null` and null raw values. A `Qualifier` or `Expression` that is present with a type other than string SHALL make its criterion raw; only an absent `Qualifier` SHALL mean the default qualifier. A stored text value containing a control character SHALL make its criterion raw, because the editor cannot hold it. An entry of `MailboxCriteria` that is not a dictionary, and an outer predicate other than the ones the standard shape has, SHALL be listed after the user criteria. In each of these cases the smart mailbox SHALL be `editable: false`.
+
+An exclusion (`NotInJunkMailbox`, `NotInTrashMailbox`, `NotInASpecialMailbox` of type 3) and the user-criteria wrapper SHALL count as such only in the shape Mail writes: the fields `Header`, `CriterionUniqueId` and `Name` as strings, plus `SpecialMailboxType` as an integer on the sent exclusion, and `AllCriteriaMustBeSatisfied` as a boolean and `Criteria` as a list on the wrapper. One with any other field, or a field of another type, SHALL be listed as a raw criterion and SHALL NOT switch an include option; such a wrapper SHALL be listed raw as a whole, and neither its criteria nor its match flag SHALL be read out of it. Each exclusion counts once: a second one of the same kind SHALL be listed raw. A criterion SHALL likewise hold only the fields of its kind. A plist boolean SHALL NOT be read as a number, nor a number as a boolean. A stored text value that is blank SHALL make its criterion raw. An unread count in the local properties that is not a plist integer SHALL count as absent.
+
+The store as a whole SHALL be refused with `SMART_MAILBOX_STORE_UNREADABLE` when two smart mailboxes share one id, when an entry is not a dictionary, when an entry with criteria has no id or no name, when an entry has neither criteria nor children (it is not shown to be a folder), or when an entry's children are not a list: an id is how every tool names a smart mailbox, and a listing with a hole would pass for the whole store.
+
+#### Scenario: User criterion that is not a dictionary
+
+- **WHEN** the user criteria of a smart mailbox hold a `from` criterion and a plain string
+- **THEN** the smart mailbox is listed with the `from` criterion and a raw criterion with null values, and its `editable` is false
+
+##### Example: malformed plist entries
+
+| stored | listed as | smart mailbox `editable` |
+| ------ | --------- | ------------------------ |
+| user criteria: `from` = `x`, then the string `oops` | `from contains x`, then a raw criterion with null header | false |
+| `subject` with `Qualifier` the number 5 | raw, header `subject`, qualifier null | false |
+| `from` with `Qualifier` null; `ContainsAttachments` with `Expression` 1 | not an editable criterion | false |
+| `subject` whose text starts with NUL; `from` `BeginsWith` a value with a newline | not an editable criterion | false |
+| the number 42 among the outer criteria | a raw criterion with null header | false |
+| an outer `SenderIsVIP` next to the user criteria | `from contains x`, then raw header `SenderIsVIP` | false |
+
+##### Example: exclusion and wrapper shapes
+
+| stored outer entries | Result |
+| -------------------- | ------ |
+| junk, trash and sent exclusions with `CriterionUniqueId` and `Name` strings | standard shape, editable, trash and sent excluded |
+| a junk exclusion with `Qualifier` the number 5 | not standard; listed as raw header `NotInJunkMailbox` |
+| a trash exclusion with an `Expression` | not editable; listed raw; `include_trash` stays true |
+| a wrapper whose `AllCriteriaMustBeSatisfied` is the number 1 | not standard, not editable; the only criterion listed is the raw wrapper, header `Compound` |
+| two junk exclusions and two trash exclusions | not standard, not editable; the second of each is listed raw after the user criteria |
+| a wrapper with an `Expression` | not editable |
+
+##### Example: plist scalar types
+
+| stored | Result |
+| ------ | ------ |
+| a date criterion with `DateIsRelative` true and `DateUnitType` 1 | `in_last` 7 days |
+| the same with `DateUnitType` true | not an editable criterion |
+| the same with `DateIsRelative` 1 | not an editable criterion |
+| the same with `DateUnitType` 1.5 | not an editable criterion |
+| `from` with a `DateUnitType`; `ContainsAttachments` with an unknown field; `from` with a numeric `CriterionUniqueId` | not an editable criterion |
+| `MailboxAllCriteriaMustBeSatisfied` the number 1 | smart mailbox not editable |
+| unread counts true, 2.5 and 3 for three smart mailboxes | absent, absent, 3 |
+
+##### Example: store entries that cannot be identified
+
+| store | Result |
+| ----- | ------ |
+| a smart mailbox with id `A`, and another with id `A` inside a folder | `SMART_MAILBOX_STORE_UNREADABLE`: 2 smart mailboxes share the id A |
+| an entry whose name is a number; an entry with criteria and no id; an entry that is a string; an entry with a name and neither criteria nor children | `SMART_MAILBOX_STORE_UNREADABLE` |
+| an entry whose children are a string | `SMART_MAILBOX_STORE_UNREADABLE` |
+
+### Requirement: Create a smart mailbox through Mail's editor
+
+`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before pressing any menu item. This check SHALL be made at the start and again immediately before each press that opens a window or the editor, because a window can open in between. A menu item SHALL be pressed only when Mail says it is enabled; a state that cannot be read is not enabled. The server SHALL operate the editor through the Accessibility API and SHALL NOT activate Mail, send any keyboard event, move the pointer or use the clipboard; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not running, does not answer, or the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, including when its own time limit runs out, the server SHALL search both places for an open panel and press its cancel button.
+
+#### Scenario: Panel opens as a standalone window
+
+- **WHEN** Mail has no viewer window and the new-smart-mailbox menu item is pressed
+- **THEN** the server finds the panel as a standalone window and fills it the same way as a sheet
+
+#### Scenario: Another Mail window is open
+
+- **WHEN** Mail has a window in which a message is being written
+- **THEN** the call fails with `MAIL_BUSY`, no menu item is pressed, and that window is untouched
+
+#### Scenario: Another application is in front
+
+- **WHEN** `create_smart_mailbox` is called while another application is frontmost
+- **THEN** the smart mailbox is created and that application stays frontmost
+
+#### Scenario: Create with three criteria
+
+- **WHEN** `create_smart_mailbox` is called with name `測試-763-a`, match `all` and three supported criteria while Accessibility is granted
+- **THEN** a smart mailbox with that name appears in the plist with the three criteria, and the result carries its `id` and `verified: true`
+
+##### Example: create outcomes
+
+| Mail's interface | Result |
+| ---------------- | ------ |
+| one viewer window | created, default button pressed once |
+| the first two popup presses, two menu entry presses and one add press ignored | created with exactly the requested rows |
+| a window with identifier `_NS:41` open | `MAIL_BUSY`, nothing pressed |
+| a window with identifier `_NS:41` that opens after the first check | `MAIL_BUSY`; the editor is not opened |
+
+### Requirement: Treat a read Mail does not answer as unknown
+
+Inside the editor and the sidebar, a read Mail does not answer SHALL NOT be taken as "not there". The children of the editor and of its criterion area, and the role of each of them, SHALL be readable for the criterion rows to be counted; a control that does not tell its role SHALL stop the run with `UI_MISMATCH`, because skipping it could leave an old criterion row uncounted. A checkbox or a menu entry that does not tell its title SHALL NOT be passed over when the wanted one is looked for. The titles of a menu's entries SHALL be read once, while the menu is open, and the match and the press SHALL use that one reading; Mail may stop answering for the entries when the menu closes. A menu item that does not tell whether it is enabled SHALL NOT be pressed. The Smart Mailboxes section SHALL tell whether it is expanded before the server expands it; when it does not, the call SHALL fail with `UI_NOT_FOUND` and the section SHALL be left as it is. A sidebar row that does not tell whether it is selected SHALL leave the previous selection unrecorded and SHALL NOT count as unselected when the target's selection is checked. Before the target row is chosen, every sidebar row SHALL tell its level, and every section row and every row directly inside the Smart Mailboxes section its name; otherwise the call SHALL fail with `UI_NOT_FOUND` and nothing SHALL be selected, because a row that does not answer could be the target's namesake. When restoring, the server SHALL collapse the section only when the section says it is expanded; when it does not answer, nothing is written and the result carries `ui_restored: false`.
+
+#### Scenario: Criterion control without a role
+
+- **WHEN** the controls of the criterion rows do not answer for their role
+- **THEN** no menu entry is chosen, the editor is cancelled and the call fails with `UI_MISMATCH`
+
+#### Scenario: Section that does not tell its state
+
+- **WHEN** the Smart Mailboxes section is expanded and does not answer when asked whether it is
+- **THEN** the call fails with `UI_NOT_FOUND`, the section is neither expanded nor collapsed by the server, and the result does not carry `ui_restored: false`
+
+##### Example: unreadable editor controls
+
+| Mail does not answer for | Result |
+| ------------------------ | ------ |
+| the role of the controls of the criterion rows | `UI_MISMATCH`, no menu entry chosen, cancelled, default button not pressed |
+| whether a menu item is enabled | `UI_NOT_FOUND`, nothing pressed, neither the editor item nor the new-viewer item |
+| the entries of a popup menu, once that menu has closed | no effect: the smart mailbox is saved as requested |
+
+##### Example: unreadable sidebar state
+
+| section | Mail does not answer for | Result |
+| ------- | ------------------------ | ------ |
+| expanded | whether it is expanded | `UI_NOT_FOUND`; not expanded or collapsed by the server; window state as before |
+| expanded, with two rows named like the target | the name of one of those rows | `UI_NOT_FOUND`; nothing selected, the editor not opened |
+| collapsed, expanded by the server | whether it is expanded, from then on | not collapsed again; `ui_restored: false` |
+
+### Requirement: Verify the editor contents before confirming
+
+After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it. A control that still shows its old value after it was operated MAY be operated again, at most 3 times in all; a control that shows any third value SHALL be a mismatch, and a text field that shows one SHALL NOT be set again. For a text field and for a popup button every read made while waiting for the value counts: a third value seen once cancels, even when the control shows the requested value afterwards. The default button SHALL be pressed at most once per call.
+
+#### Scenario: Popup reads back a different name
+
+- **WHEN** after selecting the qualifier `contains` the popup reads back a different name
+- **THEN** the server presses the cancel button, fails with `UI_MISMATCH`, and the smart mailbox store is unchanged
+
+##### Example: popup lands on another entry
+
+| popup | chosen | reads back | Result |
+| ----- | ------ | ---------- | ------ |
+| comparison, showing `contains` | `ends_with` | `is_equal_to` | `UI_MISMATCH`, chosen once, cancelled, default button not pressed |
+| comparison, showing `contains` | `ends_with` | `is_equal_to` for a moment, then `ends_with` | `UI_MISMATCH` naming `is_equal_to`, chosen once, default button not pressed |
+
+##### Example: text field shows a third value
+
+| text set | field reads back | Result |
+| -------- | ---------------- | ------ |
+| the requested name | the name without its last character | `UI_MISMATCH`, the name field set once, cancelled, default button not pressed |
+| the requested name | `zzz` for a moment, then the requested name | `UI_MISMATCH` naming `zzz`, the name field set once, default button not pressed |
+| a criterion value | the value without its last character | `UI_MISMATCH`, the value field set once, cancelled, default button not pressed |
+
+### Requirement: Check the target and the time limit immediately before confirming
+
+Immediately before pressing the editor's default button, the server SHALL, for an update, read the store again and cancel with `UI_MISMATCH` when the target cannot be read, is no longer in the store, is now inside a folder or differs from what was read before the editor opened, or now shares its name with another smart mailbox; the message SHALL name the target's id. It SHALL then check the call's time limit and, when the limit has run out, cancel without pressing the default button. After these checks it SHALL read the default button again from the panel it bound; when that panel is no longer shown, the call SHALL fail with `UI_NOT_FOUND` and SHALL NOT count as confirmed.
+
+#### Scenario: Target changed while the editor was open
+
+- **WHEN** the target of an update is renamed in the store after the editor opened and before the default button is pressed
+- **THEN** the server presses the cancel button, the default button is not pressed, and the call fails with `UI_MISMATCH` naming the target's id
+
+#### Scenario: Time limit runs out before the default button
+
+- **WHEN** reading the editor's default button takes longer than the time left for the call
+- **THEN** the default button is not pressed, the editor is cancelled, and the failure states the time limit
+
+##### Example: target changed before confirming
+
+| store when checked | Result |
+| ------------------ | ------ |
+| the target as read before the editor opened | the default button is pressed |
+| the target renamed | cancelled, `UI_MISMATCH` naming the id |
+| the target with an added criterion that is not editable | cancelled, `UI_MISMATCH` naming the id |
+| another smart mailbox with the target's name | cancelled, `UI_MISMATCH` naming the id |
+| no entry with the target's id | cancelled, `UI_MISMATCH` naming the id |
+| unchanged, but the editor closed while the store was read | default button not pressed, not confirmed, `UI_NOT_FOUND` |
+
+##### Example: deadline before confirming
+
+| time limit | reading the default button takes | Result |
+| ---------- | -------------------------------- | ------ |
+| 90 seconds | 120 seconds | default button not pressed, nothing saved, editor cancelled, the failure says `within 90 seconds` |
+
+### Requirement: Read back the plist after every write
+
+After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. The 5 seconds are counted from the moment the editor run returns, which is after Mail's window was put back; the time that takes is not part of them. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"`, with `id` null for a create and the target's id for an update, and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. A stored definition that is not in the standard shape this capability writes SHALL NOT be verified: its `diff` SHALL carry a line saying so, even when every criterion equals the request. When the default button was pressed but the editor was not seen to close, the server SHALL read the plist back the same way. When the plist then holds the requested definition the result SHALL carry `verified: true`, with `panel_left_open: true` when the editor could not be closed afterwards. When the plist holds an entry that differs from the request the call SHALL fail with the editor's error, naming the smart mailbox id and every difference, telling the caller to check `list_smart_mailboxes`, and still saying what was left in Mail's windows (the editor left open, the selection or the window not restored), because a save that was not seen to complete cannot be told from a change made by something else. When nothing matching appears it SHALL fail with the editor's error and tell the caller to check `list_smart_mailboxes`. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
+
+#### Scenario: Stored definition differs
+
+- **WHEN** after a create the stored entry's second criterion has a different qualifier from the request
+- **THEN** the result carries `verified: false` and a `diff` naming that criterion, and the smart mailbox is kept
+
+#### Scenario: Update read before Mail has written
+
+- **WHEN** after an update the first read still shows the definition that was stored before the write, and a later read within 5 seconds shows the requested definition
+- **THEN** the result carries `verified: true`, not a `diff` against the old definition
+
+#### Scenario: Editor closes late
+
+- **WHEN** the editor is still open when the wait after its default button ends, and the plist then holds the requested definition
+- **THEN** the result carries `verified: true`
+
+#### Scenario: Plist not updated within the limit
+
+- **WHEN** no matching entry appears within 5 seconds of confirming
+- **THEN** the result carries `verified: "pending"` and `id: null`
+
+##### Example: read-back outcomes
+
+| plist after confirming | Result |
+| ---------------------- | ------ |
+| the requested definition from the third read on | `verified: true` |
+| another definition | `verified: false` with one `diff` line per difference |
+| nothing new for 5 seconds | `verified: "pending"` after 21 reads |
+| the requested criteria in a non-standard shape | not verified; the `diff` has a line about the shape |
+
+#### Scenario: Unconfirmed save that differs
+
+- **WHEN** the editor stayed open after its default button was pressed, and the plist then holds a new entry with the requested name whose criteria differ from the request
+- **THEN** the call fails with `UI_MISMATCH`, the message names that entry's id and the differences, and nothing is deleted or reverted
+
+##### Example: editor left open
+
+| editor after the default button | plist | Result |
+| ------------------------------- | ----- | ------ |
+| stayed open and could not be closed | the requested definition | `verified: true`, `panel_left_open: true` |
+
+##### Example: unconfirmed save that differs
+
+| editor after the default button | plist | windows afterwards | Result |
+| ------------------------------- | ----- | ------------------ | ------ |
+| stayed open | a new entry of the requested name with 2 of the 3 criteria | editor still open, selection and window not restored | the error names the entry's id and the difference, says the editor is still open, and carries `selection_restored: false` and `ui_restored: false` in its text |
+
+### Requirement: Offer incomplete interface languages for recognition only
+
+The languages compared with the open field menu SHALL include every language in Mail's tables that names the four probe items, including a language that lacks a name for another item this capability uses; a language without a probe name SHALL be left out, because the field menu can never match it. A table entry that is blank SHALL count as no name, for the sidebar section title as for every other item: it names nothing, and it would match a menu entry whose title is empty. When the field menu matches a language that lacks a name, alone or together with another language, the server SHALL press the cancel button and fail with `LOCALIZATION_UNRESOLVED` without choosing any menu entry. When no language in the tables names every item, the call SHALL fail with `LOCALIZATION_UNRESOLVED` before opening anything.
+
+#### Scenario: Incomplete language with the same probe names
+
+- **WHEN** the field menu lists names that match a complete language and a language that gives the same names but lacks a unit
+- **THEN** the server presses the cancel button and fails with `LOCALIZATION_UNRESOLVED`
+
+##### Example: incomplete interface languages
+
+| languages in the tables | field menu matches | Result |
+| ----------------------- | ------------------ | ------ |
+| one complete, one lacking a qualifier, one lacking the section title | not applicable | all three offered; the two incomplete ones marked as lacking 1 name |
+| one complete, one lacking a probe name | not applicable | only the complete one offered |
+| one complete, one with the same names but lacking a unit | both | two entries offered; `LOCALIZATION_UNRESOLVED`, cancelled |
+| one lacking the section title | it alone | `LOCALIZATION_UNRESOLVED`, no menu entry chosen, cancelled |
+| one complete, one whose qualifier entry is a space, one whose probe entry is empty | not applicable | the first two offered, the second marked as lacking 1 name; the third left out |
+| one complete, one whose section title is a space | not applicable | only the first one's title is looked for in the sidebar |

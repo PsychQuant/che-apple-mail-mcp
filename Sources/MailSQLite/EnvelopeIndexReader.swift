@@ -87,6 +87,11 @@ public final class EnvelopeIndexReader {
 
     private(set) var db: OpaquePointer?
 
+    /// The file `db` was opened on, for the connection a smart mailbox listing opens for itself.
+    let databasePath: String
+    /// Runs on that connection right after it is opened. For tests.
+    var listingConnectionSetup: ((OpaquePointer) -> Void)?
+
     /// Mapping from account UUID to human-readable account name. Guarded by
     /// `mappingLock`: the server shares one reader between concurrent request
     /// handlers, and a lookup that misses can replace the mapping (#554).
@@ -162,6 +167,7 @@ public final class EnvelopeIndexReader {
                 clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime },
                 vipMailboxesPath: String? = nil) throws {
         self.vipMailboxesPath = vipMailboxesPath
+        self.databasePath = databasePath
         // Checked before the account mapping, so an absent path (a test-owned
         // fixture, #329) never reads the user's AccountsMap.plist.
         guard FileManager.default.fileExists(atPath: databasePath) else {

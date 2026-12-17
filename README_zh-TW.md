@@ -5,7 +5,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
-**最完整的 Apple Mail MCP 伺服器** - 63 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
+**最完整的 Apple Mail MCP 伺服器** - 65 個工具，SQLite 驅動的毫秒級搜尋，支援 25 萬封以上郵件。
 
 這是給你的 Apple Mail 用的 MCP：Mail 裡設好的帳號、Mail 存在這台 Mac 上的信，以及郵件伺服器上的信匣。它不一定經過 Mail 這個 App：
 
@@ -64,7 +64,7 @@ Path 4 仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文
 
 | 功能 | 其他 MCP | che-apple-mail-mcp |
 |------|----------|-------------------|
-| 工具總數 | ~20 | **63** |
+| 工具總數 | ~20 | **65** |
 | 開發語言 | Python | **Swift (原生)** |
 | 搜尋速度 | 秒級 (AppleScript) | **毫秒級 (SQLite)** |
 | 搜尋欄位 | 主旨/寄件人 | **主旨/寄件人/收件人/日期** |
@@ -106,7 +106,7 @@ claude plugin install che-apple-mail-mcp@che-apple-mail-mcp
 
 | plugin 提供 | 只裝 MCP |
 |---|---|
-| 全部 63 個 MCP 工具 | ✅ 有 |
+| 全部 65 個 MCP 工具 | ✅ 有 |
 | `/archive-mail` 與 `-migrate` / `-rebuild-threads` / `-repair-synthetic-ids` / `-view` | ❌ 整套歸檔 SOP 不存在 |
 | `rules/compose-wrapper-free.md`——正式信件的 cite-block 紀律 | ❌ **影響最大**：對正式信件產生 `<blockquote type="cite">` 本文是 CRITICAL 缺陷，而這條規則正是防它的 |
 | `rules/confirmation-triggers.md`、`rules/false-positive-detection.md` | ❌ 破壞性操作沒有確認紀律 |
@@ -140,7 +140,7 @@ OneDrive）——同步活動會造成 MCP 連線逾時。
 
 ---
 
-## 全部 63 個工具
+## 全部 65 個工具
 
 ### 新建郵件的簽名
 
@@ -178,7 +178,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 </details>
 
 <details>
-<summary><b>信箱 (6)</b></summary>
+<summary><b>信箱 (4)</b></summary>
 
 | 工具 | 說明 |
 |------|------|
@@ -186,8 +186,6 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | `create_mailbox` | 建立新信箱 |
 | `delete_mailbox` | 刪除信箱 |
 | `get_special_mailboxes` | 核對指定帳號的信箱角色，未設定時可由 `auto` 查詢 Mail 原生名稱。 |
-| `list_smart_mailboxes` | 直接讀取本機智慧型信箱的定義、未讀數與可查詢狀態。 |
-| `list_smart_mailbox_messages` | 以信箱 ID 在 SQLite 列出符合條件的信件，無法核實排除條件時整批拒絕。 |
 
 </details>
 
@@ -264,6 +262,18 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 | 工具 | 說明 |
 |------|------|
 | `list_vip_senders` | 列出 VIP 寄件者 |
+
+</details>
+
+<details>
+<summary><b>智慧型信箱 (4)</b></summary>
+
+| 工具 | 說明 |
+|------|------|
+| `list_smart_mailboxes` | 從 Mail 的 `SyncedSmartMailboxes.plist` 列出智慧型信箱（含智慧型信箱資料夾裡的），需要 Full Disk Access。不在支援對應表內的條件以原始值列出，`editable: false` |
+| `list_smart_mailbox_messages` | 列出智慧型信箱裡的信：把它的定義拿到 Envelope Index 求值（需要 Full Disk Access；Automation 只用來問 Mail 哪些信箱是垃圾郵件、垃圾桶、寄件備份）。不會在 Mail 裡開啟或選取任何東西。列出的信可能比 Mail 顯示的多：草稿，以及只以標籤表示為已傳送的 Gmail 信件（#802）。無法求值的智慧型信箱以具名錯誤失敗、不回傳任何信：`SMART_MAILBOX_NOT_EVALUABLE`（有 from、any_recipient、subject、date_received、date_last_viewed、flagged、read_status、has_attachment 以外的條件；訊息會列出每一個這樣的條件）、`ENVELOPE_INDEX_UNAVAILABLE`，或 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`（Mail 沒有確認垃圾郵件、垃圾桶、寄件備份信箱，或相符的信位於無法判定角色的信箱）|
+| `create_smart_mailbox` | 新增智慧型信箱：透過輔助使用（Accessibility）填寫 Mail 自己的編輯視窗。你在用別的程式時，Mail 會留在背景；編輯面板會自己開啟再關閉，1–8 條條件約 4–17 秒。不必結束 Mail，也不直接寫入 Mail 的 plist。需要輔助使用與 Full Disk Access，而且 Mail 要已經開著。條件欄位只有九種（封閉清單）：`from`、`any_recipient`、`subject`、`entire_message`（contains、does_not_contain、begins_with、ends_with、is_equal_to）；`date_received`、`date_last_viewed`（in_last N 天或週）；`flagged`；`read_status`；`has_attachment`。按下確認前每個控制項都會讀回比對，有任何不符就取消。結果的 `verified`：`true`（存下來的定義與要求相同）、`false` 加上 `diff`（智慧型信箱會保留，不會被刪除）、`"pending"`（5 秒內 Mail 的儲存檔還沒出現這個智慧型信箱；再呼叫之前先用 `list_smart_mailboxes` 確認）。寫入一次只進行一個；明寫的 null 視為有給值。某次建立結束時 Mail 的儲存檔還沒出現該智慧型信箱的話，在它出現之前，同名的建立會以 `SMART_MAILBOX_WRITE_UNCONFIRMED` 失敗。新增的智慧型信箱會經 iCloud 同步到其他裝置。只在 macOS 27／Mail V10 驗證過。沒有刪除工具 |
+| `update_smart_mailbox` | 以同一個編輯視窗取代既有智慧型信箱的整份定義（`id` 來自 `list_smart_mailboxes`）：名稱、全部／任一項、兩個包含選項與所有條件。不能只增刪單一條件。Mail 會先在側邊欄選取該智慧型信箱（必要時開新的檢視器視窗、展開「智慧型信箱」區段），結束後還原視窗。在操作 Mail 之前就拒絕的情況：`SMART_MAILBOX_NOT_FOUND`、`SMART_MAILBOX_NAME_AMBIGUOUS`（另有智慧型信箱與目標同名，在資料夾裡的也算）、`SMART_MAILBOX_NOT_EDITABLE`（目標含有 `editable: false` 的條件，整份取代會把它丟掉；或目標在智慧型信箱資料夾裡，`in_folder: true`）。Mail 開著不是一般檢視器的視窗（撰寫中的信、單封信的視窗、設定，或帶著面板的檢視器）時，這個工具與 `create_smart_mailbox` 都回 `MAIL_BUSY`；兩者都不送鍵盤事件。權限、條件、`verified` 結果、iCloud 同步與已驗證的版本都與 `create_smart_mailbox` 相同 |
 
 </details>
 

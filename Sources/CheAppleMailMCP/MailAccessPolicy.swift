@@ -69,7 +69,9 @@ enum MailToolRoute: CaseIterable {
                     "set_background_color", "mark_as_junk", "create_mailbox", "delete_mailbox", "import_mailbox",
                     "create_rule", "delete_rule", "enable_rule", "check_for_new_mail", "synchronize_account",
                     "open_mailto", "compose_email", "update_draft", "reply_email",
-                    "forward_email", "redirect_email"]
+                    "forward_email", "redirect_email",
+                    // #763: both drive Mail's own editor; there is no other way to write a smart mailbox.
+                    "create_smart_mailbox", "update_smart_mailbox"]
         }
     }
 

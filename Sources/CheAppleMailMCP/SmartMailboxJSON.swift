@@ -14,7 +14,7 @@ enum SmartMailboxJSON {
             "match": mailbox.match.rawValue,
             "include_sent": mailbox.includeSent,
             "include_trash": mailbox.includeTrash,
-            "evaluable": SmartMailboxQuery.plan(for: mailbox, exclusions: nil) == .exclusionsUnresolved,
+            "editable": mailbox.editable,
             "unread_count": entry.unreadCount.map { $0 as Any } ?? NSNull(),
             "in_folder": entry.inFolder,
             "criteria": mailbox.criteria.map(criterion),
@@ -23,9 +23,9 @@ enum SmartMailboxJSON {
 
     static func criterion(_ listed: SmartMailboxListedCriterion) -> [String: Any] {
         switch listed {
-        case .mapped(let criterion):
-            var object = mapped(criterion)
-            object["evaluable"] = criterion.field != .entireMessage
+        case .editable(let criterion):
+            var object = editable(criterion)
+            object["editable"] = true
             return object
         case .raw(let header, let qualifier, let expression):
             return [
@@ -33,12 +33,12 @@ enum SmartMailboxJSON {
                 "header": header.map { $0 as Any } ?? NSNull(),
                 "qualifier_raw": qualifier.map { $0 as Any } ?? NSNull(),
                 "expression_raw": expression.map { $0 as Any } ?? NSNull(),
-                "evaluable": false,
+                "editable": false,
             ]
         }
     }
 
-    private static func mapped(_ criterion: SmartMailboxCriterion) -> [String: Any] {
+    private static func editable(_ criterion: SmartMailboxCriterion) -> [String: Any] {
         let field = criterion.field.rawValue
         switch criterion {
         case .text(_, let qualifier, let value):

@@ -753,6 +753,23 @@ actor MailController {
     /// Mail.app's `user name` / `email addresses` AppleScript attributes are
     /// the only reliable source.
     func listAccounts() throws -> [[String: Any]] {
+        let raw = try runScript(Self.accountsScript)
+        let parsed = AccountsScriptParser.parse(raw)
+        return parsed.map { $0.asDictionary() }
+    }
+
+    /// The ids of every account Mail lists, or an error when any record cannot be read:
+    /// a caller that treats an absent id as "Mail no longer has this account" must not
+    /// mistake a skipped record for one (#763 verify round 1).
+    func listAccountIdsComplete() throws -> [String] {
+        let raw = try runScript(Self.accountsScript)
+        guard let parsed = AccountsScriptParser.parseComplete(raw) else {
+            throw MailError.operationFailed("Mail's account list has a record that could not be read")
+        }
+        return parsed.map(\.id)
+    }
+
+    static var accountsScript: String {
         // Emit one record per account, using control characters as separators
         // to avoid the quoting headaches of &/,/newline. See AccountsScriptParser
         // for the field layout.
@@ -796,9 +813,7 @@ actor MailController {
         end tell
         """
 
-        let raw = try runScript(script)
-        let parsed = AccountsScriptParser.parse(raw)
-        return parsed.map { $0.asDictionary() }
+        return script
     }
 
     /// Get account details
@@ -2105,6 +2120,14 @@ actor MailController {
             if !saved.isEmpty { pb.writeObjects(saved) }
         }
         return try body()
+    }
+
+    /// #763 — whether GUI scripting (Accessibility) is granted, for the smart mailbox
+    /// GUI flows. The same probe the compose tools use, through the same test seam: an
+    /// override refusing with `.accessibilityNotGranted` means not granted.
+    func smartMailboxAccessibilityTrusted() -> Bool {
+        if let override = refusalOverride { return override() != .accessibilityNotGranted }
+        return AccessibilityStatus.isTrusted
     }
 
     /// #218/#304 — the pre-flight refusal for this reply/forward call, or nil to

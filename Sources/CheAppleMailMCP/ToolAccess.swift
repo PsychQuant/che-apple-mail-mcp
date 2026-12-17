@@ -75,11 +75,11 @@ enum ToolAccess: CaseIterable {
             return ["check_accessibility", "check_automation", "check_fda", "extract_address",
                     "extract_name_from_address", "get_account_info", "get_mail_app_info", "get_rule_details",
                     "get_signature", "get_special_mailboxes", "get_unread_count", "list_accounts",
-                    "list_mailboxes", "list_rules", "list_signatures", "list_smtp_servers", "list_smart_mailboxes"]
+                    "list_mailboxes", "list_rules", "list_signatures", "list_smart_mailboxes", "list_smtp_servers"]
         case .readMail:
             return ["get_email", "get_email_headers", "get_email_metadata", "get_email_source", "get_emails_batch",
                     "get_mail_log_events", "list_attachments", "list_attachments_batch", "list_drafts",
-                    "list_emails", "list_vip_senders", "search_emails", "list_smart_mailbox_messages"]
+                    "list_emails", "list_smart_mailbox_messages", "list_vip_senders", "search_emails"]
         case .add:
             return ["create_mailbox"]
         case .remoteCopy:
@@ -91,8 +91,8 @@ enum ToolAccess: CaseIterable {
         case .prepareMail:
             return ["append_draft", "create_draft", "open_mailto"]
         case .change:
-            return ["create_rule", "delete_mailbox", "delete_rule", "enable_rule", "import_mailbox",
-                    "mark_as_junk", "set_background_color", "set_flag_color"]
+            return ["create_rule", "create_smart_mailbox", "delete_mailbox", "delete_rule", "enable_rule",
+                    "import_mailbox", "mark_as_junk", "set_background_color", "set_flag_color", "update_smart_mailbox"]
         case .replaceDraft:
             return ["update_draft"]
         case .writeFile:

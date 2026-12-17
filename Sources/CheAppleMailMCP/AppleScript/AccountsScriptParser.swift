@@ -100,6 +100,27 @@ public enum AccountsScriptParser {
             .compactMap { parseRecord(String($0)) }
     }
 
+    /// Like `parse`, but nil when any non-empty record cannot be read. For callers that infer
+    /// something from an account being absent (#763): a skipped record would look like an
+    /// account Mail does not have.
+    public static func parseComplete(_ raw: String) -> [AccountInfo]? {
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        // Only the line ending osascript adds is taken off. A last record of spaces is a record
+        // that could not be read, not the end of the list.
+        var trimmed = Substring(raw)
+        while let last = trimmed.last, last.isNewline { trimmed.removeLast() }
+        var result: [AccountInfo] = []
+        // Empty records are kept by the split: one after the last separator ends the list, any
+        // other stands for an account that could not be read.
+        var records = trimmed.split(separator: recordSeparator, omittingEmptySubsequences: false)
+        if records.count > 1, records.last?.isEmpty == true { records.removeLast() }
+        for record in records {
+            guard !record.isEmpty, let info = parseRecord(String(record)) else { return nil }
+            result.append(info)
+        }
+        return result
+    }
+
     private static func parseRecord(_ record: String) -> AccountInfo? {
         let fields = record.split(
             separator: unitSeparator,
