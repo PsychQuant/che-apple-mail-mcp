@@ -248,7 +248,23 @@ struct LocalMailReaders: Sendable {
                 guard index < input.count else { throw Failure.unavailable }
                 let tag = String(decoding: input[start..<index].prefix { $0 > 32 }, as: UTF8.self).lowercased()
                 index += 1
-                if hidden == "template" {
+                if hidden == "template", ["script", "style", "textarea", "title"].contains(tag) {
+                    // Its content is text, not markup: an end tag written in it ends nothing.
+                    // Read on from this element's own end tag.
+                    let name = Array(tag.utf8)
+                    var end: Int?
+                    var scan = index
+                    while scan + 2 + name.count < input.count {
+                        if input[scan] == 60, input[scan + 1] == 47,
+                           zip(input[(scan + 2)...], name).allSatisfy({ ($0 | 0x20) == $1 }),
+                           [9, 10, 12, 13, 32, 47, 62].contains(input[scan + 2 + name.count]) {
+                            end = scan; break
+                        }
+                        scan += 1
+                    }
+                    guard let found = end, let close = input[found...].firstIndex(of: 62) else { throw Failure.unavailable }
+                    index = close + 1
+                } else if hidden == "template" {
                     if tag == "template" { templates += 1 }
                     else if tag == "/template" {
                         if templates > 0 { templates -= 1 } else { hidden = nil }

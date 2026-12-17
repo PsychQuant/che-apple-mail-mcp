@@ -113,6 +113,12 @@ enum IMAPMIMEDraftBody {
                 i = index(after: Array("-->".utf8), in: bytes, from: i + 2) ?? bytes.count
                 continue
             }
+            if bytes[i + 1] == 33 || bytes[i + 1] == 63 {
+                // `<!DOCTYPE …>` and `<?…>` are declarations, not start tags: they show nothing
+                // and begin nothing, the body after an unclosed `head` included.
+                i = endOfTag(in: bytes, from: i + 2)
+                continue
+            }
             i += 1
             let closing = bytes[i] == 47
             if closing { i += 1 }
@@ -133,9 +139,9 @@ enum IMAPMIMEDraftBody {
             } else if !closing, tag == "textarea" {
                 // Its content is text, not markup: a `</template>` in it ends
                 // nothing. Shown as written unless it stands in a hidden element.
-                let end = endOfRawText(tag, in: bytes, from: i)
-                if hidden.isEmpty { text.append(contentsOf: bytes[i..<startOfEndTag(before: end, in: bytes, from: i)]) }
-                i = end
+                let bounds = rawTextBounds(tag, in: bytes, from: i)
+                if hidden.isEmpty { text.append(contentsOf: bytes[i..<bounds.content]) }
+                i = bounds.after
             } else if !closing, tag == "template" || (tag == "head" && hidden.isEmpty) {
                 hidden.append(tag)
             } else if closing, tag == hidden.last {
@@ -156,37 +162,33 @@ enum IMAPMIMEDraftBody {
     /// inside a quoted value does not count. The end of the input when the tag
     /// has no end.
     private static func endOfTag(in bytes: [UInt8], from: Int) -> Int {
+        let spaces: Set<UInt8> = [9, 10, 12, 13, 32]
         var i = from
         var quote: UInt8?
-        // A quote opens a value only where a value starts, right after `=`
-        // (spaces allowed): the apostrophe in `title=it's` is part of an
-        // unquoted value and opens nothing.
+        // After `=` (spaces allowed) a value starts: a quote there opens a quoted value, any
+        // other character an unquoted one. An unquoted value runs to the next space or `>`;
+        // quotes and `=` inside it are part of it (`title=it's`, `data-note=a='b`).
         var valueStarts = false
+        var unquoted = false
         while i < bytes.count {
             let c = bytes[i]
             i += 1
             if let open = quote {
                 if c == open { quote = nil }
-            } else if (c == 34 || c == 39) && valueStarts {
-                quote = c
+            } else if unquoted {
+                if c == 62 { break }
+                if spaces.contains(c) { unquoted = false }
             } else if c == 62 {
                 break
+            } else if valueStarts {
+                if spaces.contains(c) { continue }
+                valueStarts = false
+                if c == 34 || c == 39 { quote = c } else { unquoted = true }
+            } else if c == 61 {
+                valueStarts = true
             }
-            if c == 61 { valueStarts = true }
-            else if ![9, 10, 12, 13, 32].contains(c) { valueStarts = false }
         }
         return i
-    }
-
-    /// The index of the `<` of the end tag that ends just before `end`, searched from `from`;
-    /// `end` itself when the content ran to the end of the input without one.
-    private static func startOfEndTag(before end: Int, in bytes: [UInt8], from: Int) -> Int {
-        var i = min(end, bytes.count) - 1
-        while i > from {
-            if bytes[i] == 60, i + 1 < bytes.count, bytes[i + 1] == 47 { return i }
-            i -= 1
-        }
-        return bytes[safe: from] == 60 && bytes[safe: from + 1] == 47 ? from : end
     }
 
     /// The index just past the first `needle` at or after `from`, or nil.
@@ -203,6 +205,13 @@ enum IMAPMIMEDraftBody {
     /// lower case, letters only) whose content starts at `from` and is not
     /// markup; the end of the input when there is no end tag.
     private static func endOfRawText(_ tag: String, in bytes: [UInt8], from: Int) -> Int {
+        rawTextBounds(tag, in: bytes, from: from).after
+    }
+
+    /// Where the content that starts at `from` ends (`content`, the `<` of the element's first
+    /// end tag) and where reading goes on (`after`, just past that end tag). Both are the end
+    /// of the input when there is no end tag: the content then runs to the end.
+    private static func rawTextBounds(_ tag: String, in bytes: [UInt8], from: Int) -> (content: Int, after: Int) {
         let name = Array(tag.utf8)
         var i = from
         while i + 2 + name.count < bytes.count {
@@ -211,11 +220,11 @@ enum IMAPMIMEDraftBody {
                 let after = i + 2 + name.count
                 // The name ends at an HTML space, `/` or `>`: `</scripts>` and
                 // `</style` followed by a vertical tab are not the end tag.
-                if nameEnd.contains(bytes[after]) { return endOfTag(in: bytes, from: after) }
+                if nameEnd.contains(bytes[after]) { return (i, endOfTag(in: bytes, from: after)) }
             }
             i += 1
         }
-        return bytes.count
+        return (bytes.count, bytes.count)
     }
 
     /// Foundation's inline Markdown parser keeps the author's line breaks.
@@ -245,6 +254,3 @@ enum IMAPMIMEDraftBody {
     }
 }
 
-private extension Array {
-    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
-}

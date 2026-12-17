@@ -235,5 +235,12 @@ final class LocalMailReaderTests: XCTestCase {
         XCTAssertEqual(try LocalMailReaders.signatureText(from: "<template><template>inner</template>hidden</template>Shown"), "Shown")
         XCTAssertEqual(try LocalMailReaders.signatureText(from: "<template><p>a</p></template><div>Name</div>"), "Name")
         XCTAssertEqual(try LocalMailReaders.signatureText(from: "<style>a < b</style>Text"), "Text")
+        // Inside a template, the content of script, style and textarea is text: an end tag
+        // written in it ends nothing.
+        for html in ["<template><script>const s = \"</template>\";</script>Draft-only</template>Shown",
+                     "<template><textarea></template></textarea>Hidden</template>Shown",
+                     "<template><template><style>a{content:'</template>'}</style></template><p>Hidden</p></template><p>Shown</p>"] {
+            XCTAssertEqual(try LocalMailReaders.signatureText(from: html), "Shown", html)
+        }
     }
 }

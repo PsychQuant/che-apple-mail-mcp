@@ -80,6 +80,18 @@ final class AccountIdScopeTests: XCTestCase {
         }
     }
 
+    /// An On My Mac mailbox that carries the account's id, and a row whose URL has no `://`,
+    /// are not mailboxes of the account.
+    func testAccountIdLeavesOutLocalRowsAndURLsWithoutAnAccountPart() throws {
+        let reader = try makeReader()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(reader.databasePath, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO mailboxes VALUES (3, 'local://UUID-A/Archive', 1, 7), (4, 'xxUUID-A/INBOX', 1, 11)", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-A"), 3)
+        XCTAssertEqual(try reader.listMailboxes(accountName: nil, accountId: "UUID-A").count, 1)
+    }
+
     func testAnEmptyAccountIdLeavesTheScopeToTheName() throws {
         let reader = try makeReader()
         for id in [nil, ""] as [String?] {

@@ -743,12 +743,17 @@ public final class EnvelopeIndexReader {
     /// The condition that a mailbox URL in `column` belongs to exactly this account (#739): the
     /// text between `://` and the next `/` equals the identifier, compared by SQLite's binary
     /// collation, so `%`, `_`, letter case and combining marks are all taken as written. An
-    /// identifier that holds a `/` names no account: a path under an account is not one.
+    /// identifier that holds a `/` names no account: a path under an account is not one. A
+    /// `local` row with the identifier is not the account's mailbox either.
     /// `LIKE` could not say this: it folds ASCII case and matches `UUID/Parent` against
     /// `scheme://UUID/Parent/Child`.
     static func accountCondition(_ column: String, _ uuid: String) -> (sql: String, bindings: [String]) {
         guard !uuid.contains("/") else { return ("0", []) }
-        return ("substr(\(column), instr(\(column), '://') + 3, length(?) + 1) = (? || '/')", [uuid, uuid])
+        // The URL has to have an account part at all (`instr` is 0 without `://`, and `substr`
+        // would then read from the third character), and a `local` URL is an On My Mac mailbox
+        // even when it carries this identifier.
+        return ("(instr(\(column), '://') > 0 AND substr(\(column), 1, 8) <> 'local://' AND "
+                + "substr(\(column), instr(\(column), '://') + 3, length(?) + 1) = (? || '/'))", [uuid, uuid])
     }
 
     /// Get unread count via SQLite mailboxes table.

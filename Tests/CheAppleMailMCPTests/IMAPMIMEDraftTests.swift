@@ -200,6 +200,16 @@ final class IMAPMIMEDraftTests: XCTestCase {
             ("<p title='a>b'>kept</p>", "kept"),
             ("<template><textarea></template></textarea>secret</template>shown", "shown"),
             ("<textarea>a </b> c</textarea> end", "a </b> c end"),
+            // A textarea without an end tag runs to the end; one whose end tag holds a quoted `</`.
+            ("<textarea>a </b> c", "a </b> c"),
+            ("<textarea>A</textarea data-note=\"</b>\"> end", "A end"),
+            // An `=` inside an unquoted value starts no new value.
+            ("<p data-note=a='b>Visible</p>", "Visible"),
+            ("<p data-note=x='>Visible</p>", "Visible"),
+            ("<p a = 'x>y' b=c>kept</p>", "kept"),
+            // A declaration is not a start tag: it does not begin the body.
+            ("<head><!DOCTYPE html><meta charset=utf-8>head-only</head>Shown", "Shown"),
+            ("<head><?xml version=1?>hidden</head>Shown", "Shown"),
         ]
         for row in rows {
             XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative(row.html), row.plain, row.html)
