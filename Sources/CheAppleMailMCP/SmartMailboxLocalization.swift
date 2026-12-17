@@ -175,21 +175,21 @@ struct SmartMailboxLocalization {
 }
 
 extension SmartMailboxUIString {
-    /// The items the editor script can pick, in the order `EditorPlan` indices refer to.
+    /// The items the editor driver can pick, in the order `EditorPlan` indices refer to.
     static let editorItems: [SmartMailboxUIString] = allCases.filter { $0 != .sectionTitle }
 
-    /// 1-based position in `editorItems` (AppleScript lists are 1-based).
+    /// 1-based position in `editorItems` (0 stands for "none" in a plan row).
     var editorIndex: Int { (Self.editorItems.firstIndex(of: self) ?? -1) + 1 }
 }
 
 extension SmartMailboxLocalization {
-    /// The interface languages the editor script can recognise: one entry per distinct way
+    /// The interface languages the editor driver can recognise: one entry per distinct way
     /// of naming the editor. A language missing any item is left out (Mail in that language
-    /// then matches nothing and the script stops); languages that name every item
+    /// then matches nothing and the driver stops); languages that name every item
     /// identically collapse into one entry.
-    func editorLanguages() -> [SmartMailboxScriptBuilder.EditorPlan.Language] {
+    func editorLanguages() -> [SmartMailboxEditorPlan.Language] {
         var seen: Set<[[String]]> = []
-        var result: [SmartMailboxScriptBuilder.EditorPlan.Language] = []
+        var result: [SmartMailboxEditorPlan.Language] = []
         for language in languageCodes.sorted() {
             var all: [[String]] = []
             var complete = true

@@ -25,26 +25,25 @@ final class SmartMailboxEditorToolTests: XCTestCase {
 
     private final class Control: SmartMailboxMailControl, @unchecked Sendable {
         private let lock = NSLock()
-        private var _runs: [(script: String, timeout: TimeInterval)] = []
+        private var _runs: [(plan: SmartMailboxEditorPlan, timeout: TimeInterval)] = []
         private var _other = 0
         var trusted = true
-        /// What the "script" answers; it may rewrite the synthetic store first.
-        var reply: (String) throws -> String = { _ in
-            SmartMailboxEditorToolTests.scriptReply(status: "error", message: "UI_NOT_FOUND: stand-in",
-                                                    stage: "open the editor", confirmed: false)
+        /// What filling the editor answers; it may rewrite the synthetic store first.
+        var reply: (SmartMailboxEditorPlan) throws -> SmartMailboxEditorReport = { _ in
+            SmartMailboxEditorToolTests.report(.init(code: "UI_NOT_FOUND", detail: "stand-in"), stage: "open the editor", confirmed: false)
         }
 
-        var runs: [(script: String, timeout: TimeInterval)] { lock.lock(); defer { lock.unlock() }; return _runs }
+        var runs: [(plan: SmartMailboxEditorPlan, timeout: TimeInterval)] { lock.lock(); defer { lock.unlock() }; return _runs }
         var other: Int { lock.lock(); defer { lock.unlock() }; return _other }
 
         func smartMailboxAccessibilityTrusted() async -> Bool { trusted }
-        func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) async throws -> String {
-            lock.lock(); _runs.append((script, timeout)); lock.unlock()
-            return try reply(script)
+        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport {
+            lock.lock(); _runs.append((plan, timeout)); lock.unlock()
+            return try reply(plan)
         }
         private func unexpected() -> Error {
             lock.lock(); _other += 1; lock.unlock()
-            return MailError.operationFailed("the editor tools ask Mail nothing but the one GUI script")
+            return MailError.operationFailed("the editor tools ask Mail nothing but to fill the editor")
         }
         func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any] { throw unexpected() }
         func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof {
@@ -67,15 +66,10 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         }
     }
 
-    static func scriptReply(status: String = "ok", message: String = "", number: Int = 0, stage: String = "confirm",
-                            confirmed: Bool = true, panelLeftOpen: Bool = false, selectionRestored: Bool = true,
-                            uiRestored: Bool = true, panelRetries: Int = 0) -> String {
-        let object: [String: Any] = [
-            "version": 1, "status": status, "message": message, "error_number": number, "stage": stage,
-            "confirmed": confirmed, "panel_left_open": panelLeftOpen, "selection_restored": selectionRestored,
-            "ui_restored": uiRestored, "panel_retries": panelRetries,
-        ]
-        return String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
+    static func report(_ error: SmartMailboxToolError? = nil, stage: String = "confirm", confirmed: Bool = true,
+                       defaultPressed: Bool? = nil, selectionRestored: Bool = true, uiRestored: Bool = true) -> SmartMailboxEditorReport {
+        SmartMailboxEditorReport(error: error, stage: stage, confirmed: confirmed, selectionRestored: selectionRestored,
+                                 uiRestored: uiRestored, defaultPressed: defaultPressed ?? confirmed)
     }
 
     // MARK: - Fixtures
@@ -417,30 +411,24 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let control = Control()
         control.reply = { _ in
             try self.writeStore([self.existing, self.createdEntry])
-            return Self.scriptReply()
+            return Self.report()
         }
         let clock = Clock()
         let result = try await editor(control, clock: clock).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(try canonical(result), try canonical(["id": "NEW-1", "name": "測試-763-a", "verified": true]))
-        XCTAssertEqual(control.runs.count, 1, "exactly one script")
+        XCTAssertEqual(control.runs.count, 1, "the editor is filled once")
         XCTAssertEqual(control.runs.first?.timeout, 84, "60 + 8 × 3 rows")
         XCTAssertEqual(control.other, 0)
         XCTAssertEqual(clock.sleeps, [], "found on the first read")
 
-        let script = try XCTUnwrap(control.runs.first?.script)
-        XCTAssertTrue(script.contains("property isUpdate : false"))
-        XCTAssertTrue(script.contains("property mailboxName : \"測試-763-a\""))
-        XCTAssertTrue(script.contains("property wantSent : false"), "include_sent defaults to false")
-        XCTAssertTrue(script.contains("property wantTrash : false"))
-        XCTAssertTrue(script.contains("property matchItem : \(SmartMailboxUIString.matchAll.editorIndex)"))
         // en and en_GB collapse: two language groups, E and F.
-        XCTAssertTrue(script.contains("{\"E-fieldFrom\"}"))
-        XCTAssertTrue(script.contains("{\"F-fieldFrom\"}"))
-        XCTAssertEqual(script, SmartMailboxScriptBuilder.editorScript(SmartMailboxEditor.plan(
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        XCTAssertEqual(languages.count, 2)
+        XCTAssertEqual(control.runs.first?.plan, SmartMailboxEditor.plan(
             for: SmartMailboxDefinition(name: "測試-763-a", match: .all, includeSent: false, includeTrash: false,
                                         criteria: [.text(.from, .contains, "example.test"),
                                                    .inLast(.dateReceived, amount: 7, unit: .days), .flagged(true)]),
-            languages: try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages(), target: nil)))
+            languages: languages, target: nil), "include_sent and include_trash default to false")
     }
 
     func testCreateWorksWhenMailHasNoPlistYet() async throws {
@@ -448,7 +436,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let control = Control()
         control.reply = { _ in
             try self.writeStore([self.createdEntry])
-            return Self.scriptReply()
+            return Self.report()
         }
         let result = try await editor(control).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(try canonical(result), try canonical(["id": "NEW-1", "name": "測試-763-a", "verified": true]))
@@ -457,7 +445,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         // Still no file after confirming: "not yet written", and in the end pending.
         try FileManager.default.removeItem(at: mailData)
         let silent = Control()
-        silent.reply = { _ in Self.scriptReply() }
+        silent.reply = { _ in Self.report() }
         let pending = try await editor(silent).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(pending["verified"] as? String, "pending")
         XCTAssertEqual(silent.runs.count, 1)
@@ -471,14 +459,14 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let control = Control()
         control.reply = { _ in
             try self.writeStore([self.existing, SmartMailboxFixtures.plistEntry(id: "NEW-1", name: "測試-763-a", criteria: stored)])
-            return Self.scriptReply()
+            return Self.report()
         }
         let result = try await editor(control).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(try canonical(result), try canonical([
             "id": "NEW-1", "name": "測試-763-a", "verified": false,
             "diff": ["criteria[1]: requested date_received in_last 7 days, stored date_received in_last 7 weeks"],
         ] as [String: Any]))
-        XCTAssertEqual(control.runs.count, 1, "no second script: nothing is deleted or reverted")
+        XCTAssertEqual(control.runs.count, 1, "not filled again: nothing is deleted or reverted")
         XCTAssertEqual(try storedIds(), ["OLD-1", "NEW-1"], "the smart mailbox is kept")
     }
 
@@ -486,7 +474,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     func testCreatePendingWhenThePlistDoesNotChange() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let clock = Clock()
         let result = try await editor(control, clock: clock).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(result["verified"] as? String, "pending")
@@ -505,7 +493,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     func testCreateIsFoundWhenMailWritesThePlistLate() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let clock = Clock()
         clock.onSleep = { count in
             if count == 3 { try? self.writeStore([self.existing, self.createdEntry]) }
@@ -520,18 +508,17 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let namesake = SmartMailboxFixtures.plistEntry(id: "OLD-2", name: "測試-763-a", criteria: threePlistCriteria)
         try writeStore([namesake])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let result = try await editor(control).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(result["verified"] as? String, "pending", "the id that existed before the write is not the new one")
     }
 
-    func testAnEditorConfirmedBeforeALateScriptErrorIsStillReadBack() async throws {
+    func testAnEditorConfirmedBeforeALateErrorIsStillReadBack() async throws {
         try writeStore([existing])
         let control = Control()
         control.reply = { _ in
             try self.writeStore([self.existing, self.createdEntry])
-            return Self.scriptReply(status: "error", message: "Can’t get window 2.", number: -1728, confirmed: true,
-                                    uiRestored: false)
+            return Self.report(.init(code: "UI_MISMATCH", detail: "late"), uiRestored: false)
         }
         let result = try await editor(control).run(update: false, arguments: arguments(criteria: threeCriteria))
         XCTAssertEqual(try canonical(result),
@@ -539,12 +526,11 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(control.runs.count, 1)
     }
 
-    func testAScriptFailureIsReportedOnceAndNothingIsRetried() async throws {
+    func testAFailureIsReportedOnceAndNothingIsRetried() async throws {
         try writeStore([existing])
         let control = Control()
         control.reply = { _ in
-            Self.scriptReply(status: "error", message: "UI_MISMATCH: popup 2 of criterion 1 reads \"x\"", number: -2700,
-                             stage: "fill criterion 1", confirmed: false)
+            Self.report(.init(code: "UI_MISMATCH", detail: "popup 2 of criterion 1 reads \"x\""), stage: "fill criterion 1", confirmed: false)
         }
         let clock = Clock()
         let outcome = await message {
@@ -557,24 +543,28 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(try storedIds(), ["OLD-1"])
     }
 
-    func testATransportErrorOrMalformedOutputIsNotRetried() async throws {
+    /// The default button was pressed but the editor was not seen to close: the plist decides
+    /// (live, 2026-12-17: under heavy load Mail had saved although the editor closed late).
+    func testAnUnconfirmedPressIsDecidedByThePlist() async throws {
         try writeStore([existing])
-        let timedOut = Control()
-        timedOut.reply = { _ in throw MailError.operationFailed("The smart mailbox GUI script did not return within 84s and was stopped.") }
-        var outcome = await message {
-            try await self.editor(timedOut).run(update: false, arguments: self.arguments(criteria: self.threeCriteria))
+        let late = SmartMailboxToolError(code: "UI_MISMATCH", detail: "the editor stayed open after its default button was pressed")
+        let saved = Control()
+        saved.reply = { _ in
+            try self.writeStore([self.existing, self.createdEntry])
+            return Self.report(late, confirmed: false, defaultPressed: true)
         }
-        XCTAssertEqual(outcome, "The smart mailbox GUI script did not return within 84s and was stopped.")
-        XCTAssertEqual(timedOut.runs.count, 1)
+        let result = try await editor(saved).run(update: false, arguments: arguments(criteria: threeCriteria))
+        XCTAssertEqual(result["verified"] as? Bool, true)
 
-        let garbled = Control()
-        garbled.reply = { _ in "true" }
-        outcome = await message {
-            try await self.editor(garbled).run(update: false, arguments: self.arguments(criteria: self.threeCriteria))
+        try writeStore([existing])
+        let unsaved = Control()
+        unsaved.reply = { _ in Self.report(late, confirmed: false, defaultPressed: true) }
+        let outcome = await message {
+            try await self.editor(unsaved).run(update: false, arguments: self.arguments(criteria: self.threeCriteria))
         }
-        XCTAssertTrue(outcome.hasPrefix("The smart mailbox editor script returned malformed output"), outcome)
-        XCTAssertTrue(outcome.contains("is unknown: check list_smart_mailboxes"), outcome)
-        XCTAssertEqual(garbled.runs.count, 1)
+        XCTAssertTrue(outcome.hasPrefix("UI_MISMATCH: the editor stayed open"), outcome)
+        XCTAssertTrue(outcome.contains("check list_smart_mailboxes before trying again"), outcome)
+        XCTAssertEqual(unsaved.runs.count, 1, "never retried")
     }
 
     // MARK: - Update (tasks 3.5, 3.6)
@@ -587,30 +577,27 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         arguments(criteria: threeCriteria, extra: ["id": .string("OLD-1")])
     }
 
-    func testUpdateVerifiedAndTheScriptSelectsTheCurrentName() async throws {
+    func testUpdateVerifiedAndThePlanSelectsTheCurrentName() async throws {
         try writeStore([existing])
         let control = Control()
         control.reply = { _ in
             try self.writeStore([self.updatedEntry])
-            return Self.scriptReply()
+            return Self.report()
         }
         let result = try await editor(control).run(update: true, arguments: updateArguments())
         XCTAssertEqual(try canonical(result), try canonical(["id": "OLD-1", "name": "測試-763-a", "verified": true]))
         XCTAssertEqual(control.runs.count, 1)
         XCTAssertEqual(control.runs.first?.timeout, 84)
-        let script = try XCTUnwrap(control.runs.first?.script)
-        XCTAssertTrue(script.contains("property isUpdate : true"))
-        XCTAssertTrue(script.contains("property targetName : \"Existing\""), "the sidebar row carries the current name")
-        XCTAssertTrue(script.contains("property mailboxName : \"測試-763-a\""), "the name field gets the new name")
-        XCTAssertTrue(script.contains("property sectionTitles : {\"E-sectionTitle\", \"F-sectionTitle\"}"),
-                      "every language's section title, sorted")
+        let plan = try XCTUnwrap(control.runs.first?.plan)
+        XCTAssertEqual(plan.target?.name, "Existing", "the sidebar row carries the current name")
+        XCTAssertEqual(plan.name, "測試-763-a", "the name field gets the new name")
+        XCTAssertEqual(plan.target?.sectionTitles, ["E-sectionTitle", "F-sectionTitle"], "every language's section title, sorted")
     }
 
-    // spec-example: smart-mailboxes / Update read before Mail has written
     func testUpdateWaitsOutAPlistMailHasNotWrittenYet() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let clock = Clock()
         clock.onSleep = { count in
             if count == 2 { try? self.writeStore([self.updatedEntry]) }
@@ -624,7 +611,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     func testUpdatePendingWhenTheStoredDefinitionNeverChanges() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { _ in Self.scriptReply(selectionRestored: false) }
+        control.reply = { _ in Self.report(selectionRestored: false) }
         let clock = Clock()
         let result = try await editor(control, clock: clock).run(update: true, arguments: updateArguments())
         XCTAssertEqual(result["verified"] as? String, "pending")
@@ -643,7 +630,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     func testUpdateToTheStoredDefinitionIsVerifiedAtOnce() async throws {
         try writeStore([updatedEntry])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let clock = Clock()
         let result = try await editor(control, clock: clock).run(update: true, arguments: updateArguments())
         XCTAssertEqual(result["verified"] as? Bool, true)
@@ -657,7 +644,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
             // Mail stored something that is neither the old definition nor the request.
             try self.writeStore([SmartMailboxFixtures.plistEntry(id: "OLD-1", name: "測試-763-a", all: false,
                                                                  includeTrash: true, criteria: Array(self.threePlistCriteria.prefix(2)))])
-            return Self.scriptReply(selectionRestored: false, uiRestored: false)
+            return Self.report(selectionRestored: false, uiRestored: false)
         }
         let result = try await editor(control).run(update: true, arguments: updateArguments())
         XCTAssertEqual(try canonical(result), try canonical([
@@ -692,13 +679,13 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     func testTheToolsAreDispatchedAndReturnTheDocumentedJSON() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { script in
-            if script.contains("property isUpdate : true") {
+        control.reply = { plan in
+            if plan.target != nil {
                 try self.writeStore([self.updatedEntry])
             } else {
                 try self.writeStore([self.existing, self.createdEntry])
             }
-            return Self.scriptReply()
+            return Self.report()
         }
         let server = try await makeServer(control)
         let created = try await server.executeToolCall(name: "create_smart_mailbox", arguments: arguments(criteria: threeCriteria))
@@ -707,17 +694,17 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let updated = try await server.executeToolCall(name: "update_smart_mailbox", arguments: updateArguments())
         XCTAssertEqual(try canonical(try JSONSerialization.jsonObject(with: Data(updated.utf8))),
                        try canonical(["id": "OLD-1", "name": "測試-763-a", "verified": true]))
-        XCTAssertEqual(control.runs.count, 2, "one script per call")
+        XCTAssertEqual(control.runs.count, 2, "the editor is filled once per call")
         XCTAssertEqual(control.other, 0)
     }
 
     func testPendingSerializesIdAsNull() async throws {
         try writeStore([existing])
         let control = Control()
-        control.reply = { _ in Self.scriptReply() }
+        control.reply = { _ in Self.report() }
         let result = SmartMailboxEditor.result(
             .pending, definition: SmartMailboxDefinition(name: "N", match: .all, includeSent: false, includeTrash: false, criteria: [.hasAttachment]),
-            script: try SmartMailboxEditorScriptResult.parse(Self.scriptReply()), update: false)
+            report: Self.report(), update: false)
         let json = try canonical(result)
         XCTAssertTrue(json.contains("\"id\":null"), json)
         XCTAssertTrue(json.contains("\"verified\":\"pending\""), json)
@@ -732,13 +719,13 @@ final class SmartMailboxEditorToolTests: XCTestCase {
             XCTAssertEqual(tool.annotations.readOnlyHint, false, name)
             XCTAssertEqual(tool.annotations.destructiveHint, true, name)
             let description = tool.description ?? ""
-            for needle in ["through Accessibility", "Mail comes to the front", "several seconds to a few minutes",
-                           "Do not use Mail meanwhile", "check_accessibility", "check_automation", "never written directly",
+            for needle in ["through Accessibility", "stays in the background", "about 4 to 17 seconds",
+                           "check_accessibility", "never written directly",
                            "closed list of nine", "from, any_recipient, subject, entire_message",
                            "contains | does_not_contain | begins_with | ends_with | is_equal_to",
                            "date_received, date_last_viewed", "in_last", "amount: 1-9999", "flagged", "read_status",
                            "has_attachment", "UNSUPPORTED_CRITERION", "INVALID_DEFINITION", "UI_MISMATCH", "UI_NOT_FOUND",
-                           "LOCALIZATION_UNRESOLVED", "MAIL_NOT_FRONTMOST", "MAIL_BUSY", "ACCESSIBILITY_REQUIRED",
+                           "LOCALIZATION_UNRESOLVED", "MAIL_BUSY", "ACCESSIBILITY_REQUIRED",
                            "verified true", "verified false", "verified \"pending\"", "list_smart_mailboxes",
                            "nothing is deleted or reverted", "iCloud", "macOS 27 / Mail V10 only", "There is no delete tool"] {
                 XCTAssertTrue(description.contains(needle), "\(name) lacks \(needle): \(description)")

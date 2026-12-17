@@ -27,11 +27,11 @@
   - `Sources/MailSQLite/SmartMailboxStore.swift`（新增：plist 讀取與條件模型）
   - `Sources/MailSQLite/SmartMailboxQuery.swift`（新增：條件翻成 Envelope Index 查詢）
   - `Sources/CheAppleMailMCP/SmartMailboxLocalization.swift`（新增：讀 Mail 的 loctable、判斷介面語言）
-  - `Sources/CheAppleMailMCP/AppleScript/SmartMailboxScriptBuilder.swift`（新增：System Events 操作編輯視窗與側邊欄）
+  - `Sources/CheAppleMailMCP/SmartMailboxEditorDriver.swift`、`MailUINode.swift`（新增：以輔助使用 API 操作編輯視窗與側邊欄）
   - `Sources/CheAppleMailMCP/Server.swift`（四個工具的定義與 dispatch）
   - `Sources/CheAppleMailMCP/ToolAccess.swift`（存取等級）
   - `README.md`（工具表與 Performance & Storage 表）
   - `.claude/rules/r-must-direct-db.md`
   - `Tests/MailSQLiteTests/`、`Tests/CheAppleMailMCPTests/`（新增測試）
-- 權限：讀取需要 Full Disk Access（與其他 SQLite 讀取相同）；`list_smart_mailbox_messages` 另需 Automation（向 Mail 確認哪些信箱是垃圾郵件、垃圾桶、寄件備份）；寫入需要 Accessibility 與 Automation。
-- 使用者可見的副作用：寫入會把 Mail 帶到前景並開啟編輯視窗；修改會同步到同一 iCloud 帳號的其他裝置。
+- 權限：讀取需要 Full Disk Access（與其他 SQLite 讀取相同）；`list_smart_mailbox_messages` 另需 Automation（向 Mail 確認哪些信箱是垃圾郵件、垃圾桶、寄件備份）；寫入需要 Accessibility。
+- 使用者可見的副作用：寫入會在 Mail 開啟編輯面板數秒，Mail 不會跳到前景；修改會同步到同一 iCloud 帳號的其他裝置。

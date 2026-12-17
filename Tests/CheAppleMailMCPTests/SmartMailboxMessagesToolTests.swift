@@ -17,7 +17,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
 
     private final class Mail: @unchecked Sendable {
         private let lock = NSLock()
-        private var _names = 0, _proofs = 0, _accounts = 0, _gui: [String] = [], _other: [String] = []
+        private var _names = 0, _proofs = 0, _accounts = 0, _other: [String] = []
         private var _nameScripts: [String] = []
         var proofFails = false
         var proofMatches = true
@@ -25,17 +25,15 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         /// Mail's account list (the `list_accounts` wire format); nil makes the read throw.
         var accountsReply: String? = "Alice\u{1F}alice@example.com\u{1F}UUID-A\u{1F}alice@example.com\u{1F}true"
         /// A GUI script blocks this long before failing (for the timeout test).
-        var guiDelay: TimeInterval = 0
         var namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Junk", "INBOX"]
 
         var names: Int { lock.lock(); defer { lock.unlock() }; return _names }
         var nameScripts: [String] { lock.lock(); defer { lock.unlock() }; return _nameScripts }
         var accounts: Int { lock.lock(); defer { lock.unlock() }; return _accounts }
         var proofs: Int { lock.lock(); defer { lock.unlock() }; return _proofs }
-        var gui: [String] { lock.lock(); defer { lock.unlock() }; return _gui }
         var other: [String] { lock.lock(); defer { lock.unlock() }; return _other }
         /// Every script of any kind.
-        var total: Int { names + accounts + proofs + gui.count + other.count }
+        var total: Int { names + accounts + proofs + other.count }
 
         func list(_ script: String) throws -> [String] {
             lock.lock(); _names += 1; _nameScripts.append(script); lock.unlock()
@@ -55,11 +53,6 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
                 let count = script.components(separatedBy: "forKey:\"index\"").count - 1
                 let results = (0..<count).map { "{\"index\":\($0),\"available\":true,\"matches\":\(self.proofMatches)}" }
                 return "{\"version\":1,\"count\":\(count),\"results\":[\(results.joined(separator: ","))]}"
-            }
-            if script.contains(SmartMailboxScriptBuilder.sidebarOutlineIdentifier) {
-                lock.lock(); _gui.append(script); lock.unlock()
-                if guiDelay > 0 { Thread.sleep(forTimeInterval: guiDelay) }
-                throw MailError.operationFailed("GUI stand-in: no tool in this file may send a GUI script")
             }
             lock.lock(); _other.append(script); lock.unlock()
             throw MailError.operationFailed("unexpected script")
@@ -209,7 +202,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.names, 1, "one special-mailbox name lookup: UUID-A only, not UUID-R or the local store")
         XCTAssertTrue(mail.nameScripts.allSatisfy { $0.contains("UUID-A") && !$0.contains("UUID-R") && !$0.contains("UUID-L") })
         XCTAssertEqual(mail.proofs, 1, "one native path proof for the one account")
-        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.other.count, 0)
 
         let limited = try await call(server, ["id": .string("A"), "limit": .int(1)])
         XCTAssertEqual((limited["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10"])
@@ -284,7 +277,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let message = await callError(server, ["id": .string("A")])
         XCTAssertEqual(message, unresolved("account UUID-A: Mail could not confirm the special mailbox paths: proof stand-in failed"))
-        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.other.count, 0)
     }
 
     /// Relaxation (a): Mail names no junk mailbox for the account, so there is no such mailbox
@@ -297,7 +290,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(result["evaluation"] as? String, "sqlite")
         XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
         XCTAssertEqual(mail.proofs, 1, "trash and sent are still proved")
-        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.other.count, 0)
     }
 
     /// Relaxation (b): Mail names a junk mailbox the Envelope Index has no row for, so the index
@@ -317,7 +310,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let message = await callError(server, ["id": .string("A")])
         XCTAssertEqual(message, unresolved("account UUID-A: Mail did not confirm exactly one sent mailbox path"))
-        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.other.count, 0)
     }
 
     func testAFailedNameLookupIsUnresolved() async throws {
@@ -326,7 +319,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
         let message = await callError(server, ["id": .string("A")])
         XCTAssertEqual(message, unresolved("account UUID-A: special mailbox names unavailable: names stand-in failed"))
-        XCTAssertEqual(mail.proofs + mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.proofs + mail.other.count, 0)
     }
 
     func testAFailedOrEmptyAccountListIsUnresolved() async throws {
@@ -342,7 +335,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         mail.accountsReply = ""
         message = await callError(server, ["id": .string("A")])
         XCTAssertEqual(message, unresolved("Mail's account list is empty"))
-        XCTAssertEqual(mail.names + mail.proofs + mail.gui.count + mail.other.count, 0)
+        XCTAssertEqual(mail.names + mail.proofs + mail.other.count, 0)
     }
 
     // MARK: - A failed query
@@ -356,47 +349,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertTrue(message.contains("recipients"), message)
         XCTAssertTrue(message.hasSuffix("; no messages were returned."), message)
         XCTAssertEqual(mail.proofs, 1, "the exclusions were resolved before the query ran")
-        XCTAssertEqual(mail.gui.count + mail.other.count, 0)
-    }
-
-    // MARK: - The GUI transport (kept for the tools that change a smart mailbox)
-
-    func testAGuiScriptTimeoutSaysTheWindowMayNotHaveBeenRestored() async throws {
-        let mail = await installMail(scriptTimeout: 0.3)
-        mail.guiDelay = 1.5
-        do {
-            let output = try await MailController.shared.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.sidebarOutlineIdentifier, timeout: 90)
-            XCTFail("expected a timeout, got \(output)")
-        } catch {
-            let message = error.localizedDescription
-            XCTAssertTrue(message.hasPrefix("The smart mailbox GUI script did not return within"), message)
-            XCTAssertTrue(message.contains("may be left as they are"), message)
-            for needle in ["editor may be left open with partly filled criteria", "cancelled by hand in Mail",
-                           "Whether the smart mailbox was created or changed is unknown", "list_smart_mailboxes",
-                           "Not retrying"] {
-                XCTAssertTrue(message.contains(needle), "\(needle): \(message)")
-            }
-            for stale in ["evaluation", "messages were returned", "sending"] {
-                XCTAssertFalse(message.contains(stale), "\(stale): \(message)")
-            }
-        }
-    }
-
-    /// The caller's deadline reaches the transport: without it a long edit would be stopped
-    /// at the default GUI deadline with the editor still open.
-    func testTheGuiScriptUsesTheCallersDeadline() async throws {
-        let mail = await installMail()  // no scriptTimeout override
-        mail.guiDelay = 3
-        let started = Date()
-        do {
-            let output = try await MailController.shared.runSmartMailboxGuiScript(
-                SmartMailboxScriptBuilder.sidebarOutlineIdentifier, timeout: 1)
-            XCTFail("expected a timeout, got \(output)")
-        } catch {
-            XCTAssertTrue(error.localizedDescription.hasPrefix("The smart mailbox GUI script did not return within 1s"),
-                          error.localizedDescription)
-        }
-        XCTAssertLessThan(Date().timeIntervalSince(started), 2.5, "stopped at the caller's 1 s, not at the stand-in's 3 s")
+        XCTAssertEqual(mail.other.count, 0)
     }
 
     // MARK: - Pure pieces
@@ -430,8 +383,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
         func listAccounts() async throws -> [[String: Any]] { _ = try mail.run("repeat with acc in accounts"); return [] }
-        func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) async throws -> String {
-            try mail.run(SmartMailboxScriptBuilder.sidebarOutlineIdentifier)
+        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport {
+            _ = try mail.run("no listing may fill the editor"); throw MailError.operationFailed("unreachable")
         }
     }
 

@@ -6,10 +6,9 @@ import MailSQLite
 // `update_smart_mailbox`.
 //
 // Mail owns the smart mailbox plist and syncs it through iCloud, so these tools never write
-// it. They fill Mail's own editor with one System Events script
-// (`SmartMailboxScriptBuilder.editorScript`), then read the plist back and report whether it
-// holds what was asked for. That one script is the only script either tool ever runs:
-// nothing is retried, deleted or reverted in any branch.
+// it. They fill Mail's own editor through the Accessibility API (`SmartMailboxEditorDriver`,
+// Path 2a), then read the plist back and report whether it holds what was asked for. The
+// editor is confirmed at most once per call; nothing is deleted or reverted in any branch.
 
 /// Tool arguments → the plain values `SmartMailboxDefinition.parse` validates.
 enum SmartMailboxEditorArguments {
@@ -84,8 +83,8 @@ struct SmartMailboxEditor {
 
     /// The editor row for one criterion: which menu entries to pick (as indices into
     /// `SmartMailboxUIString.editorItems`) and what to type.
-    static func row(for criterion: SmartMailboxCriterion) -> SmartMailboxScriptBuilder.EditorPlan.Row {
-        typealias Row = SmartMailboxScriptBuilder.EditorPlan.Row
+    static func row(for criterion: SmartMailboxCriterion) -> SmartMailboxEditorPlan.Row {
+        typealias Row = SmartMailboxEditorPlan.Row
         switch criterion {
         case .text(let field, let qualifier, let value):
             return Row(fieldItem: item(for: field).editorIndex, qualifierItem: item(for: qualifier).editorIndex, text: value)
@@ -130,8 +129,8 @@ struct SmartMailboxEditor {
     }
 
     static func plan(for definition: SmartMailboxDefinition,
-                     languages: [SmartMailboxScriptBuilder.EditorPlan.Language],
-                     target: SmartMailboxScriptBuilder.EditorPlan.Target?) -> SmartMailboxScriptBuilder.EditorPlan {
+                     languages: [SmartMailboxEditorPlan.Language],
+                     target: SmartMailboxEditorPlan.Target?) -> SmartMailboxEditorPlan {
         .init(name: definition.name,
               matchItem: (definition.match == .all ? SmartMailboxUIString.matchAll : .matchAny).editorIndex,
               includeSentItem: SmartMailboxUIString.includeSent.editorIndex,
@@ -146,7 +145,7 @@ struct SmartMailboxEditor {
     // MARK: - Run
 
     /// Validates, fills Mail's editor once, and reads the plist back. Every check below runs
-    /// before any script and before Mail is activated, in this order:
+    /// before anything in Mail is touched, in this order:
     ///
     /// 1. The arguments (`INVALID_DEFINITION`, `UNSUPPORTED_CRITERION`; update: a missing `id`).
     /// 2. The store (`SMART_MAILBOX_STORE_UNREADABLE`).
@@ -218,7 +217,7 @@ struct SmartMailboxEditor {
             throw SmartMailboxLocalizationError(
                 detail: "no interface language in Mail's tables names every item of the smart mailbox editor; nothing was opened")
         }
-        var target: SmartMailboxScriptBuilder.EditorPlan.Target?
+        var target: SmartMailboxEditorPlan.Target?
         if let before {
             let titles = localization.allSectionTitles().sorted()
             guard !titles.isEmpty else {
@@ -230,18 +229,12 @@ struct SmartMailboxEditor {
 
         let plan = Self.plan(for: definition, languages: languages, target: target)
         let idsBefore = Set(listed.map(\.mailbox.id))
-        let output = try await control.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.editorScript(plan),
-                                                                timeout: Self.timeout(rows: plan.rows.count))
-        let script = try SmartMailboxEditorScriptResult.parse(output)
-        if script.panelRetries > 0 {
-            Diagnostics.emit("\(update ? "update" : "create")_smart_mailbox: \(script.panelRetries) editor step(s) were done again "
-                + "because a reference into the smart mailbox editor did not resolve\n")
-        }
-        guard script.confirmed else { throw script.failure }
-        if script.failed {
-            // The editor closed on its default button, so the write is checked like any other.
-            Diagnostics.emit("\(update ? "update" : "create")_smart_mailbox: the editor was confirmed, then the script reported "
-                + "an error (\(script.errorNumber)): \(script.message); reading the store back\n")
+        let report = try await control.fillSmartMailboxEditor(plan, timeout: Self.timeout(rows: plan.rows.count))
+        guard report.confirmed || report.defaultPressed else { throw report.failure }
+        if let error = report.error {
+            // The default button was pressed, so the write is checked like any other.
+            Diagnostics.emit("\(update ? "update" : "create")_smart_mailbox: the editor's default button was pressed, then: "
+                + "\(error.localizedDescription); reading the store back\n")
         }
 
         let outcome = SmartMailboxReadback.poll(
@@ -254,7 +247,8 @@ struct SmartMailboxEditor {
                 return Self.locateUpdated(before: before, requested: definition, in: fresh)
             },
             now: now, sleep: sleep)
-        return Self.result(outcome, definition: definition, script: script, update: update, knownId: before?.id)
+        if !report.confirmed, case .pending = outcome { throw report.failure }
+        return Self.result(outcome, definition: definition, report: report, update: update, knownId: before?.id)
     }
 
     /// The updated entry, once it can be told from the entry as it was before the edit.
@@ -275,7 +269,7 @@ struct SmartMailboxEditor {
     /// `verified` is `true`, `false` (with `diff`) or `"pending"` (with `message`; `id` is
     /// then null for a create and the target's id, `knownId`, for an update). `selection_restored` and `ui_restored` appear only when false.
     static func result(_ outcome: SmartMailboxReadback.Outcome, definition: SmartMailboxDefinition,
-                       script: SmartMailboxEditorScriptResult, update: Bool, knownId: String? = nil) -> [String: Any] {
+                       report: SmartMailboxEditorReport, update: Bool, knownId: String? = nil) -> [String: Any] {
         var result: [String: Any] = ["name": definition.name]
         switch outcome {
         case .verified(let id):
@@ -294,8 +288,8 @@ struct SmartMailboxEditor {
                 + (update ? "be changed" : "exist")
                 + ": confirm with list_smart_mailboxes before trying again. Nothing was deleted or reverted."
         }
-        if !script.selectionRestored { result["selection_restored"] = false }
-        if !script.uiRestored { result["ui_restored"] = false }
+        if !report.selectionRestored { result["selection_restored"] = false }
+        if !report.uiRestored { result["ui_restored"] = false }
         return result
     }
 }

@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import MCP
 import MailSQLite
@@ -19,7 +20,6 @@ struct SmartMailboxToolError: Error, LocalizedError, Equatable {
     static let nameAmbiguous = "SMART_MAILBOX_NAME_AMBIGUOUS"
     static let notEditable = "SMART_MAILBOX_NOT_EDITABLE"
     static let accessibilityRequired = "ACCESSIBILITY_REQUIRED"
-    static let mailNotFrontmost = "MAIL_NOT_FRONTMOST"
     static let mailBusy = "MAIL_BUSY"
     static let uiNotFound = "UI_NOT_FOUND"
     static let uiMismatch = "UI_MISMATCH"
@@ -30,35 +30,25 @@ struct SmartMailboxToolError: Error, LocalizedError, Equatable {
 }
 
 /// What the smart mailbox tools ask of Mail. `MailController` is the real one. Listing
-/// messages uses only the three read-only questions; the Accessibility check and the GUI
-/// script are for the tools that change a smart mailbox.
+/// messages uses only the three read-only questions; the Accessibility check and the editor
+/// are for the tools that change a smart mailbox.
 protocol SmartMailboxMailControl: Sendable {
     func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any]
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func smartMailboxAccessibilityTrusted() async -> Bool
-    /// Runs one GUI script with a deadline of `timeout` seconds. Never retried by callers.
-    func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) async throws -> String
+    /// Fills Mail's smart mailbox editor once (`SmartMailboxEditorDriver`). Never retried by callers.
+    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport
     /// Mail's account list (`list_accounts`); each entry's `id` is the account uuid.
     func listAccounts() async throws -> [[String: Any]]
 }
 
 extension MailController: SmartMailboxMailControl {
-    /// The GUI transport: cancellable osascript with the caller's deadline.
-    /// A timeout is rephrased: the generic subprocess text talks about saving or sending a
-    /// message, and here the script was stopped before its cancel and restore blocks could
-    /// run, possibly after it pressed the editor's default button.
-    func runSmartMailboxGuiScript(_ script: String, timeout: TimeInterval) throws -> String {
-        do {
-            return try runGuiScript(script, timeout: timeout)
-        } catch MailError.scriptTimedOut(let seconds, _, _) {
-            throw MailError.operationFailed(
-                "The smart mailbox GUI script did not return within \(seconds)s and was stopped. "
-                + "It was stopped before it could cancel the editor or restore Mail's window: Mail's smart mailbox "
-                + "editor may be left open with partly filled criteria, and should be cancelled by hand in Mail; "
-                + "the sidebar selection, an expanded Smart Mailboxes section or a viewer window it opened "
-                + "may be left as they are. Whether the smart mailbox was created or changed is unknown: "
-                + "check list_smart_mailboxes. Not retrying.")
+    /// Runs on this actor, so it never overlaps another tool that drives Mail's interface.
+    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) throws -> SmartMailboxEditorReport {
+        guard let mail = NSRunningApplication.runningApplications(withBundleIdentifier: AXNode.mailBundleIdentifier).first else {
+            throw SmartMailboxToolError(code: SmartMailboxToolError.uiNotFound, detail: "Mail is not running; nothing was opened or changed")
         }
+        return SmartMailboxEditorDriver(app: AXNode.application(pid: mail.processIdentifier), plan: plan, timeout: timeout).run()
     }
 }
 

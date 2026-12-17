@@ -32,8 +32,8 @@ enum SmartMailboxFixtures {
         }
     }
 
-    /// A plan over synthetic languages, for the script structure tests.
-    static func languages(_ prefixes: [String]) -> [SmartMailboxScriptBuilder.EditorPlan.Language] {
+    /// A plan over synthetic languages, for the editor driver tests.
+    static func languages(_ prefixes: [String]) -> [SmartMailboxEditorPlan.Language] {
         prefixes.map { prefix in
             .init(probes: SmartMailboxUIString.languageProbes.map { ["\(prefix)-\($0)"] },
                   items: SmartMailboxUIString.editorItems.map { ["\(prefix)-\($0)"] })

@@ -93,7 +93,7 @@ When filling the smart mailbox editor, the server SHALL select criterion fields 
 
 ### Requirement: Verify the editor contents before confirming
 
-After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it.
+After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it. A control that still shows its old value after it was operated MAY be operated again, at most 3 times in all; a control that shows any third value SHALL be a mismatch. The default button SHALL be pressed at most once per call.
 
 #### Scenario: Popup reads back a different name
 
@@ -102,7 +102,7 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 ### Requirement: Create a smart mailbox through Mail's editor
 
-`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before bringing Mail forward and before pressing any menu item. The server SHALL NOT send any keyboard event while filling the editor; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not frontmost within 2 seconds of requesting it, the call SHALL fail with `MAIL_NOT_FRONTMOST` without pressing any menu item. When the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, the server SHALL search both places for an open panel and press its cancel button.
+`create_smart_mailbox` SHALL open the editor by pressing the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.newSmartMailbox`, fill name, match, the two include options and every criterion, verify them, and confirm. Mail SHALL NOT be required to quit. The server SHALL look for the editor panel (`AXIdentifier` `Mail.smartMailboxPanel`) both as a sheet of any Mail window and as a standalone window, because Mail opens it as a window when no viewer window exists. When Accessibility is not granted the call SHALL fail with `ACCESSIBILITY_REQUIRED` before opening the editor. When Mail has an open window that is not a plain viewer window (any window whose `AXIdentifier` does not begin with `Mail.messageViewer.window`, or a viewer window carrying a sheet), `create_smart_mailbox` and `update_smart_mailbox` SHALL fail with `MAIL_BUSY` before pressing any menu item. The server SHALL operate the editor through the Accessibility API and SHALL NOT activate Mail, send any keyboard event, move the pointer or use the clipboard; a popup menu it opened and cannot pick from SHALL be closed with the menu's own cancel action. When Mail is not running, does not answer, or the menu item or panel cannot be found the call SHALL fail with `UI_NOT_FOUND`. On every failure after the menu item was pressed, including when its own time limit runs out, the server SHALL search both places for an open panel and press its cancel button.
 
 #### Scenario: Panel opens as a standalone window
 
@@ -112,12 +112,12 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 #### Scenario: Another Mail window is open
 
 - **WHEN** Mail has a window in which a message is being written
-- **THEN** the call fails with `MAIL_BUSY`, Mail is not brought forward, no menu item is pressed, and that window is untouched
+- **THEN** the call fails with `MAIL_BUSY`, no menu item is pressed, and that window is untouched
 
-#### Scenario: Another application keeps focus
+#### Scenario: Another application is in front
 
-- **WHEN** Mail does not become frontmost within 2 seconds
-- **THEN** the call fails with `MAIL_NOT_FRONTMOST`, no menu item is pressed, and no panel is left open
+- **WHEN** `create_smart_mailbox` is called while another application is frontmost
+- **THEN** the smart mailbox is created and that application stays frontmost
 
 #### Scenario: Create with three criteria
 
@@ -145,7 +145,12 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 ### Requirement: Select a smart mailbox in the sidebar and restore the window state
 
-Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that the window title begins with the target name and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label, and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that this row is the only selected one and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled; and, after the editor opens and before anything in it is changed, confirm that its name field shows the target name, cancelling with `UI_MISMATCH` when it does not. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label (or, when the recorded row was the target itself, its new name), and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
+
+#### Scenario: Editor opens on another smart mailbox
+
+- **WHEN** the editor opened for an update shows a name other than the target's
+- **THEN** the server presses the cancel button, fails with `UI_MISMATCH`, and no smart mailbox is changed
 
 #### Scenario: Existing viewer with one selected row
 
@@ -159,7 +164,7 @@ Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in
 
 ### Requirement: Read back the plist after every write
 
-After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"`, with `id` null for a create and the target's id for an update, and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
+After confirming the editor, the server SHALL poll the plist every 0.25 seconds for at most 5 seconds. For a create it SHALL look for a MailboxID absent before the write whose name matches; a store whose plist file did not exist before the write SHALL count as holding no smart mailboxes, and a file still absent during polling SHALL count as not yet written. For an update it SHALL look at the same MailboxID, and SHALL keep polling while the stored definition still equals the one read before the write and differs from the request, because Mail may write the plist after the editor closes; a request equal to the definition read before the write SHALL be verified at once. When the entry is found the result SHALL carry `verified: true` if the stored definition equals the requested one and `verified: false` with a `diff` otherwise. When the time runs out the result SHALL carry `verified: "pending"`, with `id` null for a create and the target's id for an update, and SHALL tell the caller to confirm with `list_smart_mailboxes` whether the smart mailbox was created. When the default button was pressed but the editor was not seen to close, the server SHALL read the plist back the same way and report what it holds; when nothing matching appears it SHALL fail with `UI_MISMATCH` and tell the caller to check `list_smart_mailboxes`. The server SHALL NOT delete or revert a smart mailbox in any of these cases.
 
 #### Scenario: Stored definition differs
 
@@ -170,6 +175,11 @@ After confirming the editor, the server SHALL poll the plist every 0.25 seconds 
 
 - **WHEN** after an update the first read still shows the definition that was stored before the write, and a later read within 5 seconds shows the requested definition
 - **THEN** the result carries `verified: true`, not a `diff` against the old definition
+
+#### Scenario: Editor closes late
+
+- **WHEN** the editor is still open when the wait after its default button ends, and the plist then holds the requested definition
+- **THEN** the result carries `verified: true`
 
 #### Scenario: Plist not updated within the limit
 

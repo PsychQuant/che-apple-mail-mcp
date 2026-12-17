@@ -1,0 +1,297 @@
+import ApplicationServices
+import Foundation
+@testable import CheAppleMailMCP
+
+/// add-smart-mailboxes (#763): a synthetic Mail interface for `SmartMailboxEditorDriver`.
+/// It has viewer windows, a sidebar and the smart mailbox editor with the element structure
+/// observed on macOS 27 / Mail V10, and a clock that moves only when the driver sleeps.
+final class FakeNode: MailUINode {
+    var attributes: [String: () -> Any?] = [:]
+    var kids: () -> [FakeNode] = { [] }
+    var actions: [String: () -> Void] = [:]
+    var setters: [String: (Any) -> Void] = [:]
+    /// A control removed from the interface answers nothing, like a stale `AXUIElement`.
+    var alive = true
+
+    init(_ role: String, id: String = "", title: String = "", value: (() -> Any?)? = nil, at point: CGPoint = .zero) {
+        attributes[kAXRoleAttribute] = { role }
+        attributes["AXIdentifier"] = { id }
+        attributes[kAXTitleAttribute] = { title }
+        attributes[kAXPositionAttribute] = { point }
+        if let value { attributes[kAXValueAttribute] = value }
+    }
+
+    private func read(_ attribute: String) -> Any? { alive ? attributes[attribute]?() : nil }
+    func string(_ attribute: String) -> String? { read(attribute) as? String }
+    func int(_ attribute: String) -> Int? { read(attribute) as? Int }
+    func bool(_ attribute: String) -> Bool? { read(attribute) as? Bool }
+    func point(_ attribute: String) -> CGPoint? { read(attribute) as? CGPoint }
+    func node(_ attribute: String) -> FakeNode? { read(attribute) as? FakeNode }
+    func nodes(_ attribute: String) -> [FakeNode]? {
+        guard alive else { return nil }
+        return attribute == kAXChildrenAttribute ? kids() : read(attribute) as? [FakeNode]
+    }
+    func perform(_ action: String) -> Bool {
+        guard alive, let run = actions[action] else { return false }
+        run(); return true
+    }
+    func set(_ attribute: String, _ value: Any) -> Bool {
+        guard alive, let run = setters[attribute] else { return false }
+        run(value); return true
+    }
+}
+
+final class FakeMailUI {
+    typealias Item = SmartMailboxUIString
+
+    // MARK: What a test can change
+    var smartMailboxes = ["Existing", "Other"]
+    var hasViewer = true
+    var sectionExpanded = true
+    var selectedLabel: String? = "Inbox"
+    var otherWindows: [String] = []
+    /// The editor shows this name on opening; nil means the right one.
+    var editorOpensOn: String?
+    var existingRows = 3
+    var ignoredMenuOpens = 0
+    var ignoredEntryPresses = 0
+    var ignoredAddPresses = 0
+    var ignoredDefaultPress = false
+    /// Mail answers nothing for this long after the default button is pressed.
+    var silenceAfterDefault: TimeInterval = 0
+    /// Every choice in this popup lands on the next entry instead.
+    var misdirectedItem: Item?
+    var closeDelay: TimeInterval = 0.2
+    var answersWindows = true
+    var windowsReordered = 0
+    var language = "L"
+
+    // MARK: What a test reads afterwards
+    private(set) var log: [String] = []
+    private(set) var saved: Editor?
+    var editorOpen: Bool { editor != nil }
+    private(set) var time = Date(timeIntervalSince1970: 1_800_000_000)
+
+    struct Editor: Equatable {
+        struct Row: Equatable { var items: [Item]; var text: String? }
+        var name = ""
+        var match = Item.matchAll
+        var sent = false
+        var trash = false
+        var rows: [Row] = []
+    }
+
+    // MARK: Clock
+    private var pending: [(at: Date, run: () -> Void)] = []
+    func now() -> Date { time }
+    func sleep(_ interval: TimeInterval) {
+        time.addTimeInterval(interval)
+        let due = pending.filter { $0.at <= time }
+        pending.removeAll { $0.at <= time }
+        due.forEach { $0.run() }
+    }
+    private func after(_ delay: TimeInterval, _ run: @escaping () -> Void) { pending.append((time.addingTimeInterval(delay), run)) }
+
+    func name(_ item: Item) -> String { "\(language)-\(item)" }
+
+    // MARK: Application
+    private(set) lazy var app: FakeNode = {
+        let app = FakeNode(kAXApplicationRole)
+        app.attributes[kAXWindowsAttribute] = { [unowned self] in
+            guard self.answersWindows else { return nil }
+            var windows = self.otherWindows.map { FakeNode(kAXWindowRole, id: $0) }
+            if self.hasViewer { windows.append(self.viewer) }
+            if !self.hasViewer, let panel = self.panel { windows.append(panel) }
+            // The order changes at every look: nothing may depend on it.
+            self.windowsReordered += 1
+            return self.windowsReordered % 2 == 0 ? windows.reversed() : windows
+        }
+        func item(_ id: String, enabled: @escaping () -> Bool = { true }, _ run: @escaping () -> Void) -> FakeNode {
+            let item = FakeNode(kAXMenuItemRole, id: id)
+            item.attributes[kAXEnabledAttribute] = enabled
+            item.actions[kAXPressAction] = run
+            return item
+        }
+        let items = [
+            item("Mail.menuBar.fileMenu.newViewerWindow") { [unowned self] in
+                self.log.append("new viewer"); self.after(0.3) { self.hasViewer = true }
+            },
+            item("Mail.menuBar.mailboxMenu.newSmartMailbox") { [unowned self] in self.open(Editor(name: "New", rows: [.init(items: [.fieldFrom, .qualifierContains], text: "x")])) },
+            item("Mail.menuBar.mailboxMenu.editSmartMailbox",
+                 enabled: { [unowned self] in self.smartMailboxes.contains(self.selectedLabel ?? "") }) { [unowned self] in
+                self.open(Editor(name: self.editorOpensOn ?? self.selectedLabel ?? "", match: .matchAny, sent: true, trash: true,
+                                 rows: Array(repeating: .init(items: [.fieldSubject, .qualifierContains], text: "old"), count: self.existingRows)))
+            },
+        ]
+        let menu = FakeNode(kAXMenuRole); menu.kids = { items }
+        let barItem = FakeNode(kAXMenuBarItemRole); barItem.kids = { [menu] }
+        let bar = FakeNode(kAXMenuBarRole); bar.kids = { [barItem] }
+        app.attributes[kAXMenuBarAttribute] = { bar }
+        return app
+    }()
+
+    // MARK: Viewer and sidebar
+    private lazy var viewer: FakeNode = {
+        let window = FakeNode(kAXWindowRole, id: "Mail.messageViewer.window.1")
+        let close = FakeNode(kAXButtonRole)
+        close.actions[kAXPressAction] = { [unowned self] in self.log.append("close viewer"); self.after(0.2) { self.hasViewer = false } }
+        window.attributes[kAXCloseButtonAttribute] = { close }
+        let outline = FakeNode(kAXOutlineRole, id: "MailboxesOutlineView")
+        outline.attributes[kAXRowsAttribute] = { [unowned self] in self.sidebarRows() }
+        let area = FakeNode(kAXScrollAreaRole); area.kids = { [outline] }
+        let group = FakeNode(kAXSplitGroupRole); group.kids = { [area] }
+        window.kids = { [unowned self] in self.panel.map { [group, $0] } ?? [group] }
+        return window
+    }()
+
+    private func sidebarRows() -> [FakeNode] {
+        func row(_ label: String, level: Int, role: String, selectable: Bool = true) -> FakeNode {
+            let text = FakeNode(role, value: { label })
+            let cell = FakeNode(kAXCellRole); cell.kids = { [text] }
+            let row = FakeNode(kAXRowRole); row.kids = { [cell] }
+            row.attributes[kAXDisclosureLevelAttribute] = { level }
+            row.attributes[kAXSelectedAttribute] = { [unowned self] in selectable && self.selectedLabel == label }
+            row.setters[kAXSelectedAttribute] = { [unowned self] _ in self.log.append("select \(label)"); self.selectedLabel = label }
+            return row
+        }
+        let section = row(name(.sectionTitle), level: 0, role: kAXStaticTextRole)
+        section.attributes[kAXDisclosingAttribute] = { [unowned self] in self.sectionExpanded }
+        section.setters[kAXDisclosingAttribute] = { [unowned self] value in
+            self.sectionExpanded = value as? Bool == true
+            self.log.append(self.sectionExpanded ? "expand" : "collapse")
+            if !self.sectionExpanded, self.smartMailboxes.contains(self.selectedLabel ?? "") { self.selectedLabel = nil }
+        }
+        var rows = [row("Favourites", level: 0, role: kAXStaticTextRole), row("Inbox", level: 1, role: kAXTextFieldRole), section]
+        if sectionExpanded { rows += smartMailboxes.map { row($0, level: 1, role: kAXTextFieldRole) } }
+        // An ordinary mailbox with a smart mailbox's name, outside the section.
+        return rows + [row("Account", level: 0, role: kAXStaticTextRole), row("Existing", level: 2, role: kAXTextFieldRole, selectable: false)]
+    }
+
+    // MARK: Editor
+    private var editor: Editor?
+    private var panel: FakeNode?
+    private var rowNodes: [[FakeNode]] = []
+
+    private func open(_ contents: Editor) {
+        log.append("open editor")
+        after(0.4) { [unowned self] in
+            self.editor = contents
+            self.rowNodes = contents.rows.indices.map { self.makeRow($0) }
+            self.panel = self.makePanel()
+        }
+    }
+
+    private func close() {
+        panel?.alive = false
+        rowNodes.joined().forEach { $0.alive = false }
+        panel = nil; editor = nil; rowNodes = []
+    }
+
+    private func makePanel() -> FakeNode {
+        let panel = FakeNode(hasViewer ? kAXSheetRole : kAXWindowRole, id: "Mail.smartMailboxPanel")
+        let name = FakeNode(kAXTextFieldRole, value: { [unowned self] in self.editor?.name })
+        name.setters[kAXValueAttribute] = { [unowned self] in self.editor?.name = $0 as! String }
+        let match = popup([.matchAll, .matchAny], get: { [unowned self] in self.editor?.match ?? .matchAll }) { [unowned self] in self.editor?.match = $0 }
+        func box(_ item: Item, _ path: WritableKeyPath<Editor, Bool>) -> FakeNode {
+            let box = FakeNode(kAXCheckBoxRole, title: self.name(item), value: { [unowned self] in self.editor?[keyPath: path] == true ? 1 : 0 })
+            box.actions[kAXPressAction] = { [unowned self] in self.editor?[keyPath: path].toggle() }
+            return box
+        }
+        let area = FakeNode(kAXScrollAreaRole)
+        area.kids = { [unowned self] in Array(self.rowNodes.joined().reversed()) }
+        let ok = FakeNode(kAXButtonRole), cancel = FakeNode(kAXButtonRole)
+        ok.attributes[kAXEnabledAttribute] = { true }
+        ok.actions[kAXPressAction] = { [unowned self] in
+            self.log.append("default")
+            if self.silenceAfterDefault > 0 {
+                self.answersWindows = false
+                self.after(self.silenceAfterDefault) { self.answersWindows = true }
+            }
+            if self.ignoredDefaultPress { return }
+            self.saved = self.editor
+            self.after(self.closeDelay) { self.close() }
+        }
+        cancel.actions[kAXPressAction] = { [unowned self] in self.log.append("cancel"); self.after(0.1) { self.close() } }
+        panel.attributes[kAXDefaultButtonAttribute] = { ok }
+        panel.attributes[kAXCancelButtonAttribute] = { cancel }
+        let parts = [box(.includeSent, \.sent), box(.includeTrash, \.trash), name, match, area]
+        panel.kids = { parts }
+        return panel
+    }
+
+    private static let fieldItems: [Item] = [.fieldEntireMessage, .fieldFrom, .fieldAnyRecipient, .fieldSubject, .fieldDateReceived,
+                                             .fieldDateLastViewed, .fieldFlagged, .fieldUnflagged, .fieldRead, .fieldUnread, .fieldHasAttachment]
+    private static let textItems: [Item] = [.qualifierContains, .qualifierDoesNotContain, .qualifierBeginsWith, .qualifierEndsWith, .qualifierIsEqualTo]
+    private static func isText(_ item: Item) -> Bool { [.fieldEntireMessage, .fieldFrom, .fieldAnyRecipient, .fieldSubject].contains(item) }
+    private static func isDate(_ item: Item) -> Bool { [.fieldDateReceived, .fieldDateLastViewed].contains(item) }
+
+    /// Choosing a field or a date comparison replaces the row's controls, as Mail does.
+    private func rebuild(_ index: Int, _ row: Editor.Row) {
+        editor?.rows[index] = row
+        rowNodes[index].forEach { $0.alive = false }
+        rowNodes[index] = []
+        after(0.1) { [unowned self] in if self.editor != nil { self.rowNodes[index] = self.makeRow(index) } }
+    }
+
+    private func makeRow(_ index: Int) -> [FakeNode] {
+        guard let row = editor?.rows[index] else { return [] }
+        let y = CGFloat(100 + 30 * index)
+        var nodes = [popup(Self.fieldItems, at: CGPoint(x: 10, y: y), get: { [unowned self] in self.editor!.rows[index].items[0] }) { [unowned self] item in
+            if Self.isText(item) { self.rebuild(index, .init(items: [item, .qualifierContains], text: "")) }
+            else if Self.isDate(item) { self.rebuild(index, .init(items: [item, .sectionTitle], text: nil)) }  // "is today"
+            else { self.rebuild(index, .init(items: [item], text: nil)) }
+        }]
+        if row.items.count > 1 {
+            let date = Self.isDate(row.items[0])
+            nodes.append(popup(date ? [.sectionTitle, .qualifierInLast] : Self.textItems, at: CGPoint(x: 100, y: y + 1),
+                               get: { [unowned self] in self.editor!.rows[index].items[1] }) { [unowned self] item in
+                if date, item == .qualifierInLast { self.rebuild(index, .init(items: [row.items[0], item, .unitDays], text: "1")) }
+                else { self.editor?.rows[index].items[1] = item }
+            })
+        }
+        if row.items.count > 2 {
+            nodes.append(popup([.unitDays, .unitWeeks], at: CGPoint(x: 300, y: y), get: { [unowned self] in self.editor!.rows[index].items[2] }) { [unowned self] in
+                self.editor?.rows[index].items[2] = $0
+            })
+        }
+        if row.text != nil {
+            let field = FakeNode(kAXTextFieldRole, value: { [unowned self] in self.editor?.rows[index].text }, at: CGPoint(x: 200, y: y - 2))
+            field.setters[kAXValueAttribute] = { [unowned self] in self.editor?.rows[index].text = $0 as? String }
+            nodes.append(field)
+        }
+        let add = FakeNode(kAXButtonRole, id: "_NS:22", at: CGPoint(x: 400, y: y)), remove = FakeNode(kAXButtonRole, id: "_NS:10", at: CGPoint(x: 420, y: y))
+        add.actions[kAXPressAction] = { [unowned self] in
+            if self.ignoredAddPresses > 0 { self.ignoredAddPresses -= 1; return }
+            self.editor?.rows.append(.init(items: [.fieldFrom, .qualifierContains], text: ""))
+            self.rowNodes.append(self.makeRow(self.rowNodes.count))
+        }
+        remove.actions[kAXPressAction] = { [unowned self] in
+            self.editor?.rows.removeLast(); self.rowNodes.removeLast().forEach { $0.alive = false }
+        }
+        return nodes + [add, remove]
+    }
+
+    private func popup(_ items: [Item], at point: CGPoint = .zero, get: @escaping () -> Item, choose: @escaping (Item) -> Void) -> FakeNode {
+        var menu: FakeNode?
+        let popup = FakeNode(kAXPopUpButtonRole, value: { [unowned self] in self.editor == nil ? nil : self.name(get()) }, at: point)
+        popup.kids = { menu.map { [$0] } ?? [] }
+        popup.actions[kAXPressAction] = { [unowned self] in
+            if self.ignoredMenuOpens > 0 { self.ignoredMenuOpens -= 1; return }
+            let opened = FakeNode(kAXMenuRole)
+            let entries = items.enumerated().map { index, item -> FakeNode in
+                let entry = FakeNode(kAXMenuItemRole, title: self.name(item))
+                entry.actions[kAXPressAction] = {
+                    menu = nil
+                    self.log.append("choose \(item)")
+                    if self.ignoredEntryPresses > 0 { self.ignoredEntryPresses -= 1; return }
+                    choose(item == self.misdirectedItem ? items[(index + 1) % items.count] : item)
+                }
+                return entry
+            }
+            opened.kids = { entries }
+            opened.actions[kAXCancelAction] = { self.log.append("cancel menu"); menu = nil }
+            self.after(0.1) { menu = opened }
+        }
+        return popup
+    }
+}

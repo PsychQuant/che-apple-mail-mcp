@@ -40,11 +40,10 @@
   - 附件：Path 0 取不到時，`save_attachment` 退回 Mail 的 `save`；`download_if_missing` 請 Mail
     抓整封信再重試（#272）。
 - **Path 2a**
-  - 目前沒有任何工具使用。第一個候選是下面兩個智慧型信箱工具（#763）。
+  - 智慧型信箱：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯面板（#763）。
 - **Path 2b**
   - 寫信：`compose_email`、`create_draft`、`update_draft`、`reply_email`、`forward_email` 的內文都由
     Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
-  - 智慧型信箱：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯視窗（#763）。
 - **Path 3**
   - `open_mailto`：只開出撰寫視窗，存檔與寄出由使用者自己做。
   - `compose_email` 與 `create_draft` 的第一步也是 Path 3（開出視窗），之後的操作是 Path 2。
@@ -89,13 +88,14 @@
 
 **新寫的 Path 2 流程先用 2a**；2a 做不到的步驟才用 2b，並在該處註明原因。既有的寫信流程不因此改寫。
 
-還不知道的事，不得當成 2a 的優點寫進說明或 spec，要先實測：
+2026-12-17 以智慧型信箱的編輯面板實測（#763，macOS 27／Mail V10）：
 
-- Mail 留在背景時能不能完成操作。已知 2b 在背景按「新增智慧型信箱」不會開出面板；2a 沒有測過。
-- 比 2b 快多少。
+- **Mail 留在背景就能完成**：選單項目、面板、彈出選單、側邊欄選取與按「好」都有效，Mail 沒有變成前景。
+  2b 在背景按「新增智慧型信箱」不會開出面板。
+- **同樣的修改 2a 用 4.5–17 秒**，2b 用 20–53 秒。
+- 彈出選單必須真的打開才選得到，畫面上會閃一下。
 
-參考的實作是 `che-msg` 的 `che-line-mcp`。它的 `line-background` 在 LINE 留在背景時用這組 API，但只讀取、
-不選取；需要選取的 `line-capture` 仍要求 LINE 在前景。所以它不能證明背景選取可行。
+這些只在這一個面板上量過。換到別的視窗（例如撰寫視窗）時要重新實測，不得照樣宣稱。
 
 ## 每條路徑壞掉時的樣子
 

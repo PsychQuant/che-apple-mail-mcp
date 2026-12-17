@@ -23,11 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     non-standard shape) fails with `SMART_MAILBOX_NOT_EVALUABLE` naming every
     such criterion, and returns no messages.
   - `create_smart_mailbox` and `update_smart_mailbox` fill Mail's own smart
-    mailbox editor through Accessibility. Mail comes to the front and the
-    editor is open for several seconds to a few minutes (20 to 50 s for one to
-    three criteria, about 42 s for eight, in live runs); Mail
-    does not quit, and the plist is never written directly. They need
-    Accessibility, Automation and Full Disk Access. Nine criterion fields are
+    mailbox editor through Accessibility. Mail stays in the background when another
+    app is in front: its editor opens, its menus flash, and it closes again,
+    about 4 to 17 s for one to eight criteria in live runs. Mail does not quit,
+    and the plist is never written directly. They need Accessibility and Full
+    Disk Access, not Automation. Nine criterion fields are
     supported, a closed list: `from`, `any_recipient`, `subject`,
     `entire_message`, `date_received`, `date_last_viewed` (only "in the last
     N days or weeks"), `flagged`, `read_status`, `has_attachment`. Menu entries
@@ -38,19 +38,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     that holds a criterion it cannot write, or whose name another smart
     mailbox shares, or that sits inside a smart mailbox folder
     (`list_smart_mailboxes` shows `in_folder: true`).
-  - Both writing tools refuse with `MAIL_BUSY`, before Mail is brought
-    forward, when Mail has an open window that is not a plain viewer window: a
+  - Both writing tools refuse with `MAIL_BUSY`, before anything is
+    pressed, when Mail has an open window that is not a plain viewer window: a
     message being written, a message window, settings, or a viewer carrying a
-    sheet. They send no keyboard events; a popup menu they opened and cannot
-    pick from is closed with the menu's own cancel action. In live runs with
-    two compose windows open and Mail in use, 4 of 13 updates stopped midway
-    (none changed anything), which is what the refusal now prevents. The
-    refusal and the menu cancel action have not yet been run against Mail.
+    sheet. They send no keyboard events and do not use the pointer or the
+    clipboard. Their time limit still cancels the editor and puts Mail's window
+    back.
   - After confirming, the plist is read back for up to 5 seconds. The result's
     `verified` is `true`, `false` with a `diff`, or `"pending"` when the store
     did not show the change in time. Nothing is deleted, reverted or retried
-    in any case; after `"pending"`, a script timeout or malformed script
-    output, check `list_smart_mailboxes` before calling again.
+    in any case; after `"pending"`, check `list_smart_mailboxes` before calling
+    again.
+  - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
+    most of a large mail store can keep Mail busy for minutes when such a smart
+    mailbox is changed repeatedly (seen at about 100,000 messages).
   - Changes sync through iCloud to the user's other devices. The two writing
     tools were verified on macOS 27 / Mail V10 only: the editor's add and
     remove buttons are found by nib identifiers that another Mail version may
