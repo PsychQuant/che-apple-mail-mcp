@@ -141,10 +141,14 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             throw notFound("Mail did not answer when asked for its windows and their sheets")
         }
         guard state.busy == 0 else {
+            // Said only when it is so: an update may already have opened a viewer or moved the selection.
+            let touched = openedViewer || menuPressed || expandedSection || selectionChanged
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.mailBusy,
                 detail: "Mail has \(state.busy) open window(s) that are not plain viewer windows (a message being written, a message "
-                    + "window, settings, or a sheet), so nothing was opened or changed. Finish or close them and try again.")
+                    + "window, settings, or a sheet), so "
+                    + (touched ? "the editor was not opened and no smart mailbox was changed" : "nothing was opened or changed")
+                    + ". Finish or close them and try again.")
         }
         return state.viewers
     }
@@ -217,9 +221,16 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         if let reason = beforeConfirm() { throw mismatch("\(reason), so the editor was cancelled before confirming") }
         // The store check can take long: the limit is checked here and again after the last read.
         try checkDeadline()
-        // The store check takes time: the button is read again from the bound panel, so a panel
-        // that closed meanwhile is "no longer open", not a press that seems to have closed it.
+        // The editor's contents are read back once more, after the store check: what is
+        // confirmed is what was last read, not what the editor showed before that check ran.
+        stage = "read everything back"
+        try verifyAll()
+        stage = "confirm"
+        // The button is read again from the bound panel, so a panel that closed meanwhile is
+        // "no longer open", not a press that seems to have closed it. A read that ran past the
+        // limit reports the limit.
         guard let current = panel, let pressable = current.node(kAXDefaultButtonAttribute), pressable.isSame(button) else {
+            try checkDeadline()
             throw notFound("the smart mailbox editor is no longer open")
         }
         // Every read above can take long when Mail is busy; the limit is checked after the last
@@ -440,13 +451,22 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     /// field makes Mail rebuild the row; the popup it removed no longer answers, and it has no
     /// menu left. A reading that fails says nothing, so it is not "gone".
     private func popupIsGone(_ popup: Node) -> Bool {
-        guard let rows = try? rows(), let panel = try? panelChildren() else { return false }
-        let present = rows.flatMap(\.popups) + panel.filter { $0.role == kAXPopUpButtonRole }.map(\.node)
-        return !present.contains { $0.isSame(popup) }
+        guard let panel = try? panelChildren(),
+              let area = panel.first(where: { $0.role == kAXScrollAreaRole })?.node,
+              let inArea = try? readChildren(of: area, "the criterion area") else { return false }
+        // Every popup, also one that the grouping into rows would leave out.
+        return !(panel + inArea).contains { $0.role == kAXPopUpButtonRole && $0.node.isSame(popup) }
     }
 
-    /// The menu this run opened on `popup` is over: the popup shows none, or Mail removed the popup.
-    private func menuIsOver(_ popup: Node) -> Bool { menuIsClosed(popup) || popupIsGone(popup) }
+    /// The menu this run opened on `popup` is over: the popup was read and shows none, or it
+    /// does not answer and Mail has removed it. A popup that shows a menu is never "gone".
+    private func menuIsOver(_ popup: Node) -> Bool {
+        switch menuState(of: popup) {
+        case .some(.none): return true
+        case .some(.some): return false
+        case .none: return popupIsGone(popup)
+        }
+    }
 
     /// Opens the popup's menu and answers its entries. Mail can ignore a press made while the
     /// panel is still sliding open, so it is pressed again, only while no menu is open.
@@ -455,7 +475,6 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         // pressing over an open menu could shut it, or act on another control.
         closeMenu()
         guard openMenuOwner == nil else { throw notFound("\(what): a popup menu opened earlier could not be closed") }
-        openMenuOwner = popup
         for attempt in 1...3 {
             try checkDeadline()
             // Pressed only when the popup was read and shows no menu, on the first attempt as on
@@ -463,6 +482,11 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             // for, not pressed shut. Before the first press the popup gets a moment to answer.
             let closed = attempt == 1 ? wait(1, { self.menuIsClosed(popup) ? true : nil }) != nil : menuIsClosed(popup)
             guard closed else { break }
+            // Like any operation on the popup, a press needs its current value to be readable.
+            guard popup.text != nil else { throw notFound("\(what) did not tell its value") }
+            // The run owns the menu from this press on, not before: a menu that was already
+            // open is not this run's to cancel.
+            openMenuOwner = popup
             popup.press()
             let entries = wait(4) { () -> [Node]? in
                 guard case .some(.some(let menu)) = self.menuState(of: popup),
@@ -541,6 +565,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             closeMenu()
             if settled == true { return }
             let readBack = try third ?? popup().text
+            // The read that ends the attempt counts like any other: the chosen value is the result.
+            if third == nil, readBack == chosen { return }
             failure = mismatch("\(what) reads back \"\(readBack ?? "")\" after \"\(chosen)\" was chosen")
             guard readBack == shown else { throw failure }
         }
@@ -600,6 +626,7 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             }
             if settled == true { return }
             let readBack = try third ?? field().text
+            if third == nil, readBack == text { return }
             guard readBack == before else {
                 throw mismatch("\(what) reads back \"\(readBack ?? "")\" after \"\(text)\" was set")
             }
@@ -672,6 +699,15 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     private func verifyAll() throws {
         try checkDeadline()
+        do { try compareAll() } catch {
+            // Controls of an editor that closed answer nothing: that is "no longer open", not
+            // a value that differs.
+            _ = try openPanel()
+            throw error
+        }
+    }
+
+    private func compareAll() throws {
         let name = try nameField().text
         guard name == plan.name else { throw mismatch("the name field reads \"\(name ?? "")\"") }
         let match = try matchPopup().text ?? ""
@@ -759,6 +795,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         var rows: [Node]
         var levels: [Int]
         var names: [String?]
+        /// Whether each row is selected; nil where the row does not tell.
+        var selected: [Bool?]
         /// The Smart Mailboxes section row.
         var section: Int
         /// The rows inside that section, up to the next section row.
@@ -788,7 +826,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         for index in (section + 1)..<end where levels[index] == 1 {
             guard names[index] != nil else { throw notFound("a smart mailbox row in the sidebar did not tell its name") }
         }
-        return Sidebar(rows: rows, levels: levels, names: names, section: section, inside: (section + 1)..<end)
+        return Sidebar(rows: rows, levels: levels, names: names, selected: rows.map { $0.bool(kAXSelectedAttribute) },
+                       section: section, inside: (section + 1)..<end)
     }
 
     private func select(_ target: SmartMailboxEditorPlan.Target) throws {
@@ -828,19 +867,6 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             throw notFound("the sidebar outline \(Self.sidebarOutlineIdentifier)")
         }
         var sidebar = try readSidebar(rows, titles: target.sectionTitles)
-        // A row that does not tell whether it is selected leaves the selection unrecorded.
-        let states = rows.map { $0.bool(kAXSelectedAttribute) }
-        let selected = rows.indices.filter { states[$0] == true }
-        // The name comes from the reading already made, where it has one.
-        if !states.contains(nil), selected.count == 1, let label = sidebar.names[selected[0]] ?? label(rows[selected[0]]) {
-            recordedRow = (selected[0], label)
-            // The new name is accepted at this position afterwards only if the row that was
-            // selected is the target: a row directly inside the section with the target's name,
-            // as read in this same look (with the section collapsed it cannot be).
-            recordedRowIsTarget = sidebar.inside.contains(selected[0]) && sidebar.levels[selected[0]] == 1
-                && sidebar.names[selected[0]] == target.name
-        }
-
         // Whether the section is expanded has to be read: taking "no answer" for collapsed would
         // end with this run collapsing a section the user had open.
         guard let disclosing = wait(5, { () -> Bool? in
@@ -849,6 +875,20 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             return look.rows[look.section].bool(kAXDisclosingAttribute)
         }) else {
             throw notFound("the Smart Mailboxes section of the sidebar did not tell whether it is expanded")
+        }
+        // The selection is recorded from that one reading: position, label and "is it the
+        // target" together, with no further read of the row. It is the reading the target is
+        // found on, or, when the section has to be expanded first, the last one before that:
+        // the position is compared again only after the section is collapsed. A row that does
+        // not tell whether it is selected, or its name, leaves the selection unrecorded.
+        let selected = sidebar.rows.indices.filter { sidebar.selected[$0] == true }
+        if !sidebar.selected.contains(nil), selected.count == 1, let label = sidebar.names[selected[0]] {
+            recordedRow = (selected[0], label)
+            // The new name is accepted at this position afterwards only if the row that was
+            // selected is the target: a row directly inside the section with the target's name
+            // (with the section collapsed it cannot be).
+            recordedRowIsTarget = sidebar.inside.contains(selected[0]) && sidebar.levels[selected[0]] == 1
+                && sidebar.names[selected[0]] == target.name
         }
         if !disclosing {
             expandedSection = true

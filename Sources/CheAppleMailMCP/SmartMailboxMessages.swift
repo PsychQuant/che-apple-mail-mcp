@@ -122,9 +122,11 @@ struct SmartMailboxMessages {
                 detail: "the Envelope Index could not be opened, so smart mailbox \(id) was not evaluated and no messages "
                     + "were returned. Reading it needs Full Disk Access; check_fda reports the grant and retries opening the index.")
         }
-        // The listing reads on a connection of its own. Whether that opens is asked here, before
-        // the exclusions: an index that cannot be opened comes first in the order of failures.
-        do { try reader.checkListingConnection() } catch {
+        // The listing reads on a connection of its own. It is opened here, before the
+        // exclusions, and that same connection is the one the messages are read on: an index
+        // that cannot be opened comes first in the order of failures.
+        let listing: SmartMailboxListingConnection
+        do { listing = try reader.openListing() } catch {
             Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index could not be opened for smart mailbox "
                 + "\(Self.forLog(id)); no messages were returned\n")
             throw SmartMailboxToolError(
@@ -148,7 +150,7 @@ struct SmartMailboxMessages {
         }
         do {
             let page = try reader.smartMailboxMessages(mailbox, exclusions: exclusions, limit: limit,
-                                                       now: now(), calendar: calendar)
+                                                       now: now(), calendar: calendar, listing: listing)
             return ["messages": page.results, "truncated": page.truncated, "evaluation": "sqlite"]
         } catch let unavailable as SmartMailboxIndexUnavailableError {
             Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index could not be opened for smart mailbox "
@@ -280,7 +282,10 @@ struct SmartMailboxMessages {
             }
             leaves.append((role, leaf))
         }
-        let mine = snapshot.mailboxes.filter { $0.account == account }
+        // The roles of an account are among its own mailboxes. A `local` row that carries the
+        // same id is an On My Mac mailbox: Mail's answer for the account says nothing about it,
+        // so it is neither offered as a candidate nor taken for a confirmed path.
+        let mine = snapshot.mailboxes.filter { $0.account == account && $0.scheme != "local" }
         let entries: [(path: String, components: [String])] = mine.map { ($0.path, $0.components) }
         let candidates = specialMailboxPathCandidates(leaves: leaves, mailboxes: entries)
         for (role, leaf) in leaves where !candidates.contains(where: { $0.key == role }) {

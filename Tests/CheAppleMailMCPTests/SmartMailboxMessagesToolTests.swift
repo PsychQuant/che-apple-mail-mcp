@@ -395,6 +395,19 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10", "19", "15", "17"])
     }
 
+    /// A `local` mailbox with the account's id is not a candidate for the account's role: with
+    /// no remote mailbox of the name Mail gives, the role is not established.
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
+    func testALocalMailboxIsNotACandidateForAnAccountsRole() async throws {
+        let mail = await installMail()
+        mail.namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Spam", "INBOX"]
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])],
+                                          extraSQL: "INSERT INTO mailboxes (ROWID, url) VALUES (8, 'local://UUID-A/Spam');")
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: no Envelope Index mailbox of the account is a candidate for the junk mailbox \"Spam\""))
+        XCTAssertEqual(mail.proofs, 0)
+    }
+
     /// An id written to the log carries no control characters and is cut short.
     // spec-example: smart-mailboxes / id in the diagnostics log
     func testAnIdIsWrittenToTheLogWithoutControlCharacters() {

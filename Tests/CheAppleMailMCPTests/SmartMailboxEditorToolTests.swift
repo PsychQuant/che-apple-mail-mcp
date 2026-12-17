@@ -951,4 +951,41 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(ToolAccess.of("list_smart_mailboxes"), .readLocal)
         XCTAssertEqual(ToolAccess.of("list_smart_mailbox_messages"), .readMail)
     }
+
+    /// A criterion as `list_smart_mailboxes` returns it is accepted by the write tools unchanged.
+    // spec-example: smart-mailboxes / listed criterion passed back
+    func testAListedCriterionIsAcceptedUnchanged() throws {
+        func value(_ any: Any) -> Value {
+            switch any {
+            case let flag as Bool: return .bool(flag)
+            case let number as Int: return .int(number)
+            case let text as String: return .string(text)
+            case let object as [String: Any]: return .object(object.mapValues(value))
+            case let list as [Any]: return .array(list.map(value))
+            default: return .null
+            }
+        }
+        let inputs: [[String: Any]] = [
+            ["field": "from", "qualifier": "contains", "value": "alice"],
+            ["field": "date_received", "qualifier": "in_last", "value": ["amount": 2, "unit": "weeks"]],
+            ["field": "flagged", "value": true],
+            ["field": "read_status", "value": "unread"],
+            ["field": "has_attachment"],
+        ]
+        let criteria = try inputs.map { try SmartMailboxCriterion.parse($0) }
+        let listed = criteria.map { SmartMailboxJSON.criterion(.editable($0)) }
+        XCTAssertEqual(listed.map { $0["editable"] as? Bool }, Array(repeating: true, count: 5))
+        XCTAssertEqual(listed.map { Set($0.keys) }, [["field", "qualifier", "value", "editable"], ["field", "qualifier", "value", "editable"],
+                                                      ["field", "value", "editable"], ["field", "value", "editable"], ["field", "editable"]])
+        let definition = try SmartMailboxEditorArguments.definition(from: [
+            "name": .string("n"), "match": .string("all"), "criteria": .array(listed.map(value))])
+        XCTAssertEqual(definition.criteria, criteria)
+
+        // A criterion the listing marked as not editable is refused, by that key.
+        XCTAssertThrowsError(try SmartMailboxEditorArguments.definition(from: [
+            "name": .string("n"), "match": .string("all"),
+            "criteria": .array([.object(["field": .string("from"), "qualifier": .string("contains"), "value": .string("a"), "editable": .bool(false)])])])) {
+            XCTAssertTrue($0.localizedDescription.contains("\"editable\" can only be true"), $0.localizedDescription)
+        }
+    }
 }

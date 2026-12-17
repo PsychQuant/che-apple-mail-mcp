@@ -13,7 +13,9 @@ import MailSQLite
 /// Tool arguments → the plain values `SmartMailboxDefinition.parse` validates.
 enum SmartMailboxEditorArguments {
     static let definitionKeys: Set<String> = ["name", "match", "include_sent", "include_trash", "criteria"]
-    static let criterionKeys: Set<String> = ["field", "qualifier", "value"]
+    /// `editable` is what the listing adds to a criterion it can map; it is accepted when true,
+    /// so that a listed criterion can be passed back as it was returned.
+    static let criterionKeys: Set<String> = ["field", "qualifier", "value", "editable"]
     static let dateValueKeys: Set<String> = ["amount", "unit"]
 
     /// Native Swift values, so the model's casts stay strict (a JSON `1` is not a boolean and
@@ -57,6 +59,11 @@ enum SmartMailboxEditorArguments {
             if let unknown = Set(criterion.keys).subtracting(criterionKeys).sorted().first {
                 throw SmartMailboxError.invalidDefinition(
                     "criteria[\(index)]: unknown key \"\(unknown)\"; a criterion is field, qualifier, value")
+            }
+            if let editable = criterion["editable"], editable as? Bool != true {
+                throw SmartMailboxError.invalidDefinition(
+                    "criteria[\(index)]: \"editable\" can only be true, as list_smart_mailboxes returns it; "
+                        + "a criterion listed with editable false cannot be written")
             }
             if let value = criterion["value"] as? [String: Any],
                let unknown = Set(value.keys).subtracting(dateValueKeys).sorted().first {

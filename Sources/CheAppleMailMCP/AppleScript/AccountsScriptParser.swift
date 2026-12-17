@@ -104,8 +104,11 @@ public enum AccountsScriptParser {
     /// something from an account being absent (#763): a skipped record would look like an
     /// account Mail does not have.
     public static func parseComplete(_ raw: String) -> [AccountInfo]? {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        // Only the line ending osascript adds is taken off. A last record of spaces is a record
+        // that could not be read, not the end of the list.
+        var trimmed = Substring(raw)
+        while let last = trimmed.last, last.isNewline { trimmed.removeLast() }
         var result: [AccountInfo] = []
         // Empty records are kept by the split: one after the last separator ends the list, any
         // other stands for an account that could not be read.

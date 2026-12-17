@@ -425,8 +425,90 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertEqual(mail.log.filter { $0 == "choose qualifierEndsWith" }.count, 1, "\(mail.log)")
     }
 
+    /// What the editor shows is read back after the store check: a change made in the panel
+    /// while that check ran is seen, and the editor is cancelled.
+    // spec-example: smart-mailboxes / editor changed during the store check
+    func testAnEditorChangedDuringTheStoreCheckIsNotConfirmed() {
+        let mail = FakeMailUI()
+        let report = run(mail, target: "Existing", beforeConfirm: { mail.typeIntoNameField("別的名稱"); return nil })
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_MISMATCH: the name field reads"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertNil(mail.saved)
+        assertClean(report, mail)
+    }
+
+    /// The second read of the default button runs past the limit and gives nothing: the limit is reported.
+    // spec-example: smart-mailboxes / deadline before confirming
+    func testAFailedButtonReadPastTheLimitReportsTheLimit() {
+        let mail = FakeMailUI(); mail.defaultButtonSecondReadTakes = 120; mail.defaultButtonSecondReadFails = true
+        let report = run(mail)
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertTrue(report.failure.localizedDescription.contains("within 90 seconds"), report.failure.localizedDescription)
+    }
+
+    /// The requested text first shown at the read that ends an attempt is the result, not a mismatch.
+    // spec-example: smart-mailboxes / requested value at the end of an attempt
+    func testTheRequestedValueSeenAtTheEndOfAnAttemptIsAccepted() {
+        let mail = FakeMailUI(); mail.nameAppliesOnEndingRead = true
+        let report = run(mail)
+        XCTAssertTrue(report.confirmed, "\(String(describing: report.error))")
+        XCTAssertEqual(mail.log.filter { $0 == "set name" }.count, 1, "\(mail.log)")
+        XCTAssertEqual(mail.saved?.name, "測試")
+    }
+
+    /// A popup that stopped telling its value after an ignored press is not pressed a second time.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testAPopupThatStopsTellingItsValueIsNotPressedAgain() {
+        let mail = FakeMailUI(); mail.ignoredMenuOpens = 1; mail.popupValueUnreadableAfterPress = true
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("did not tell its value"), report.failure.localizedDescription)
+        XCTAssertEqual(mail.popupPresses, 1)
+    }
+
+    /// A menu that was open before the run touched the popup is not the run's to cancel.
+    // spec-example: smart-mailboxes / menu that does not close
+    func testAMenuTheRunDidNotOpenIsNotCancelled() {
+        let mail = FakeMailUI(); mail.menusStartOpen = true
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertEqual(mail.popupPresses, 0)
+        XCTAssertFalse(mail.log.contains("cancel menu"), "\(mail.log)")
+    }
+
+    /// A window refused after the run opened a viewer is not reported as "nothing was opened".
+    // spec-example: smart-mailboxes / window that opens while the menu item is looked for
+    func testAWindowRefusedAfterAViewerWasOpenedSaysSo() {
+        // The window list is read a fixed number of times before the editor item is pressed;
+        // the first count at which the viewer is already open is the case under test.
+        var seen = false
+        for reads in 2...14 where !seen {
+            let mail = FakeMailUI(); mail.hasViewer = false; mail.composeWindowAppearsAfterReads = reads
+            let text = run(mail, target: "Existing").failure.localizedDescription
+            guard mail.log.contains("new viewer"), text.hasPrefix("MAIL_BUSY: ") else { continue }
+            seen = true
+            XCTAssertTrue(text.contains("the editor was not opened and no smart mailbox was changed"), text)
+            XCTAssertFalse(text.contains("nothing was opened"), text)
+            XCTAssertFalse(mail.log.contains("open editor"), "\(mail.log)")
+        }
+        XCTAssertTrue(seen, "no read count reached a refusal after the viewer was opened")
+    }
+
+    /// A viewer of the user's that opens while the new-viewer item is looked for is found by
+    /// the look made after it, and used: the item is not pressed.
+    // spec-example: smart-mailboxes / window identity
+    func testAViewerThatAppearsWhileTheNewViewerItemIsReadIsUsed() {
+        let mail = FakeMailUI(); mail.hasViewer = false; mail.userViewerAppearsOnEnabledRead = true
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.confirmed, "\(String(describing: report.error))")
+        XCTAssertNotNil(mail.saved)
+        XCTAssertFalse(mail.log.contains("new viewer"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("close user viewer"), "\(mail.log)")
+        XCTAssertTrue(mail.userViewerOpen)
+    }
+
     /// The editor is gone when the last store check returns: its default button is not pressed.
-    // spec-example: smart-mailboxes / target changed before confirming
+    // spec-example: smart-mailboxes / editor gone before confirming
     func testAnEditorThatClosedDuringTheLastCheckIsNotConfirmed() {
         let mail = FakeMailUI()
         let report = run(mail, target: "Existing", beforeConfirm: { mail.closeEditorNow(); return nil })

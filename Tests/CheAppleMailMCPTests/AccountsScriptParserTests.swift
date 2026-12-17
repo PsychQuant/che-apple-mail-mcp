@@ -226,5 +226,7 @@ final class AccountsScriptParserCompleteTests: XCTestCase {
         XCTAssertNil(AccountsScriptParser.parseComplete(record("a") + rs + rs + record("b")), "an empty record in the middle")
         XCTAssertNil(AccountsScriptParser.parseComplete(rs + record("a")), "an empty first record")
         XCTAssertNil(AccountsScriptParser.parseComplete(record("a") + rs + rs), "two trailing separators")
+        XCTAssertNil(AccountsScriptParser.parseComplete(record("a") + rs + "  "), "a last record of spaces is not the end of the list")
+        XCTAssertEqual(AccountsScriptParser.parseComplete(record("a") + rs + "\n")?.count, 1, "the line ending osascript adds")
     }
 }

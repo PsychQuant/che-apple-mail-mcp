@@ -55,6 +55,13 @@ public struct SmartMailboxMailboxesChangedError: Error, Equatable, LocalizedErro
     }
 }
 
+/// The read-only connection one listing reads on; closed when the listing lets go of it.
+public final class SmartMailboxListingConnection {
+    let db: OpaquePointer
+    init(db: OpaquePointer) { self.db = db }
+    deinit { sqlite3_close(db) }
+}
+
 /// The Envelope Index could not be opened for the listing's own connection.
 public struct SmartMailboxIndexUnavailableError: Error, Equatable, LocalizedError {
     public let reason: String
@@ -318,7 +325,8 @@ extension EnvelopeIndexReader {
     /// `date_received` (ISO 8601), `mailbox` (path) and `account_name`. `truncated` is
     /// true when more rows matched than `limit` (fetches `limit + 1`).
     public func smartMailboxMessages(_ mailbox: SmartMailbox, exclusions: SmartMailboxExclusionMailboxes, limit: Int,
-                                     now: Date, calendar: Calendar) throws -> (results: [[String: Any]], truncated: Bool) {
+                                     now: Date, calendar: Calendar,
+                                     listing: SmartMailboxListingConnection? = nil) throws -> (results: [[String: Any]], truncated: Bool) {
         guard db != nil else { throw MailSQLiteError.queryFailed("Database not open") }
         // Enforce the precondition: a non-standard shape has every criterion translatable
         // but an unknown outer structure, and evaluating it here would be silently wrong.
@@ -343,8 +351,10 @@ extension EnvelopeIndexReader {
         // connection opened for this call: the reader's own connection is shared by the
         // server's concurrent requests, and a transaction on it would fail a second listing
         // and take other reads into this one's snapshot.
-        let db = try openListingConnection()
-        defer { sqlite3_close(db) }
+        // The caller hands in the connection it opened before it established the exclusions;
+        // without one, it is opened here.
+        let held = try listing ?? openListing()
+        let db = held.db
         sqlite3_busy_timeout(db, Self.busyTimeoutMilliseconds)
         // The draft-status expression calls a function the reader registers per connection.
         try Self.registerDraftsFolderFunction(db)
@@ -445,10 +455,11 @@ extension EnvelopeIndexReader {
         return db
     }
 
-    /// Whether the listing can open its connection, asked before anything else is established,
-    /// so that an index that cannot be opened is reported as that and not as a later failure.
-    public func checkListingConnection() throws {
-        sqlite3_close(try openListingConnection())
+    /// Opens the connection the listing reads on. The tool opens it before anything else is
+    /// established and hands this same connection to `smartMailboxMessages`, so that an index
+    /// that cannot be opened is reported as that and not as a later failure.
+    public func openListing() throws -> SmartMailboxListingConnection {
+        SmartMailboxListingConnection(db: try openListingConnection())
     }
 
     /// Binds every parameter and checks each result: a parameter SQLite refused would stay

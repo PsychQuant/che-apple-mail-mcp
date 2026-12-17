@@ -283,6 +283,21 @@ final class SmartMailboxQueryTests: XCTestCase {
         }
     }
 
+    /// A connection opened ahead of the listing is the one the messages are read on.
+    // spec-example: smart-mailboxes / listing beside another read
+    func testTheListingReadsOnTheConnectionItIsGiven() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1)])
+        let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
+                                                        classified: [Self.inbox], mailboxURLs: Self.urls)
+        let listing = try reader.openListing()
+        var used: [OpaquePointer] = []
+        reader.listingConnectionSetup = { used.append($0) }
+        let page = try reader.smartMailboxMessages(mailbox([.text(.from, .contains, "alice")]), exclusions: exclusions,
+                                                   limit: 10, now: Self.now, calendar: Self.calendar, listing: listing)
+        XCTAssertEqual(page.results.count, 1)
+        XCTAssertEqual(used, [listing.db])
+    }
+
     /// A URL that is not valid UTF-8 is not read as its repaired text, NUL or not.
     // spec-example: smart-mailboxes / classified mailbox changed
     func testAMailboxURLThatIsNotValidTextIsNotClassified() throws {
