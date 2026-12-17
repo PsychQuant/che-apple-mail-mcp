@@ -124,6 +124,64 @@ final class SmartMailboxToolsTests: LocalMailboxRoleFixture {
         } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_STORE_UNREADABLE"), "\(error)") }
     }
 
+    private func ids(_ page: [String: Any]) -> [String] {
+        ((page["messages"] as? [[String: Any]]) ?? []).compactMap { $0["id"] as? String }.sorted()
+    }
+
+    /// An account whose roles are all configured is still checked against Mail's account list
+    /// once that list has been read for another account: one Mail no longer has is left out.
+    // spec-example: smart-mailboxes / configured roles and Mail's account list
+    func testAConfiguredAccountMailNoLongerListsIsLeftOut() async throws {
+        try sql("INSERT INTO mailboxes(ROWID, url) VALUES (12,'imap://\(other)/Spam'), (13,'imap://\(other)/Sent'), (14,'imap://\(other)/Deleted')")
+        try store([read])
+        try configure([account: ["junk": ["Spam"], "sent": ["Sent"], "trash": ["Deleted"]]])
+        var mail = Proof(verified: true); mail.accounts = [other]
+        let page = try await query(access: .auto, control: mail)
+        XCTAssertEqual(ids(page), ["30", "70"], "the configured account's mail is not listed: Mail no longer has it")
+        XCTAssertEqual(page["exclusion_source"] as? String, "mixed")
+    }
+
+    /// Mailboxes left out on the strength of Mail's account list alone are not reported as `local`.
+    // spec-example: smart-mailboxes / configured roles and Mail's account list
+    func testAnExclusionByMailsAccountListIsNotReportedAsLocal() async throws {
+        try sql("DELETE FROM messages WHERE mailbox=3; DELETE FROM mailboxes WHERE ROWID=3")
+        try store([read])
+        var mail = Proof(verified: true); mail.accounts = ["99999999-9999-4999-8999-999999999999"]
+        let page = try await query(access: .auto, control: mail)
+        XCTAssertEqual(ids(page), ["70"])
+        XCTAssertEqual(page["exclusion_source"] as? String, "mail")
+    }
+
+    /// A configured path is compared as written: another Unicode spelling of the name is not it.
+    // spec-example: smart-mailboxes / configured roles and access policy
+    func testAConfiguredPathIsComparedAsWritten() async throws {
+        await forbidScripts()
+        try sql("DELETE FROM messages WHERE mailbox=3; DELETE FROM mailboxes WHERE ROWID=3; "
+            + "INSERT INTO mailboxes(ROWID, url) VALUES (15,'imap://\(account)/Cafe%CC%81')")
+        try store([read])
+        try configure([account: ["junk": ["Caf\u{E9}"], "sent": ["Sent"], "trash": ["Deleted"]]])
+        do {
+            _ = try await query()
+            XCTFail("the decomposed spelling was taken for the configured mailbox")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED"), "\(error)") }
+    }
+
+    /// One mailbox cannot be two roles, whichever source established each.
+    // spec-example: smart-mailboxes / configured roles and access policy
+    func testOneMailboxEstablishedAsTwoRolesIsRefused() async throws {
+        try sql("DELETE FROM messages WHERE mailbox=3; DELETE FROM mailboxes WHERE ROWID=3")
+        try store([read])
+        try configure([account: ["junk": ["Deleted"]]])
+        var mail = Proof(verified: true); mail.accounts = [account]
+        do {
+            _ = try await query(access: .auto, control: mail)
+            XCTFail("Deleted was accepted as junk (configured) and as trash (Mail)")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED"), "\(error)")
+            XCTAssertTrue(error.localizedDescription.contains("two roles"), "\(error)")
+        }
+    }
+
     /// Under `never` the two writing tools are refused before anything is read or opened.
     // spec-example: smart-mailboxes / configured roles and access policy
     func testWritingToolsAreRefusedUnderNever() async throws {

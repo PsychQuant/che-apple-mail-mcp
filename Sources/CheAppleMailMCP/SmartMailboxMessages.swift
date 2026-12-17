@@ -258,7 +258,9 @@ struct SmartMailboxMessages {
             let mine = snapshot.mailboxes.filter { $0.account == account && $0.scheme != "local" }
             for role in roles {
                 guard let path = configured[account]?[role] else { open[account, default: []].append(role); continue }
-                let rows = mine.filter { $0.components == path }
+                // As written: `==` on strings would take another Unicode spelling of the name
+                // for the configured mailbox.
+                let rows = mine.filter { Self.sameComponents($0.components, path) }
                 guard rows.count == 1 else {
                     return .unresolved("account \(account): the \(role) mailbox configured in mailbox-roles.json "
                         + "matches \(rows.count) Envelope Index mailboxes of the account, not exactly one")
@@ -269,6 +271,7 @@ struct SmartMailboxMessages {
         }
         // Every role of every account is configured: Mail is not asked anything.
         guard !open.isEmpty else {
+            if let clash = Self.sharedRole(resolved) { return .unresolved(clash) }
             return .resolved(SmartMailboxExclusionMailboxes(junk: resolved["junk"] ?? [], trash: resolved["trash"] ?? [],
                                                             sent: resolved["sent"] ?? [], classified: classified,
                                                             mailboxURLs: urls))
@@ -289,14 +292,16 @@ struct SmartMailboxMessages {
 
         var unavailable: Set<Int> = []
         for account in accounts {
-            // An account whose roles are all configured was not left open: Mail's list is not
-            // consulted for it.
-            guard let roles = open[account] else { continue }
+            // The list was read, so it is used for every account, also one whose roles are all
+            // configured: Mail does not show the messages of an account it no longer has.
             guard mailAccounts.contains(account) else {
                 // Its `local` rows are On My Mac mailboxes that happen to carry the same id: kept.
                 unavailable.formUnion(snapshot.mailboxes.filter { $0.account == account && $0.scheme != "local" }.map(\.rowId))
+                // These mailboxes are left out on Mail's word.
+                sources.insert("mail")
                 continue
             }
+            guard let roles = open[account] else { continue }
             switch await resolveAccount(account, roles: roles, snapshot: snapshot) {
             case .failure(let why): return .unresolved("account \(account): \(why.text)")
             case .success(let rowIds):
@@ -304,9 +309,28 @@ struct SmartMailboxMessages {
                 sources.insert("mail")
             }
         }
+        if let clash = Self.sharedRole(resolved) { return .unresolved(clash) }
         return .resolved(SmartMailboxExclusionMailboxes(junk: resolved["junk"] ?? [], trash: resolved["trash"] ?? [],
                                                         sent: resolved["sent"] ?? [], unavailable: unavailable,
                                                         classified: classified, mailboxURLs: urls))
+    }
+
+    /// Path components compared as written, code unit by code unit.
+    static func sameComponents(_ a: [String], _ b: [String]) -> Bool {
+        a.count == b.count && zip(a, b).allSatisfy { $0.utf8.elementsEqual($1.utf8) }
+    }
+
+    /// One mailbox cannot be two roles. The configuration and Mail each answer for their own
+    /// roles, so the same row can come back for two of them; that is a conflict, not a result.
+    static func sharedRole(_ resolved: [String: Set<Int>]) -> String? {
+        let roles = resolved.keys.sorted()
+        for (index, first) in roles.enumerated() {
+            for second in roles[(index + 1)...] where !resolved[first]!.isDisjoint(with: resolved[second]!) {
+                return "one Envelope Index mailbox was established for two roles (\(first) and \(second)); "
+                    + "check mailbox-roles.json against what Mail names for the account"
+            }
+        }
+        return nil
     }
 
     struct Unresolved: Error { let text: String }
@@ -356,7 +380,7 @@ struct SmartMailboxMessages {
         case .success(let components):
             var rowIds: [String: Set<Int>] = [:]
             for (role, path) in components {
-                let ids = Set(mine.filter { $0.components == path }.map(\.rowId))
+                let ids = Set(mine.filter { Self.sameComponents($0.components, path) }.map(\.rowId))
                 guard !ids.isEmpty else { return .failure(Unresolved(text: "the confirmed \(role) mailbox has no Envelope Index row")) }
                 rowIds[role] = ids
             }
