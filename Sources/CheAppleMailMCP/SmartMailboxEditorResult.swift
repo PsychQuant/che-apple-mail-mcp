@@ -15,6 +15,8 @@ struct SmartMailboxEditorScriptResult: Equatable {
     var panelLeftOpen: Bool
     var selectionRestored: Bool
     var uiRestored: Bool
+    /// Statements the script did again because a reference into the editor did not resolve.
+    var panelRetries: Int = 0
 
     /// The stage during which the script presses the editor's default button. A failure in
     /// this stage can precede the press or follow it, so it is not reported as "nothing was
@@ -30,7 +32,7 @@ struct SmartMailboxEditorScriptResult: Equatable {
 
     private static let keys: Set<String> = [
         "version", "status", "message", "error_number", "stage", "confirmed", "panel_left_open",
-        "selection_restored", "ui_restored",
+        "selection_restored", "ui_restored", "panel_retries",
     ]
 
     private static func isBool(_ value: Any?) -> Bool {
@@ -43,7 +45,7 @@ struct SmartMailboxEditorScriptResult: Equatable {
         return number.doubleValue == number.doubleValue.rounded() && abs(number.doubleValue) < 1e15
     }
 
-    /// Strict: exactly the nine keys, each of its type, version 1, a known status. A status
+    /// Strict: exactly the ten keys, each of its type, version 1, a known status. A status
     /// of "ok" without `confirmed` is malformed too: the script only ends "ok" after the
     /// editor closed on its default button.
     static func parse(_ raw: String) throws -> SmartMailboxEditorScriptResult {
@@ -59,7 +61,8 @@ struct SmartMailboxEditorScriptResult: Equatable {
               isBool(object["confirmed"]), let confirmed = object["confirmed"] as? Bool,
               isBool(object["panel_left_open"]), let panelLeftOpen = object["panel_left_open"] as? Bool,
               isBool(object["selection_restored"]), let selectionRestored = object["selection_restored"] as? Bool,
-              isBool(object["ui_restored"]), let uiRestored = object["ui_restored"] as? Bool else {
+              isBool(object["ui_restored"]), let uiRestored = object["ui_restored"] as? Bool,
+              isInteger(object["panel_retries"]), let panelRetries = object["panel_retries"] as? Int, panelRetries >= 0 else {
             throw malformed("a value has the wrong type")
         }
         let failed: Bool
@@ -71,7 +74,8 @@ struct SmartMailboxEditorScriptResult: Equatable {
         guard failed || confirmed else { throw malformed("status ok without a confirmed editor") }
         return SmartMailboxEditorScriptResult(failed: failed, message: message, errorNumber: number, stage: stage,
                                               confirmed: confirmed, panelLeftOpen: panelLeftOpen,
-                                              selectionRestored: selectionRestored, uiRestored: uiRestored)
+                                              selectionRestored: selectionRestored, uiRestored: uiRestored,
+                                              panelRetries: panelRetries)
     }
 
     /// System Events' assistive-access denial. (-1719 is AppleScript's generic invalid

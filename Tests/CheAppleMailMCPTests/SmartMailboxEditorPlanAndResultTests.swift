@@ -88,6 +88,7 @@ final class SmartMailboxEditorPlanAndResultTests: XCTestCase {
         XCTAssertTrue(late.failed)
         XCTAssertTrue(late.confirmed)
         XCTAssertFalse(late.uiRestored)
+        XCTAssertEqual(try SmartMailboxEditorScriptResult.parse(SmartMailboxEditorToolTests.scriptReply(panelRetries: 2)).panelRetries, 2)
     }
 
     func testMalformedOutputIsAnUnknownOutcome() {

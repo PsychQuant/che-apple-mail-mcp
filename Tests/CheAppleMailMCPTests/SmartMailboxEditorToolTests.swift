@@ -69,11 +69,11 @@ final class SmartMailboxEditorToolTests: XCTestCase {
 
     static func scriptReply(status: String = "ok", message: String = "", number: Int = 0, stage: String = "confirm",
                             confirmed: Bool = true, panelLeftOpen: Bool = false, selectionRestored: Bool = true,
-                            uiRestored: Bool = true) -> String {
+                            uiRestored: Bool = true, panelRetries: Int = 0) -> String {
         let object: [String: Any] = [
             "version": 1, "status": status, "message": message, "error_number": number, "stage": stage,
             "confirmed": confirmed, "panel_left_open": panelLeftOpen, "selection_restored": selectionRestored,
-            "ui_restored": uiRestored,
+            "ui_restored": uiRestored, "panel_retries": panelRetries,
         ]
         return String(decoding: try! JSONSerialization.data(withJSONObject: object, options: [.sortedKeys]), as: UTF8.self)
     }

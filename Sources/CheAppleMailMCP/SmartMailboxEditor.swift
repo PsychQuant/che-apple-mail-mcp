@@ -233,6 +233,10 @@ struct SmartMailboxEditor {
         let output = try await control.runSmartMailboxGuiScript(SmartMailboxScriptBuilder.editorScript(plan),
                                                                 timeout: Self.timeout(rows: plan.rows.count))
         let script = try SmartMailboxEditorScriptResult.parse(output)
+        if script.panelRetries > 0 {
+            Diagnostics.emit("\(update ? "update" : "create")_smart_mailbox: \(script.panelRetries) editor step(s) were done again "
+                + "because a reference into the smart mailbox editor did not resolve\n")
+        }
         guard script.confirmed else { throw script.failure }
         if script.failed {
             // The editor closed on its default button, so the write is checked like any other.

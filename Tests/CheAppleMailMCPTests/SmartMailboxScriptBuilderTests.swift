@@ -287,13 +287,33 @@ final class SmartMailboxScriptBuilderTests: XCTestCase {
         }
     }
 
+    /// A step whose reference did not resolve is done again after finding the panel again,
+    /// except the two buttons that make the panel go away: a second press could act on a
+    /// panel that is not this run's.
+    func testOnlyTheDefaultAndCancelButtonsAreNeverRepeated() {
+        for (label, text) in both {
+            func body(_ name: String) -> Substring {
+                let start = position("on \(name)(", in: text[...]), end = position("end \(name)\n", in: text[...])
+                return text[start..<end]
+            }
+            for name in ["pressDefault", "pressCancel"] {
+                XCTAssertFalse(body(name).contains("repeat"), "\(label): \(name) is repeated")
+            }
+            for name in ["clickEl", "elValue", "setElValue", "setNameValue", "areaPositions"] {
+                XCTAssertTrue(body(name).contains("repeat with attempt from 1 to 3"), "\(label): \(name)")
+                XCTAssertTrue(body(name).contains("set pp to my currentPanel()"), "\(label): \(name) finds the panel again")
+            }
+        }
+    }
+
     func testTheResultCarriesExactlyTheDocumentedKeys() {
         for (label, text) in both {
             let keys = occurrences(of: "forKey:\"", in: text[...]).map { index -> String in
                 let rest = text[text.index(index, offsetBy: 8)...]
                 return String(rest.prefix { $0 != "\"" })
             }
-            XCTAssertEqual(keys.sorted(), ["confirmed", "error_number", "message", "panel_left_open", "selection_restored",
+            XCTAssertEqual(keys.sorted(), ["confirmed", "error_number", "message", "panel_left_open", "panel_retries",
+                                           "selection_restored",
                                            "stage", "status", "ui_restored", "version"], label)
             // The parser tells a failure after the default button from one before it by this stage.
             let main = mainBody(text)

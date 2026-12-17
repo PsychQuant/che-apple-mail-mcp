@@ -277,23 +277,50 @@ enum SmartMailboxScriptBuilder {
     /// One handler whose body is a single statement on the editor panel. `pp` is the panel's
     /// path from `panelPath()`: `{window, sheet}`, with sheet 0 when the panel is the window
     /// itself (Mail opens it as a window when no viewer window exists).
-    private static func panelHandler(_ signature: String, _ statement: String) -> String {
+    ///
+    /// With `relocates`, a statement that failed because a reference did not resolve (-1719,
+    /// -1728) is done again, up to 3 times, after finding the panel again (live, 2026-12-17:
+    /// "sheet 1 of window 1" was an invalid index during one of nine updates, with a single
+    /// Mail window open; why is not known). Such a failure normally means the statement did
+    /// not run. Should one have run after all, the read-back of every control and the row
+    /// count check see it and cancel. The default and cancel buttons do not relocate:
+    /// pressing them makes the panel go away, so its absence does not show they were missed.
+    private static func panelHandler(_ signature: String, _ statement: String, relocates: Bool = true) -> String {
         let name = signature.prefix { $0 != "(" }
+        let body = """
+        tell application "System Events"
+        	tell process "Mail"
+        		if (item 2 of pp) is 0 then
+        			tell window (item 1 of pp)
+        				\(statement)
+        			end tell
+        		else
+        			tell sheet (item 2 of pp) of window (item 1 of pp)
+        				\(statement)
+        			end tell
+        		end if
+        	end tell
+        end tell
+        """
+        func indented(_ tabs: Int) -> String {
+            body.split(separator: "\n").map { String(repeating: "\t", count: tabs) + $0 }.joined(separator: "\n")
+        }
+        guard relocates else {
+            return "on \(signature)\n\(indented(1))\nend \(name)"
+        }
         return """
         on \(signature)
-        	tell application "System Events"
-        		tell process "Mail"
-        			if (item 2 of pp) is 0 then
-        				tell window (item 1 of pp)
-        					\(statement)
-        				end tell
-        			else
-        				tell sheet (item 2 of pp) of window (item 1 of pp)
-        					\(statement)
-        				end tell
-        			end if
-        		end tell
-        	end tell
+        	repeat with attempt from 1 to 3
+        		try
+        \(indented(3))
+        			return
+        		on error problem number problemNumber
+        			if attempt is 3 or (problemNumber is not -1719 and problemNumber is not -1728) then error problem number problemNumber
+        		end try
+        		set panelRetries to panelRetries + 1
+        		delay 0.2
+        		set pp to my currentPanel()
+        	end repeat
         end \(name)
         """
     }
@@ -333,18 +360,26 @@ enum SmartMailboxScriptBuilder {
         end panelPath
 
         -- The remembered path while it still names the panel, else a fresh search.
+        -- The panel can be missing from the window list for a moment, so search for up to 2 s.
         on currentPanel()
-        	if panelCache is not missing value then
-        		try
-        			if (my panelIdentifier(panelCache)) is "\#(editorPanelIdentifier)" then return panelCache
-        		end try
-        	end if
-        	set panelCache to my panelPath()
-        	if panelCache is missing value then error "UI_NOT_FOUND: the smart mailbox editor is no longer open"
-        	return panelCache
+        	if my panelIsAt(panelCache) then return panelCache
+        	repeat 10 times
+        		set panelCache to my panelPath()
+        		if panelCache is not missing value then return panelCache
+        		delay 0.2
+        	end repeat
+        	error "UI_NOT_FOUND: the smart mailbox editor is no longer open"
         end currentPanel
+
+        on panelIsAt(pp)
+        	if pp is missing value then return false
+        	try
+        		return (my panelIdentifier(pp)) is "\#(editorPanelIdentifier)"
+        	end try
+        	return false
+        end panelIsAt
         """#,
-        panelHandler("panelIdentifier(pp)", "return value of attribute \"AXIdentifier\""),
+        panelHandler("panelIdentifier(pp)", "return value of attribute \"AXIdentifier\"", relocates: false),
         panelHandler("nameFieldCount(pp)", "return count of text fields"),
         panelHandler("nameValue(pp)", "return (value of text field 1) as text"),
         panelHandler("focusName(pp)", "set focused of text field 1 to true"),
@@ -371,8 +406,8 @@ enum SmartMailboxScriptBuilder {
         panelHandler("focusEl(pp, k)", "set focused of UI element k of \(area) to true"),
         panelHandler("setElValue(pp, k, newValue)", "set value of UI element k of \(area) to newValue"),
         panelHandler("defaultEnabled(pp)", "return (enabled of (value of attribute \"AXDefaultButton\")) is true"),
-        panelHandler("pressDefault(pp)", "click (value of attribute \"AXDefaultButton\")"),
-        panelHandler("pressCancel(pp)", "click (value of attribute \"AXCancelButton\")"),
+        panelHandler("pressDefault(pp)", "click (value of attribute \"AXDefaultButton\")", relocates: false),
+        panelHandler("pressCancel(pp)", "click (value of attribute \"AXCancelButton\")", relocates: false),
         #"""
         on sortedNumbers(theNumbers)
         	set remaining to theNumbers
@@ -558,8 +593,21 @@ enum SmartMailboxScriptBuilder {
         end textValueInRow
 
         -- Chooses, in popup number `ordinal` (left to right) of criterion row i, the one menu
-        -- entry named by `wanted`, then reads the popup back.
+        -- entry named by `wanted`, then reads the popup back. Mail sometimes ignores the click
+        -- on the entry (live: one of nine updates), so while the popup still shows its old
+        -- value the choice is made again, up to 3 times. Any other value is a mismatch.
         on chooseInRow(i, ordinal, wanted, what)
+        	repeat with attempt from 1 to 3
+        		set outcome to my chooseOnceInRow(i, ordinal, wanted, what)
+        		if (item 1 of outcome) is "chosen" then return
+        		if (item 1 of outcome) is "other" or attempt is 3 then error "UI_MISMATCH: " & what & " reads back \"" & (item 3 of outcome) & "\" after \"" & (item 2 of outcome) & "\" was chosen"
+        		my dismissMenu()
+        		delay 0.3
+        	end repeat
+        end chooseInRow
+
+        -- {"chosen", "unchanged" or "other", the chosen name, the name read back}
+        on chooseOnceInRow(i, ordinal, wanted, what)
         	set layout to my areaLayout()
         	set rowPopups to my rowElements(layout, i, "AXPopUpButton")
         	if ordinal > (count of rowPopups) then error "UI_MISMATCH: " & what & ": the row shows " & (count of rowPopups) & " popups where popup " & ordinal & " was expected"
@@ -580,11 +628,17 @@ enum SmartMailboxScriptBuilder {
         	set chosen to (item (item 1 of hits) of menuNames) as text
         	my clickElMenuItem(pp, k, item 1 of hits)
         	delay 0.35
-        	set readBack to my popupValueInRow(i, ordinal)
-        	considering case
-        		if readBack is not chosen then error "UI_MISMATCH: " & what & " reads back \"" & readBack & "\" after \"" & chosen & "\" was chosen"
-        	end considering
-        end chooseInRow
+        	set readBack to ""
+        	repeat 5 times
+        		set readBack to my popupValueInRow(i, ordinal)
+        		considering case
+        			if readBack is chosen then return {"chosen", chosen, readBack}
+        			if readBack is not shown then return {"other", chosen, readBack}
+        		end considering
+        		delay 0.2
+        	end repeat
+        	return {"unchanged", chosen, readBack}
+        end chooseOnceInRow
 
         on putTextInRow(i, wantedText, what)
         	set layout to my areaLayout()
@@ -718,6 +772,21 @@ enum SmartMailboxScriptBuilder {
         on setMatch()
         	set pp to my currentPanel()
         	if (my matchPopupCount(pp)) is not 1 then error "UI_MISMATCH: the editor shows " & (my matchPopupCount(pp)) & " popups outside the criterion rows where the all/any popup was expected"
+        	-- As in chooseInRow: choose again while Mail has ignored the click.
+        	repeat with attempt from 1 to 3
+        		my chooseMatchOnce()
+        		repeat 5 times
+        			if (count of (my menuHits({my matchValue(my currentPanel())}, item matchItem of itemNames))) is 1 then return
+        			delay 0.2
+        		end repeat
+        		my dismissMenu()
+        		delay 0.3
+        	end repeat
+        	my checkMatch()
+        end setMatch
+
+        on chooseMatchOnce()
+        	set pp to my currentPanel()
         	set shown to my matchValue(pp)
         	set menuNames to my openMatchMenu(pp)
         	set hits to my menuHits(menuNames, item matchItem of itemNames)
@@ -732,8 +801,7 @@ enum SmartMailboxScriptBuilder {
         	end if
         	my clickMatchItem(pp, item 1 of hits)
         	delay 0.35
-        	my checkMatch()
-        end setMatch
+        end chooseMatchOnce
 
         -- The checkbox whose title is the item's name; its index among the panel's checkboxes.
         on checkboxIndex(itemIndex, what)
@@ -748,10 +816,11 @@ enum SmartMailboxScriptBuilder {
 
         on setCheckbox(itemIndex, wantOn, what)
         	set k to my checkboxIndex(itemIndex, what)
-        	if (my checkboxIsOn(k)) is not wantOn then
+        	repeat 3 times
+        		if (my checkboxIsOn(k)) is wantOn then return
         		my clickCheckbox(my currentPanel(), k)
-        		delay 0.2
-        	end if
+        		delay 0.3
+        	end repeat
         	if (my checkboxIsOn(k)) is not wantOn then error "UI_MISMATCH: " & what & " did not take the requested state"
         end setCheckbox
 
@@ -834,7 +903,8 @@ enum SmartMailboxScriptBuilder {
     ///    the section if expanded here; reselect the recorded sidebar row when its label is
     ///    unchanged; close the viewer if opened here.
     /// 8. Return JSON: `version`, `status` ("ok" or "error"), `message`, `error_number`,
-    ///    `stage`, `confirmed`, `panel_left_open`, `selection_restored`, `ui_restored`.
+    ///    `stage`, `confirmed`, `panel_left_open`, `selection_restored`, `ui_restored`,
+    ///    `panel_retries` (statements done again because a reference did not resolve).
     ///
     /// Expected failures are `error "<CODE>: …"` inside the main `try`.
     static func editorScript(_ plan: EditorPlan) -> String {
@@ -862,6 +932,7 @@ enum SmartMailboxScriptBuilder {
         property itemNames : {}
         property panelCache : missing value
         property openMenu : 0
+        property panelRetries : 0
 
         \#(locatorHandlers)
 
@@ -1121,6 +1192,7 @@ enum SmartMailboxScriptBuilder {
         payload's setObject:panelLeftOpen forKey:"panel_left_open"
         payload's setObject:selectionRestored forKey:"selection_restored"
         payload's setObject:uiRestored forKey:"ui_restored"
+        payload's setObject:panelRetries forKey:"panel_retries"
         set jsonData to current application's NSJSONSerialization's dataWithJSONObject:payload options:0 |error|:(missing value)
         if jsonData is missing value then error "the smart mailbox editor result could not be serialized"
         return (current application's NSString's alloc()'s initWithData:jsonData encoding:(current application's NSUTF8StringEncoding)) as string
