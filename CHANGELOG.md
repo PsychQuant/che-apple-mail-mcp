@@ -68,6 +68,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     the editor is not seen to close, a store that holds the request is a
     success (with `panel_left_open: true` if the editor then stayed open) and
     a store that holds anything else is an error naming the difference.
+  - Second round of the same kind. The plist reader accepts an exclusion or
+    the user-criteria wrapper only in the exact shape Mail writes, and tells
+    plist booleans from numbers; the store is refused when two entries share
+    an id or an entry cannot be read as a mailbox. The message listing reads
+    in one transaction and fails when a mailbox it classified has changed or
+    a matching message has no mailbox. The editor driver finds its panel by
+    element identity, reads "no viewer window" before opening one, takes
+    none of two viewers that appear together, and stops when a control, a
+    title or the sidebar section does not answer. After a create that ended
+    without its entry showing, another create of that name fails with
+    `SMART_MAILBOX_WRITE_UNCONFIRMED` until Mail's store shows it.
   - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
     most of a large mail store can keep Mail busy for minutes when such a smart
     mailbox is changed repeatedly (seen at about 100,000 messages).

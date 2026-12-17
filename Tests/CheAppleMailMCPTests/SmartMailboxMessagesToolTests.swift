@@ -341,6 +341,21 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.other.count, 0)
     }
 
+    /// With only On My Mac mailboxes in the index there is no account whose roles could apply:
+    /// Mail is not asked anything, so an account list that cannot be read does not matter.
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
+    func testAnIndexWithOnlyOnMyMacMailboxesAsksMailNothing() async throws {
+        let mail = await installMail()
+        mail.accountsReply = nil
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])], extraSQL: """
+            DELETE FROM messages WHERE mailbox != 6;
+            DELETE FROM mailboxes WHERE ROWID != 6;
+            """)
+        let result = try await call(server, ["id": .string("A")])
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["17"])
+        XCTAssertEqual(mail.total, 0)
+    }
+
     // spec-example: smart-mailboxes / accounts Mail no longer lists
     func testAFailedOrEmptyAccountListIsUnresolved() async throws {
         let mail = await installMail()
