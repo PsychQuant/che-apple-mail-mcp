@@ -16,8 +16,13 @@ import Foundation
 ///    names all appear; otherwise `LOCALIZATION_UNRESOLVED`.
 /// 5. Bring the criterion rows to the requested number and fill them, the name, the all/any
 ///    popup and the two checkboxes, reading every control back after setting it.
-/// 6. Read everything once more; only then press the default button, and wait for the panel
-///    to close (`confirmed`).
+/// 6. Read everything once more, check the deadline again, and only then press the default
+///    button of the panel this run opened; wait for that panel to close (`confirmed`).
+///
+/// The viewer and the panel this run uses are kept as Accessibility references: selecting,
+/// confirming, cancelling and closing act on those elements only, never on "the first viewer"
+/// or "a panel" found again later. A list of children that cannot be read is unknown, never
+/// "none": it does not prove that a window has no sheet or that the editor closed.
 /// 7. Always, also after a failure or a timeout: cancel an editor this run opened and did not
 ///    confirm, collapse the section if expanded here, reselect the recorded sidebar row, close
 ///    the viewer if opened here.
@@ -52,6 +57,9 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     private var defaultPressed = false
     private var openMenuOwner: Node?
     private var openedViewer = false
+    /// The viewer window and the editor panel this run uses.
+    private var viewerNode: Node?
+    private var panelNode: Node?
     private var expandedSection = false
     private var selectionChanged = false
     private var recordedRow: (index: Int, label: String)?
@@ -110,10 +118,21 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     // MARK: - Main
 
     private func fill() throws {
-        guard let windows = wait(5, { app.nodes(kAXWindowsAttribute) }) else {
-            throw notFound("Mail did not answer when asked for its windows")
+        // A window whose identifier or children cannot be read is not counted as a plain viewer
+        // without a sheet: Mail is asked again, and if it never answers nothing is pressed.
+        guard let busy = wait(5, { () -> Int? in
+            guard let windows = self.app.nodes(kAXWindowsAttribute) else { return nil }
+            var count = 0
+            for window in windows {
+                guard let identifier = window.string("AXIdentifier") else { return nil }
+                guard identifier.hasPrefix(Self.viewerWindowIdentifierPrefix) else { count += 1; continue }
+                guard let sheets = self.sheets(of: window) else { return nil }
+                if !sheets.isEmpty { count += 1 }
+            }
+            return count
+        }) else {
+            throw notFound("Mail did not answer when asked for its windows and their sheets")
         }
-        let busy = windows.filter { !isViewer($0) || !sheets(of: $0).isEmpty }.count
         guard busy == 0 else {
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.mailBusy,
@@ -130,7 +149,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         guard item.bool(kAXEnabledAttribute) != false else { throw notFound("the menu item \(menuItem) is disabled") }
         menuPressed = true
         item.press()
-        guard wait(10, { self.panel }) != nil else {
+        // No panel existed before the press (the busy check), so the one that appears is this run's.
+        guard wait(10, { self.bindPanel() }) != nil else {
             throw notFound("the smart mailbox editor did not open within 10 seconds of pressing \(menuItem)")
         }
         guard wait(10, { (try? self.rows())?.isEmpty == false ? true : nil }) != nil else {
@@ -166,6 +186,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         stage = "confirm"
         guard let button = try openPanel().node(kAXDefaultButtonAttribute) else { throw notFound("the editor's default button") }
         guard button.bool(kAXEnabledAttribute) == true else { throw mismatch("the editor's default button is disabled") }
+        // The reads above can take long when Mail is busy; the limit is checked at the press.
+        try checkDeadline()
         defaultPressed = true
         button.press()
         guard wait(20, { self.panelIsClosed ? true : nil }) != nil else {
@@ -177,8 +199,23 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     // MARK: - Windows, menus and the panel
 
     private func isViewer(_ window: Node) -> Bool { window.identifier.hasPrefix(Self.viewerWindowIdentifierPrefix) }
-    private func sheets(of window: Node) -> [Node] { window.children.filter { $0.role == kAXSheetRole } }
-    private var viewer: Node? { app.nodes(kAXWindowsAttribute)?.first(where: isViewer) }
+
+    /// The sheets of a window; nil when its children, or the role of one of them, cannot be read.
+    private func sheets(of window: Node) -> [Node]? {
+        guard let children = window.nodes(kAXChildrenAttribute) else { return nil }
+        var sheets: [Node] = []
+        for child in children {
+            guard let role = child.string(kAXRoleAttribute) else { return nil }
+            if role == kAXSheetRole { sheets.append(child) }
+        }
+        return sheets
+    }
+
+    /// The viewer this run uses, while it is still one of Mail's windows.
+    private var viewer: Node? {
+        guard let viewerNode else { return nil }
+        return app.nodes(kAXWindowsAttribute)?.first { $0.isSame(viewerNode) }
+    }
 
     private func menuItem(_ identifier: String) -> Node? {
         for barItem in app.node(kAXMenuBarAttribute)?.children ?? [] {
@@ -189,21 +226,40 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         return nil
     }
 
-    private func panel(in windows: [Node]) -> Node? {
+    /// Every editor panel Mail shows, as a window or as a sheet of a window; nil when a window,
+    /// its identifier or its children cannot be read, because a panel could then be missed.
+    private func panels() -> [Node]? {
+        guard let windows = app.nodes(kAXWindowsAttribute) else { return nil }
+        var found: [Node] = []
         for window in windows {
-            if window.identifier == Self.editorPanelIdentifier { return window }
-            if let sheet = sheets(of: window).first(where: { $0.identifier == Self.editorPanelIdentifier }) { return sheet }
+            guard let identifier = window.string("AXIdentifier") else { return nil }
+            if identifier == Self.editorPanelIdentifier { found.append(window); continue }
+            guard let sheets = sheets(of: window) else { return nil }
+            found += sheets.filter { $0.identifier == Self.editorPanelIdentifier }
         }
-        return nil
+        return found
     }
 
-    private var panel: Node? { app.nodes(kAXWindowsAttribute).flatMap(panel(in:)) }
+    /// Keeps the one panel that appeared after this run pressed the menu item.
+    private func bindPanel() -> Node? {
+        if let panelNode { return panel ?? panelNode }
+        guard let found = panels(), found.count == 1 else { return nil }
+        panelNode = found[0]
+        return found[0]
+    }
 
-    /// Only a window list that was read and holds no panel says the panel is closed; Mail not
-    /// answering does not.
+    /// This run's panel, while Mail still shows it.
+    private var panel: Node? {
+        guard let panelNode else { return nil }
+        return panels()?.first { $0.isSame(panelNode) }
+    }
+
+    /// Only a complete read that no longer holds this run's panel says it closed; Mail not
+    /// answering, or a window whose children cannot be read, does not.
     private var panelIsClosed: Bool {
-        guard let windows = app.nodes(kAXWindowsAttribute) else { return false }
-        return panel(in: windows) == nil
+        guard let found = panels() else { return false }
+        guard let panelNode else { return found.isEmpty }
+        return !found.contains { $0.isSame(panelNode) }
     }
 
     private func openPanel() throws -> Node {
@@ -357,13 +413,20 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     // MARK: - Setting and checking
 
+    /// Sets a text field and waits until it reads back. Set again, up to 3 times, only while it
+    /// still shows its old value (Mail ignored the set); a third value cancels, like a popup.
     private func setText(_ text: String, _ what: String, _ field: () throws -> Node) throws {
         for _ in 1...3 {
             try checkDeadline()
             let node = try field()
+            let before = node.text
             node.set(kAXFocusedAttribute, true)
             node.set(kAXValueAttribute, text)
             if wait(3, { (try? field())?.text == text ? true : nil }) != nil { return }
+            let readBack = try field().text
+            guard readBack == before else {
+                throw mismatch("\(what) reads back \"\(readBack ?? "")\" after \"\(text)\" was set")
+            }
         }
         throw mismatch("\(what) reads back \"\(try field().text ?? "")\"")
     }
@@ -482,13 +545,17 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     }
 
     private func select(_ target: SmartMailboxEditorPlan.Target) throws {
-        if viewer == nil {
+        if let existing = app.nodes(kAXWindowsAttribute)?.first(where: isViewer) {
+            viewerNode = existing
+        } else {
             guard let item = menuItem(Self.newViewerWindowMenuItem) else { throw notFound("the menu item \(Self.newViewerWindowMenuItem)") }
             openedViewer = true
             item.press()
-            guard wait(10, { self.viewer }) != nil else {
+            // There was no viewer, so the first one that appears is the one this run opened.
+            guard let opened = wait(10, { self.app.nodes(kAXWindowsAttribute)?.first(where: self.isViewer) }) else {
                 throw notFound("no viewer appeared within 10 seconds of pressing \(Self.newViewerWindowMenuItem)")
             }
+            viewerNode = opened
         }
         guard var rows = wait(10, { self.sidebarRows().flatMap { $0.isEmpty ? nil : $0 } }) else {
             throw notFound("the sidebar outline \(Self.sidebarOutlineIdentifier)")
@@ -515,9 +582,14 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         selectionChanged = true
         hits[0].set(kAXSelectedAttribute, true)
         // That the editor then opens on this smart mailbox is checked by its name field.
+        // The one selected row has to be a top-level row of the smart mailbox section with the
+        // target's name, not a namesake elsewhere in the sidebar or inside a folder.
         let ready = wait(8) { () -> Bool? in
-            let selected = self.sidebarRows()?.filter { $0.bool(kAXSelectedAttribute) == true } ?? []
-            guard selected.count == 1, self.label(selected[0], [kAXTextFieldRole]) == target.name else { return nil }
+            guard let rows = self.sidebarRows(), let section = try? self.sectionIndex(in: rows, titles: target.sectionTitles) else { return nil }
+            let selected = rows.indices.filter { rows[$0].bool(kAXSelectedAttribute) == true }
+            let sectionEnd = rows[(section + 1)...].firstIndex { (self.level($0) ?? 0) == 0 } ?? rows.endIndex
+            guard selected.count == 1, let index = selected.first, index > section, index < sectionEnd,
+                  self.level(rows[index]) == 1, self.label(rows[index], [kAXTextFieldRole]) == target.name else { return nil }
             return self.menuItem(Self.editSmartMailboxMenuItem)?.bool(kAXEnabledAttribute) == true ? true : nil
         }
         guard ready != nil else {
@@ -531,7 +603,7 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     /// Whether no editor this run opened is left.
     private func cancelEditor() -> Bool {
         // A panel that had not appeared yet when the run gave up can still appear.
-        _ = wait(2) { self.panel }
+        _ = wait(2) { self.bindPanel() }
         for _ in 1...5 {
             closeMenu()
             if panelIsClosed { return true }
@@ -565,12 +637,16 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         } != nil
     }
 
+    /// Closes the viewer this run opened, and only that one.
     private func closeViewer() -> Bool {
+        guard let viewerNode else { return true }
         for _ in 1...4 {
             guard let windows = app.nodes(kAXWindowsAttribute) else { sleep(0.2); continue }
-            guard let viewer = windows.first(where: isViewer) else { return true }
-            viewer.node(kAXCloseButtonAttribute)?.press()
-            if wait(4, { self.app.nodes(kAXWindowsAttribute).flatMap { $0.contains(where: self.isViewer) ? nil : true } }) != nil { return true }
+            guard let mine = windows.first(where: { $0.isSame(viewerNode) }) else { return true }
+            mine.node(kAXCloseButtonAttribute)?.press()
+            if wait(4, { self.app.nodes(kAXWindowsAttribute).flatMap { $0.contains { $0.isSame(viewerNode) } ? nil : true } }) != nil {
+                return true
+            }
         }
         return false
     }

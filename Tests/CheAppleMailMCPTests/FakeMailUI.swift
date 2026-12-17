@@ -12,6 +12,8 @@ final class FakeNode: MailUINode {
     var setters: [String: (Any) -> Void] = [:]
     /// A control removed from the interface answers nothing, like a stale `AXUIElement`.
     var alive = true
+    /// False while reading this node's children fails (Mail busy), as distinct from no children.
+    var childrenReadable: () -> Bool = { true }
 
     init(_ role: String, id: String = "", title: String = "", value: (() -> Any?)? = nil, at point: CGPoint = .zero) {
         attributes[kAXRoleAttribute] = { role }
@@ -29,8 +31,10 @@ final class FakeNode: MailUINode {
     func node(_ attribute: String) -> FakeNode? { read(attribute) as? FakeNode }
     func nodes(_ attribute: String) -> [FakeNode]? {
         guard alive else { return nil }
-        return attribute == kAXChildrenAttribute ? kids() : read(attribute) as? [FakeNode]
+        if attribute == kAXChildrenAttribute { return childrenReadable() ? kids() : nil }
+        return read(attribute) as? [FakeNode]
     }
+    func isSame(_ other: FakeNode) -> Bool { self === other }
     func perform(_ action: String) -> Bool {
         guard alive, let run = actions[action] else { return false }
         run(); return true
@@ -65,6 +69,19 @@ final class FakeMailUI {
     var answersWindows = true
     var windowsReordered = 0
     var language = "L"
+    /// While false, reading the viewer's children fails.
+    var viewerChildrenReadable = true
+    /// After the default button is pressed, the viewer's children cannot be read for this long.
+    var viewerChildrenUnreadableAfterDefault: TimeInterval = 0
+    /// Reading the editor's default button takes this long (once).
+    var defaultButtonReadTakes: TimeInterval = 0
+    /// Toggling the include-sent checkbox closes the editor and opens another one with the
+    /// same contents in its place.
+    var replacePanelWhenSentToggles = false
+    /// Mail stores this instead of the text a criterion value field is given.
+    var fieldValueFilter: ((String) -> String)?
+    /// A viewer window the user opened during the run.
+    private(set) var userViewerOpen = false
 
     // MARK: What a test reads afterwards
     private(set) var log: [String] = []
@@ -91,6 +108,9 @@ final class FakeMailUI {
         due.forEach { $0.run() }
     }
     private func after(_ delay: TimeInterval, _ run: @escaping () -> Void) { pending.append((time.addingTimeInterval(delay), run)) }
+    /// Runs `run` once the driver's sleeps have moved the clock by `delay`.
+    func schedule(_ delay: TimeInterval, _ run: @escaping () -> Void) { after(delay, run) }
+    func openUserViewer() { userViewerOpen = true }
 
     func name(_ item: Item) -> String { "\(language)-\(item)" }
 
@@ -101,6 +121,7 @@ final class FakeMailUI {
             guard self.answersWindows else { return nil }
             var windows = self.otherWindows.map { FakeNode(kAXWindowRole, id: $0) }
             if self.hasViewer { windows.append(self.viewer) }
+            if self.userViewerOpen { windows.append(self.userViewer) }
             if !self.hasViewer, let panel = self.panel { windows.append(panel) }
             // The order changes at every look: nothing may depend on it.
             self.windowsReordered += 1
@@ -141,6 +162,15 @@ final class FakeMailUI {
         let area = FakeNode(kAXScrollAreaRole); area.kids = { [outline] }
         let group = FakeNode(kAXSplitGroupRole); group.kids = { [area] }
         window.kids = { [unowned self] in self.panel.map { [group, $0] } ?? [group] }
+        window.childrenReadable = { [unowned self] in self.viewerChildrenReadable }
+        return window
+    }()
+
+    private lazy var userViewer: FakeNode = {
+        let window = FakeNode(kAXWindowRole, id: "Mail.messageViewer.window.2")
+        let close = FakeNode(kAXButtonRole)
+        close.actions[kAXPressAction] = { [unowned self] in self.log.append("close user viewer"); self.after(0.2) { self.userViewerOpen = false } }
+        window.attributes[kAXCloseButtonAttribute] = { close }
         return window
     }()
 
@@ -194,7 +224,15 @@ final class FakeMailUI {
         let match = popup([.matchAll, .matchAny], get: { [unowned self] in self.editor?.match ?? .matchAll }) { [unowned self] in self.editor?.match = $0 }
         func box(_ item: Item, _ path: WritableKeyPath<Editor, Bool>) -> FakeNode {
             let box = FakeNode(kAXCheckBoxRole, title: self.name(item), value: { [unowned self] in self.editor?[keyPath: path] == true ? 1 : 0 })
-            box.actions[kAXPressAction] = { [unowned self] in self.editor?[keyPath: path].toggle() }
+            box.actions[kAXPressAction] = { [unowned self] in
+                self.editor?[keyPath: path].toggle()
+                if item == .includeSent, self.replacePanelWhenSentToggles {
+                    self.replacePanelWhenSentToggles = false
+                    self.log.append("replace editor")
+                    self.panel?.alive = false
+                    self.panel = self.makePanel()
+                }
+            }
             return box
         }
         let area = FakeNode(kAXScrollAreaRole)
@@ -203,6 +241,10 @@ final class FakeMailUI {
         ok.attributes[kAXEnabledAttribute] = { true }
         ok.actions[kAXPressAction] = { [unowned self] in
             self.log.append("default")
+            if self.viewerChildrenUnreadableAfterDefault > 0 {
+                self.viewerChildrenReadable = false
+                self.after(self.viewerChildrenUnreadableAfterDefault) { self.viewerChildrenReadable = true }
+            }
             if self.silenceAfterDefault > 0 {
                 self.answersWindows = false
                 self.after(self.silenceAfterDefault) { self.answersWindows = true }
@@ -212,7 +254,11 @@ final class FakeMailUI {
             self.after(self.closeDelay) { self.close() }
         }
         cancel.actions[kAXPressAction] = { [unowned self] in self.log.append("cancel"); self.after(0.1) { self.close() } }
-        panel.attributes[kAXDefaultButtonAttribute] = { ok }
+        panel.attributes[kAXDefaultButtonAttribute] = { [unowned self] in
+            self.time.addTimeInterval(self.defaultButtonReadTakes)
+            self.defaultButtonReadTakes = 0
+            return ok
+        }
         panel.attributes[kAXCancelButtonAttribute] = { cancel }
         let parts = [box(.includeSent, \.sent), box(.includeTrash, \.trash), name, match, area]
         panel.kids = { parts }
@@ -256,7 +302,11 @@ final class FakeMailUI {
         }
         if row.text != nil {
             let field = FakeNode(kAXTextFieldRole, value: { [unowned self] in self.editor?.rows[index].text }, at: CGPoint(x: 200, y: y - 2))
-            field.setters[kAXValueAttribute] = { [unowned self] in self.editor?.rows[index].text = $0 as? String }
+            field.setters[kAXValueAttribute] = { [unowned self] in
+                self.log.append("set value \(index)")
+                let text = $0 as? String
+                self.editor?.rows[index].text = text.map { self.fieldValueFilter?($0) ?? $0 }
+            }
             nodes.append(field)
         }
         let add = FakeNode(kAXButtonRole, id: "_NS:22", at: CGPoint(x: 400, y: y)), remove = FakeNode(kAXButtonRole, id: "_NS:10", at: CGPoint(x: 420, y: y))

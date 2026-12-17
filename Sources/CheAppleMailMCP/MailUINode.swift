@@ -18,6 +18,8 @@ protocol MailUINode {
     /// accepted press can be ignored, and one that opens a menu can report a timeout.
     @discardableResult func perform(_ action: String) -> Bool
     @discardableResult func set(_ attribute: String, _ value: Any) -> Bool
+    /// Whether both are the same element of Mail's interface.
+    func isSame(_ other: Self) -> Bool
 }
 
 extension MailUINode {
@@ -25,6 +27,8 @@ extension MailUINode {
     var identifier: String { string("AXIdentifier") ?? "" }
     var title: String { string(kAXTitleAttribute) ?? "" }
     var text: String? { string(kAXValueAttribute) }
+    /// For walking menus and trees where an unread list only means "not found". Where "none"
+    /// is a claim the caller acts on (no sheet, the editor closed), read `nodes` and keep nil.
     var children: [Self] { nodes(kAXChildrenAttribute) ?? [] }
     @discardableResult func press() -> Bool { perform(kAXPressAction) }
 }
@@ -80,4 +84,6 @@ struct AXNode: MailUINode {
     func set(_ attribute: String, _ value: Any) -> Bool {
         AXUIElementSetAttributeValue(element, attribute as CFString, value as CFTypeRef) == .success
     }
+
+    func isSame(_ other: AXNode) -> Bool { CFEqual(element, other.element) }
 }

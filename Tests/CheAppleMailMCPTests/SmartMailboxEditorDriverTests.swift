@@ -162,6 +162,85 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertEqual(mail.log, [])
     }
 
+    // MARK: - Identity of the windows this run uses (#763 verify round 1)
+
+    /// Cleanup closes only the viewer this run opened, not one the user opened meanwhile.
+    // spec-example: smart-mailboxes / window identity
+    func testAViewerTheUserOpensDuringTheRunIsLeftOpen() {
+        let mail = FakeMailUI(); mail.hasViewer = false
+        mail.schedule(2) { mail.openUserViewer() }
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.confirmed, "\(String(describing: report.error))")
+        XCTAssertTrue(mail.log.contains("close viewer"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("close user viewer"), "\(mail.log)")
+        XCTAssertTrue(mail.userViewerOpen)
+        assertClean(report, mail)
+    }
+
+    /// An editor that is replaced by another before the default button is never confirmed:
+    /// its replacement's contents were not read by this run.
+    // spec-example: smart-mailboxes / window identity
+    func testAReplacedEditorIsNotConfirmed() {
+        let mail = FakeMailUI(); mail.replacePanelWhenSentToggles = true
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(mail.log.contains("replace editor"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertNil(mail.saved)
+        XCTAssertFalse(report.confirmed)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+    }
+
+    // MARK: - Unreadable is not empty
+
+    /// Children that cannot be read are not taken for "no sheet": nothing is pressed.
+    // spec-example: smart-mailboxes / unreadable window contents
+    func testAnUnreadableViewerIsNotTakenForOneWithoutASheet() {
+        let mail = FakeMailUI(); mail.viewerChildrenReadable = false
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("did not answer"), report.failure.localizedDescription)
+        XCTAssertEqual(mail.log, [])
+    }
+
+    /// After the default button, a viewer whose children cannot be read does not prove the
+    /// editor closed; an editor that ignored the press is then cancelled.
+    // spec-example: smart-mailboxes / unreadable window contents
+    func testAnUnreadableViewerAfterTheDefaultButtonIsNotTakenForAClosedEditor() {
+        let mail = FakeMailUI(); mail.ignoredDefaultPress = true; mail.viewerChildrenUnreadableAfterDefault = 10
+        let report = run(mail, target: "Existing")
+        XCTAssertFalse(report.confirmed)
+        XCTAssertTrue(report.defaultPressed)
+        XCTAssertTrue(report.failure.localizedDescription.contains("stayed open"), report.failure.localizedDescription)
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+        XCTAssertFalse(mail.editorOpen)
+    }
+
+    // MARK: - Deadline and text fields
+
+    /// The deadline is checked again immediately before the default button.
+    // spec-example: smart-mailboxes / deadline before confirming
+    func testTheDefaultButtonIsNotPressedAfterTheDeadline() {
+        let mail = FakeMailUI(); mail.defaultButtonReadTakes = 120
+        let report = run(mail, target: "Existing")
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertNil(mail.saved)
+        XCTAssertFalse(report.defaultPressed)
+        XCTAssertTrue(report.failure.localizedDescription.contains("within 90 seconds"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.editorOpen)
+    }
+
+    /// A text field showing neither its old value nor the requested one cancels at once.
+    // spec-example: smart-mailboxes / text field shows a third value
+    func testATextFieldShowingAThirdValueCancels() {
+        let mail = FakeMailUI(); mail.fieldValueFilter = { String($0.dropLast()) }
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_MISMATCH: "), report.failure.localizedDescription)
+        XCTAssertEqual(mail.log.filter { $0 == "set value 0" }.count, 1, "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("default"))
+        XCTAssertNil(mail.saved)
+        assertClean(report, mail)
+    }
+
     // spec-example: smart-mailboxes / Popup reads back a different name
     func testAPopupThatTakesAnotherValueCancels() {
         for item in [S.fieldFrom, .qualifierEndsWith, .unitWeeks, .matchAny] {
