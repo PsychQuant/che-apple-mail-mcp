@@ -263,7 +263,7 @@ The call SHALL fail, returning no messages, with the first of these that applies
 1. `SMART_MAILBOX_NOT_FOUND` when no smart mailbox has the `id`.
 2. `SMART_MAILBOX_NOT_EVALUABLE` when the smart mailbox is not evaluable. The message SHALL name every criterion that cannot be translated, each with its position in `criteria` and the reason, and SHALL say when the shape is not standard. No Apple Event SHALL be sent in this case.
 3. `ENVELOPE_INDEX_UNAVAILABLE` when the Envelope Index cannot be opened.
-4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox that an applicable exclusion needs cannot be established.
+4. `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a mailbox that an applicable exclusion needs cannot be established. For each account Mail lists, a needed role is established only when Mail names a mailbox for it and confirms exactly one Envelope Index mailbox as that role. Mail naming no mailbox for the role, and an index with no candidate for the named mailbox, are not established, because the name read cannot tell a missing mailbox from a failed read and the candidate search skips mailboxes it cannot verify.
 5. The query's own error, stating that no messages were returned, when the query fails.
 
 #### Scenario: Entire-message criterion is refused
@@ -280,6 +280,16 @@ The call SHALL fail, returning no messages, with the first of these that applies
 
 - **WHEN** every criterion is translatable and Mail does not confirm the junk mailbox of an account
 - **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` and returns no messages
+
+#### Scenario: Mail names no junk mailbox
+
+- **WHEN** every criterion is translatable and Mail returns no junk mailbox name for an account
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, the message names the account and the junk role, and no messages are returned
+
+#### Scenario: Named junk mailbox with no candidate
+
+- **WHEN** every criterion is translatable, Mail names the junk mailbox of an account `Spam`, and no Envelope Index mailbox of that account has `Spam` as its name
+- **THEN** the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`, the message names the junk role and `Spam`, and no messages are returned
 
 ##### Example: evaluation outcome
 

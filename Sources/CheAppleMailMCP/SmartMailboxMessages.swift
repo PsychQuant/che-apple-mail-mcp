@@ -202,26 +202,33 @@ struct SmartMailboxMessages {
 
     struct Unresolved: Error { let text: String }
 
-    /// The `mailboxes.ROWID`s of each needed role on one account Mail lists. Two cases are
-    /// "nothing to exclude for this role", not failures:
+    /// The `mailboxes.ROWID`s of each needed role on one account Mail lists. Every needed
+    /// role must end in exactly one confirmed Envelope Index mailbox; anything short of that
+    /// fails, because evaluating without the exclusion could list messages Mail does not show:
     ///
-    /// (a) Mail names no mailbox for the role: the account has no such mailbox, so no message
-    ///     sits in one.
-    /// (b) Mail names one, but no Envelope Index mailbox of the account matches the name: the
-    ///     index then holds no message in it (a message row needs its mailbox row).
+    /// - Mail names no mailbox for the role. The names script returns an empty name both when
+    ///   the account has no such mailbox and when reading it failed (its `try` swallows the
+    ///   error, for example an Apple Event timeout while Mail is busy), so absence is not proof
+    ///   that there is nothing to exclude.
+    /// - Mail names one, but no Envelope Index mailbox of the account is a candidate for it.
+    ///   The candidate filter skips mailboxes whose path cannot be written into the proof (a
+    ///   slash or control character in a component), so the role's mailbox may be one of them.
+    /// - The name read, the index read or the proof fails, or Mail does not confirm exactly one
+    ///   candidate.
     ///
-    /// Still failures: the name read, the index read or the proof failing, and a candidate
-    /// existing that Mail does not confirm (we then do not know which mailbox holds the role,
-    /// and an index mailbox may hold its messages).
+    /// Live check on 2026-12-17: Mail confirmed a path for junk, trash and sent on all eight
+    /// configured accounts, so none of them is refused by this.
     private func resolveAccount(_ account: String, roles: [String],
                                 reader: EnvelopeIndexReader) async -> Result<[String: Set<Int>], Unresolved> {
         let names: [String: Any]
         do { names = try await control.getSpecialMailboxes(accountId: account, accountName: nil) }
         catch { return .failure(Unresolved(text: "special mailbox names unavailable: \(error.localizedDescription)")) }
-        // (a): a role Mail names no mailbox for contributes no leaf.
-        let leaves: [(key: String, leaf: String)] = roles.compactMap { role in
-            guard let leaf = names[role] as? String, !leaf.isEmpty else { return nil }
-            return (role, leaf)
+        var leaves: [(key: String, leaf: String)] = []
+        for role in roles {
+            guard let leaf = names[role] as? String, !leaf.isEmpty else {
+                return .failure(Unresolved(text: "Mail named no \(role) mailbox for the account"))
+            }
+            leaves.append((role, leaf))
         }
         guard !leaves.isEmpty else { return .success([:]) }
         let entries: [(path: String, components: [String])]
@@ -234,13 +241,13 @@ struct SmartMailboxMessages {
             return .failure(Unresolved(text: "the Envelope Index mailbox list could not be read: \(error.localizedDescription)"))
         }
         let candidates = specialMailboxPathCandidates(leaves: leaves, mailboxes: entries)
-        // (b): only roles with an index candidate need Mail's confirmation.
-        let provable = roles.filter { role in candidates.contains { $0.key == role } }
-        guard !provable.isEmpty else { return .success([:]) }
+        for (role, leaf) in leaves where !candidates.contains(where: { $0.key == role }) {
+            return .failure(Unresolved(text: "no Envelope Index mailbox of the account is a candidate for the \(role) mailbox \"\(leaf)\""))
+        }
         let proof: SpecialMailboxPathProof
         do { proof = try await control.confirmSpecialMailboxPaths(accountId: account, candidates: candidates) }
         catch { return .failure(Unresolved(text: "Mail could not confirm the special mailbox paths: \(error.localizedDescription)")) }
-        switch Self.confirmedRowComponents(roles: provable, candidates: candidates, proof: proof) {
+        switch Self.confirmedRowComponents(roles: roles, candidates: candidates, proof: proof) {
         case .failure(let why): return .failure(why)
         case .success(let components):
             var rowIds: [String: Set<Int>] = [:]

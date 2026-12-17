@@ -150,7 +150,7 @@
 
 1. 任一條件不在清單內（包括 `entire_message`、本版不支援的 `Header`、「是今天」這類 `user criteria` 以外的巢狀 `Compound`），或外殼不是標準形狀：`SMART_MAILBOX_NOT_EVALUABLE`，訊息列出**每一個**翻不出的條件（它在 `criteria` 的位置與原因），不只第一個。這種情況不送出任何 Apple Event。
 2. Envelope Index 開不了：`ENVELOPE_INDEX_UNAVAILABLE`，訊息指向 Full Disk Access 與 `check_fda`。
-3. 排除條件需要的特殊信箱確認不了（Mail 的帳號清單讀不到、名稱讀不到、Mail 不確認候選路徑）：`SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`。少了排除條件就求值，會列出 Mail 不顯示的垃圾郵件、垃圾桶或寄件備份的信，所以不求值。
+3. 排除條件需要的特殊信箱確認不了（Mail 的帳號清單讀不到、名稱讀不到或沒有給名稱、索引裡沒有這個名稱的候選信箱、Mail 不確認候選路徑）：`SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`。少了排除條件就求值，會列出 Mail 不顯示的垃圾郵件、垃圾桶或寄件備份的信，所以不求值。
 4. 查詢本身失敗：回該錯誤，註明沒有回傳任何信。
 
 翻譯不模仿 Mail「不支援的比較方式退回包含」的行為：遇到不認得的比較方式就判為翻不出，不猜。

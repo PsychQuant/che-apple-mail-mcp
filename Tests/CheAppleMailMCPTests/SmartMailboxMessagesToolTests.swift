@@ -280,28 +280,28 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.other.count, 0)
     }
 
-    /// Relaxation (a): Mail names no junk mailbox for the account, so there is no such mailbox
-    /// and nothing to exclude for that role; the junk-named index row 2 is an ordinary mailbox.
-    func testAnAccountWithoutANeededRoleHasNothingToExcludeForIt() async throws {
+    /// An empty name is what the names script returns both for a missing mailbox and for a
+    /// read that failed inside its `try`, so it does not establish that nothing is excluded.
+    // spec-example: smart-mailboxes / Mail names no junk mailbox
+    func testAnAccountWithoutANeededRoleNameIsUnresolved() async throws {
         let mail = await installMail()
         mail.namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "", "INBOX"]  // no junk
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation"] as? String, "sqlite")
-        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
-        XCTAssertEqual(mail.proofs, 1, "trash and sent are still proved")
-        XCTAssertEqual(mail.other.count, 0)
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: Mail named no junk mailbox for the account"))
+        XCTAssertEqual(mail.proofs + mail.other.count, 0)
     }
 
-    /// Relaxation (b): Mail names a junk mailbox the Envelope Index has no row for, so the index
-    /// holds no messages there and there is nothing to exclude.
-    func testANamedRoleWithNoIndexMailboxHasNothingToExclude() async throws {
+    /// The candidate filter skips index mailboxes it cannot write into the proof, so a named
+    /// role with no candidate may still hold messages in one of them.
+    // spec-example: smart-mailboxes / Named junk mailbox with no candidate
+    func testANamedRoleWithNoIndexCandidateIsUnresolved() async throws {
         let mail = await installMail()
         mail.namesReply = ["UUID-A", "Alice", "1", "Drafts", "Sent", "Trash", "Spam", "INBOX"]
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
-        let result = try await call(server, ["id": .string("A")])
-        XCTAssertEqual(result["evaluation"] as? String, "sqlite")
-        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["12", "10", "15", "17"])
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertEqual(message, unresolved("account UUID-A: no Envelope Index mailbox of the account is a candidate for the junk mailbox \"Spam\""))
+        XCTAssertEqual(mail.proofs + mail.other.count, 0)
     }
 
     func testACandidateMailDoesNotConfirmIsUnresolved() async throws {
