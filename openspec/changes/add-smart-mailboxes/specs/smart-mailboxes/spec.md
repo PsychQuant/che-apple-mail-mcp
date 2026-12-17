@@ -23,6 +23,13 @@ The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the a
 - **WHEN** the plist cannot be read because Full Disk Access is not granted or the file does not exist
 - **THEN** the tool fails with `SMART_MAILBOX_STORE_UNREADABLE` and does not fall back to AppleScript
 
+##### Example: listed entry
+
+| plist entry | listed |
+| ----------- | ------ |
+| at the top level, only mapped criteria, unread count 4 in the local properties | `editable: true`, `in_folder: false`, `unread_count: 4` |
+| in a folder, one criterion with `Header` `Priority` | `editable: false`, `in_folder: true`, `unread_count: null`, that criterion raw with `field: null` |
+
 ### Requirement: Closed list of editable criterion fields
 
 The editable criterion fields SHALL be exactly these nine: `from`, `any_recipient`, `subject`, `entire_message`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment`. No other field SHALL be accepted by `create_smart_mailbox` or `update_smart_mailbox`, and no field SHALL be added to this list by similarity. Text fields (`from`, `any_recipient`, `subject`, `entire_message`) SHALL accept the qualifiers `contains`, `does_not_contain`, `begins_with`, `ends_with`, `is_equal_to` and a non-empty string value. Date fields (`date_received`, `date_last_viewed`) SHALL accept only the qualifier `in_last` with a value `{amount, unit}` where `amount` is an integer from 1 to 9999 and `unit` is `days` or `weeks`. `flagged` SHALL take a boolean value and no qualifier, `read_status` SHALL take `"read"` or `"unread"` and no qualifier, and `has_attachment` SHALL take neither. Each field's mapping to the plist `Header`, `Qualifier` and `Expression` SHALL be recorded in one table, and each row SHALL cite the observation it rests on.
@@ -63,6 +70,14 @@ The server SHALL convert between the criterion model and the plist using exactly
 - **WHEN** a criterion has `Header` `DateLastViewed`, `Qualifier` `IsGreaterThan`, `DateIsRelative` true
 - **THEN** it is listed with `field: null`, its raw values, and `editable: false`
 
+##### Example: calibrated mailbox
+
+| plist criterion | listed |
+| --------------- | ------ |
+| `Header` `subject`, `Qualifier` `BeginsWith`, `Expression` `calib-subj` | `subject begins_with "calib-subj"` |
+| outer level without `NotInASpecialMailbox` | `include_sent: true` |
+| outer level with `NotInTrashMailbox` | `include_trash: false` |
+
 ### Requirement: Validate a smart mailbox definition before any GUI action
 
 `create_smart_mailbox` and `update_smart_mailbox` SHALL validate the whole definition before activating Mail. The name SHALL be non-empty after trimming, `criteria` SHALL contain 1 to 20 entries, and `match` SHALL be `"all"` or `"any"`. The name and every text value SHALL NOT contain a control character (Unicode general category Cc, which includes newline and tab), because the editor's text fields cannot hold one. `include_sent` and `include_trash` SHALL default to false when omitted. A failed validation SHALL return `INVALID_DEFINITION` or `UNSUPPORTED_CRITERION` and SHALL NOT activate Mail.
@@ -76,6 +91,14 @@ The server SHALL convert between the criterion model and the plist using exactly
 
 - **WHEN** `create_smart_mailbox` is called with 21 criteria
 - **THEN** the call fails with `INVALID_DEFINITION` and Mail is not activated
+
+##### Example: refused definitions
+
+| argument | Result |
+| -------- | ------ |
+| name of spaces only | `INVALID_DEFINITION`, the editor is not filled |
+| 21 criteria | `INVALID_DEFINITION`, the editor is not filled |
+| `subject contains` with a newline in the value | `INVALID_DEFINITION`, the editor is not filled |
 
 ### Requirement: Resolve criterion names from Mail's own localization table
 
@@ -91,6 +114,13 @@ When filling the smart mailbox editor, the server SHALL select criterion fields 
 - **WHEN** the open field menu lists names that match no language in the table
 - **THEN** the server presses the cancel button, fails with `LOCALIZATION_UNRESOLVED`, and no smart mailbox is created or changed
 
+##### Example: interface language groups
+
+| languages in the tables | field menu lists | Result |
+| ----------------------- | ---------------- | ------ |
+| `en`, `en_GB` identical, `fr` different | the English names | one English group |
+| `en`, `fr` | names of neither | `LOCALIZATION_UNRESOLVED` |
+
 ### Requirement: Verify the editor contents before confirming
 
 After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Mail.smartMailboxPanel`), the server SHALL read the control back and compare it with the expected value: popup buttons by displayed name, text fields by text, checkboxes by state. When any comparison fails, the server SHALL press the sheet's cancel button, located by its `AXCancelButton` attribute, and fail with `UI_MISMATCH`. The server SHALL press the sheet's default button, located by its `AXDefaultButton` attribute, only after every comparison has passed. When the editor opens with a prefilled criterion, the server SHALL overwrite it rather than keep it. A control that still shows its old value after it was operated MAY be operated again, at most 3 times in all; a control that shows any third value SHALL be a mismatch. The default button SHALL be pressed at most once per call.
@@ -99,6 +129,12 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 
 - **WHEN** after selecting the qualifier `contains` the popup reads back a different name
 - **THEN** the server presses the cancel button, fails with `UI_MISMATCH`, and the smart mailbox store is unchanged
+
+##### Example: popup lands on another entry
+
+| popup | chosen | reads back | Result |
+| ----- | ------ | ---------- | ------ |
+| comparison, showing `contains` | `ends_with` | `is_equal_to` | `UI_MISMATCH`, chosen once, cancelled, default button not pressed |
 
 ### Requirement: Create a smart mailbox through Mail's editor
 
@@ -124,6 +160,14 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 - **WHEN** `create_smart_mailbox` is called with name `測試-763-a`, match `all` and three supported criteria while Accessibility is granted
 - **THEN** a smart mailbox with that name appears in the plist with the three criteria, and the result carries its `id` and `verified: true`
 
+##### Example: create outcomes
+
+| Mail's interface | Result |
+| ---------------- | ------ |
+| one viewer window | created, default button pressed once |
+| the first two menu presses, two entry presses and one add press ignored | created with exactly the requested rows |
+| a window with identifier `_NS:41` open | `MAIL_BUSY`, nothing pressed |
+
 ### Requirement: Update a smart mailbox by replacing its whole definition
 
 `update_smart_mailbox` SHALL accept the same complete definition as `create_smart_mailbox` together with an `id`. It SHALL look the name up in the plist by `id`, fail with `SMART_MAILBOX_NOT_FOUND` when the id is absent, fail with `SMART_MAILBOX_NOT_EDITABLE` when the target sits inside a smart mailbox folder (the sidebar search covers only the rows directly under the section), fail with `SMART_MAILBOX_NAME_AMBIGUOUS` when the name belongs to more than one smart mailbox outside folders, and fail with `SMART_MAILBOX_NOT_EDITABLE` when the current definition holds a criterion that is not editable. Otherwise it SHALL select the smart mailbox in the sidebar, press the menu item whose `AXIdentifier` is `Mail.menuBar.mailboxMenu.editSmartMailbox`, remove criterion rows until one remains, overwrite that row, add the remaining rows, verify, and confirm. It SHALL NOT support adding or removing a single criterion in place.
@@ -143,6 +187,14 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 - **WHEN** two smart mailboxes in the plist share the target's name
 - **THEN** the call fails with `SMART_MAILBOX_NAME_AMBIGUOUS` and Mail is not activated
 
+##### Example: rows replaced
+
+| rows before | rows requested | rows saved |
+| ----------- | -------------- | ---------- |
+| 1 | 3 | the 3 requested, in order |
+| 3 | 3 | the 3 requested, in order |
+| 5 | 3 | the 3 requested, in order |
+
 ### Requirement: Select a smart mailbox in the sidebar and restore the window state
 
 Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in order: open a viewer window with the menu item `Mail.menuBar.fileMenu.newViewerWindow` when no window whose `AXIdentifier` begins with `Mail.messageViewer.window` exists; in the outline `MailboxesOutlineView`, expand the level-0 row whose title equals Mail's localized `SmartMailboxesSectionTitlte` string when it is collapsed; select the level-1 row whose name equals the target name; confirm that this row is the only selected one and that `Mail.menuBar.mailboxMenu.editSmartMailbox` is enabled; and, after the editor opens and before anything in it is changed, confirm that its name field shows the target name, cancelling with `UI_MISMATCH` when it does not. Before selecting, when the viewer window already existed and exactly one sidebar row is selected, the server SHALL record that row's position and label. After the edit finishes, and not before, the server SHALL collapse the section if it expanded it, reselect the recorded row when the row at that position still carries the recorded label (or, when the recorded row was the target itself, its new name), and close the viewer window if it opened it, confirming that the window is gone. When collapsing or closing fails the result SHALL carry `ui_restored: false`. When the viewer window already existed and the recorded row cannot be reselected (none was recorded, or the label at that position changed) the result SHALL carry `selection_restored: false`. When the row cannot be found the call SHALL fail with `UI_NOT_FOUND` after restoring.
@@ -161,6 +213,14 @@ Selecting a smart mailbox for `update_smart_mailbox` SHALL follow these steps in
 
 - **WHEN** Mail has no viewer window and the Smart Mailboxes section is collapsed
 - **THEN** the server opens a viewer window, expands the section, selects the target, performs the operation, then collapses the section and closes the window it opened
+
+##### Example: window state after an update
+
+| before | after |
+| ------ | ----- |
+| viewer open, section expanded, `Inbox` selected | the same, `Inbox` selected |
+| no viewer, section collapsed | section collapsed, no viewer |
+| editor opens showing `Other` instead of `Existing` | cancelled with `UI_MISMATCH`, nothing saved |
 
 ### Requirement: Read back the plist after every write
 
@@ -186,9 +246,17 @@ After confirming the editor, the server SHALL poll the plist every 0.25 seconds 
 - **WHEN** no matching entry appears within 5 seconds of confirming
 - **THEN** the result carries `verified: "pending"` and `id: null`
 
+##### Example: read-back outcomes
+
+| plist after confirming | Result |
+| ---------------------- | ------ |
+| the requested definition from the third read on | `verified: true` |
+| another definition | `verified: false` with one `diff` line per difference |
+| nothing new for 5 seconds | `verified: "pending"` after 21 reads |
+
 ### Requirement: List the messages of a smart mailbox
 
-`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize.
+`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so.
 
 The call SHALL fail, returning no messages, with the first of these that applies, checked in this order:
 
@@ -224,11 +292,6 @@ The call SHALL fail, returning no messages, with the first of these that applies
 | `from contains` | no | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
 | raw header outside the mapping table | yes | `SMART_MAILBOX_NOT_EVALUABLE` |
 
-#### Scenario: Count matches the count Mail shows
-
-- **WHEN** an evaluable smart mailbox is listed with a `limit` above its size while that smart mailbox is selected in Mail and no mail arrives
-- **THEN** the number of messages returned equals the message count in the title of Mail's viewer window
-
 ### Requirement: Tool access tiers for smart mailbox tools
 
 `list_smart_mailboxes` SHALL be in the `readLocal` tier, `list_smart_mailbox_messages` in `readMail`, and `create_smart_mailbox` and `update_smart_mailbox` in `change`.
@@ -237,3 +300,12 @@ The call SHALL fail, returning no messages, with the first of these that applies
 
 - **WHEN** `ToolAccess.of("create_smart_mailbox")` is evaluated
 - **THEN** it returns the `change` tier
+
+##### Example: tiers
+
+| tool | tier |
+| ---- | ---- |
+| `list_smart_mailboxes` | `readLocal` |
+| `list_smart_mailbox_messages` | `readMail` |
+| `create_smart_mailbox` | `change` |
+| `update_smart_mailbox` | `change` |

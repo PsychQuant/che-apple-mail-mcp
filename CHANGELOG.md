@@ -22,6 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     cannot evaluate (an `entire_message` criterion, a raw criterion, a
     non-standard shape) fails with `SMART_MAILBOX_NOT_EVALUABLE` naming every
     such criterion, and returns no messages.
+    It can list more messages than Mail shows: drafts, and Gmail messages that
+    are sent mail only by label
+    ([#802](https://github.com/PsychQuant/che-apple-mail-mcp/issues/802)).
   - `create_smart_mailbox` and `update_smart_mailbox` fill Mail's own smart
     mailbox editor through Accessibility. Mail stays in the background when another
     app is in front: its editor opens, its menus flash, and it closes again,

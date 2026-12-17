@@ -210,6 +210,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     // spec-example: smart-mailboxes / Unsupported field refused
     // spec-example: smart-mailboxes / Too many criteria
     // spec-example: smart-mailboxes / Control character in a value
+    // spec-example: smart-mailboxes / refused definitions
     func testInvalidDefinitionsNeverReachMail() async throws {
         try writeStore([existing])
         let cases: [(String, [String: Value], String, String)] = [
@@ -545,6 +546,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
 
     /// The default button was pressed but the editor was not seen to close: the plist decides
     /// (live, 2026-12-17: under heavy load Mail had saved although the editor closed late).
+    // spec-example: smart-mailboxes / Editor closes late
     func testAnUnconfirmedPressIsDecidedByThePlist() async throws {
         try writeStore([existing])
         let late = SmartMailboxToolError(code: "UI_MISMATCH", detail: "the editor stayed open after its default button was pressed")
@@ -594,6 +596,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(plan.target?.sectionTitles, ["E-sectionTitle", "F-sectionTitle"], "every language's section title, sorted")
     }
 
+    // spec-example: smart-mailboxes / Update read before Mail has written
     func testUpdateWaitsOutAPlistMailHasNotWrittenYet() async throws {
         try writeStore([existing])
         let control = Control()
@@ -711,6 +714,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     }
 
     // spec-example: smart-mailboxes / Tier lookup
+    // spec-example: smart-mailboxes / tiers
     func testRegistrationTiersAndDescriptions() throws {
         let tools = CheAppleMailMCPServer.defineTools()
         for name in ["create_smart_mailbox", "update_smart_mailbox"] {

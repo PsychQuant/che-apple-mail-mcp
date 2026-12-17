@@ -81,6 +81,7 @@ final class SmartMailboxReadbackTests: XCTestCase {
 
     // MARK: - polling
 
+    // spec-example: smart-mailboxes / read-back outcomes
     func testVerifiedAfterThePlistCatchesUp() {
         var reads = 0
         var clock = Date(timeIntervalSince1970: 0)
@@ -93,6 +94,7 @@ final class SmartMailboxReadbackTests: XCTestCase {
         XCTAssertEqual(reads, 3)
     }
 
+    // spec-example: smart-mailboxes / read-back outcomes
     func testMismatchCarriesTheDiff() {
         var stored = requested
         stored.criteria[0] = .text(.from, .contains, "other")
@@ -105,6 +107,7 @@ final class SmartMailboxReadbackTests: XCTestCase {
             "criteria[0]: requested from contains \"a@b.test\", stored from contains \"other\""]))
     }
 
+    // spec-example: smart-mailboxes / read-back outcomes
     func testPendingAfterFiveSecondsAtQuarterSecondSteps() {
         var reads = 0
         var slept: [Double] = []

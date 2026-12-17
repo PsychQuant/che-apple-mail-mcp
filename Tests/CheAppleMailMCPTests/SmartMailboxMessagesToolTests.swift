@@ -361,7 +361,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         let description = tool.description ?? ""
         for needle in ["SMART_MAILBOX_NOT_FOUND", "SMART_MAILBOX_NOT_EVALUABLE", "ENVELOPE_INDEX_UNAVAILABLE",
                        "SMART_MAILBOX_EXCLUSIONS_UNRESOLVED", "never opens, selects or changes anything in Mail",
-                       "Full Disk Access", "check_fda", "Automation",
+                       "Full Disk Access", "check_fda", "Automation", "can hold messages Mail does not show",
                        "from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment"] {
             XCTAssertTrue(description.contains(needle), "description lacks \(needle): \(description)")
         }

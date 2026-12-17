@@ -49,6 +49,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
 
     // MARK: - Create and update
 
+    // spec-example: smart-mailboxes / create outcomes
     func testCreateFillsEverythingAndConfirmsOnce() {
         let mail = FakeMailUI()
         let report = run(mail)
@@ -71,6 +72,8 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     }
 
     // spec-example: smart-mailboxes / Existing viewer with one selected row
+    // spec-example: smart-mailboxes / rows replaced
+    // spec-example: smart-mailboxes / window state after an update
     func testUpdateReplacesTheRowsAndRestoresTheSelection() {
         for existing in [1, 3, 5] {
             let mail = FakeMailUI(); mail.existingRows = existing
@@ -84,6 +87,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     }
 
     // spec-example: smart-mailboxes / Collapsed section and no viewer window
+    // spec-example: smart-mailboxes / window state after an update
     func testUpdateOpensAndClosesAViewerAndTheSection() {
         let mail = FakeMailUI(); mail.hasViewer = false; mail.sectionExpanded = false
         let report = run(mail, target: "Existing")
@@ -104,6 +108,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
 
     // MARK: - Mail ignoring or delaying things
 
+    // spec-example: smart-mailboxes / create outcomes
     func testIgnoredPressesAreMadeAgain() {
         let mail = FakeMailUI()
         mail.ignoredMenuOpens = 2; mail.ignoredEntryPresses = 2; mail.ignoredAddPresses = 1
@@ -140,6 +145,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     // MARK: - Refusals: cancelled, nothing saved
 
     // spec-example: smart-mailboxes / Another Mail window is open
+    // spec-example: smart-mailboxes / create outcomes
     func testABusyMailIsRefusedBeforeAnythingIsPressed() {
         let mail = FakeMailUI(); mail.otherWindows = ["_NS:41"]
         assertRefused(run(mail, target: "Existing"), mail, "MAIL_BUSY", "1 open window(s)")
@@ -161,6 +167,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         }
     }
 
+    // spec-example: smart-mailboxes / popup lands on another entry
     func testAThirdValueIsNotChosenAgain() {
         let mail = FakeMailUI(); mail.misdirectedItem = .qualifierEndsWith
         assertRefused(run(mail), mail, "UI_MISMATCH", "reads back \"L-qualifierIsEqualTo\" after \"L-qualifierEndsWith\" was chosen")
@@ -168,6 +175,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     }
 
     // spec-example: smart-mailboxes / Editor opens on another smart mailbox
+    // spec-example: smart-mailboxes / window state after an update
     func testAnEditorOnAnotherSmartMailboxIsCancelledUntouched() {
         let mail = FakeMailUI(); mail.editorOpensOn = "Other"
         assertRefused(run(mail, target: "Existing"), mail, "UI_MISMATCH", "opened on \"Other\"")

@@ -187,27 +187,32 @@ final class SmartMailboxQueryTests: XCTestCase {
 
     // MARK: - plan: the spec's "evaluation outcome" table
 
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanFromContainsAndFlaggedIsSQLite() {
         let box = mailbox([.text(.from, .contains, "a"), .flagged(true)])
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), .sqlite)
     }
 
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanSubjectBeginsWithAndReadStatusIsSQLite() {
         let box = mailbox([.text(.subject, .beginsWith, "a"), .readStatus(read: false)])
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), .sqlite)
     }
 
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanEntireMessageIsNotEvaluableNamingTheCriterion() {
         let box = mailbox([.text(.from, .contains, "a"), .text(.entireMessage, .contains, "b")])
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions),
                        .notEvaluable(reasons: ["criteria[1]: entire_message (the Envelope Index has no message text)"]))
     }
 
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanWithoutExclusionsIsItsOwnOutcome() {
         let box = mailbox([.text(.from, .contains, "a")])
         XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil), .exclusionsUnresolved)
     }
 
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanRawHeaderIsNotEvaluableNamingTheHeader() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.editable(.flagged(true)),

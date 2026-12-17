@@ -255,6 +255,8 @@ final class SmartMailboxCriterionTests: XCTestCase {
             criteria: [.text(.from, .contains, "calib-b")]))
     }
 
+    // spec-example: smart-mailboxes / calibrated mailbox
+    // spec-example: smart-mailboxes / Calibrated mailbox read back
     func testSpecScenarioCalibratedMailboxReadBack() throws {
         // spec scenario "Calibrated mailbox read back".
         let entry: [String: Any] = [

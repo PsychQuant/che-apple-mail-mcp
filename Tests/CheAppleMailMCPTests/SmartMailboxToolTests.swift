@@ -65,6 +65,7 @@ final class SmartMailboxToolTests: XCTestCase {
 
     // spec-example: smart-mailboxes / Mixed supported and unsupported criteria
     // spec-example: smart-mailboxes / Smart mailbox inside a folder
+    // spec-example: smart-mailboxes / listed entry
     func testListsEditableAndRawCriteriaInTheDocumentedShape() async throws {
         let scripts = await installSeams()
         let root = try makeRoot()

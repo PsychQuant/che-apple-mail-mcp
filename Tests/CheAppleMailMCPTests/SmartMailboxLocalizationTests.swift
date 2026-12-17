@@ -55,6 +55,7 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         do { try body(); return nil } catch let error as SmartMailboxLocalizationError { return error.code } catch { return "\(error)" }
     }
 
+    // spec-example: smart-mailboxes / interface language groups
     func testIdenticalLanguagesCollapseIntoOne() throws {
         try writeTables(["en": english, "en_GB": english, "fr": french])
         let loc = try SmartMailboxLocalization(mailAppPath: app.path)
@@ -64,6 +65,7 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         XCTAssertEqual(try loc.string(.sectionTitle, language: language), "Smart Mailboxes")
     }
 
+    // spec-example: smart-mailboxes / interface language groups
     func testNoLanguageMatches() throws {
         try writeTables(["en": english, "fr": french])
         let loc = try SmartMailboxLocalization(mailAppPath: app.path)
