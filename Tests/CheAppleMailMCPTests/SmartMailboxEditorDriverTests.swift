@@ -82,6 +82,8 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
             XCTAssertEqual(mail.saved, expected, "\(existing)")
             XCTAssertEqual(mail.selectedLabel, "Inbox")
             XCTAssertFalse(mail.log.contains("collapse"), "a section that was expanded stays expanded")
+            XCTAssertTrue(mail.hasViewer, "the viewer that was open stays open")
+            XCTAssertFalse(mail.log.contains("close viewer"), "\(mail.log)")
             assertClean(report, mail)
         }
     }
@@ -147,9 +149,11 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     // spec-example: smart-mailboxes / Another Mail window is open
     // spec-example: smart-mailboxes / create outcomes
     func testABusyMailIsRefusedBeforeAnythingIsPressed() {
-        let mail = FakeMailUI(); mail.otherWindows = ["_NS:41"]
-        assertRefused(run(mail, target: "Existing"), mail, "MAIL_BUSY", "1 open window(s)")
-        XCTAssertEqual(mail.log, [])
+        for target in [nil, "Existing"] as [String?] {
+            let mail = FakeMailUI(); mail.otherWindows = ["_NS:41"]
+            assertRefused(run(mail, target: target), mail, "MAIL_BUSY", "1 open window(s)")
+            XCTAssertEqual(mail.log, [], "\(String(describing: target))")
+        }
     }
 
     func testMailNotAnsweringIsNotTakenForAMailWithoutWindows() {
@@ -172,6 +176,7 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         let mail = FakeMailUI(); mail.misdirectedItem = .qualifierEndsWith
         assertRefused(run(mail), mail, "UI_MISMATCH", "reads back \"L-qualifierIsEqualTo\" after \"L-qualifierEndsWith\" was chosen")
         XCTAssertEqual(mail.log.filter { $0 == "choose qualifierEndsWith" }.count, 1, "\(mail.log)")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
     }
 
     // spec-example: smart-mailboxes / Editor opens on another smart mailbox

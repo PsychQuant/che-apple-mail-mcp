@@ -28,7 +28,7 @@ The `list_smart_mailboxes` tool SHALL read `SyncedSmartMailboxes.plist` in the a
 | plist entry | listed |
 | ----------- | ------ |
 | at the top level, only mapped criteria, unread count 4 in the local properties | `editable: true`, `in_folder: false`, `unread_count: 4` |
-| in a folder, one criterion with `Header` `Priority` | `editable: false`, `in_folder: true`, `unread_count: null`, that criterion raw with `field: null` |
+| in a folder, a `from` criterion and a criterion with `Header` `Priority`, no unread count in the local properties | `editable: false`, `in_folder: true`, `unread_count: null`, the `Priority` criterion raw with `field: null` |
 
 ### Requirement: Closed list of editable criterion fields
 
@@ -165,7 +165,7 @@ After setting each control in the smart mailbox editor sheet (`AXIdentifier` `Ma
 | Mail's interface | Result |
 | ---------------- | ------ |
 | one viewer window | created, default button pressed once |
-| the first two menu presses, two entry presses and one add press ignored | created with exactly the requested rows |
+| the first two popup presses, two menu entry presses and one add press ignored | created with exactly the requested rows |
 | a window with identifier `_NS:41` open | `MAIL_BUSY`, nothing pressed |
 
 ### Requirement: Update a smart mailbox by replacing its whole definition

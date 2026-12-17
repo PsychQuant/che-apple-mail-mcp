@@ -213,6 +213,13 @@ final class SmartMailboxQueryTests: XCTestCase {
     }
 
     // spec-example: smart-mailboxes / evaluation outcome
+    func testPlanEntireMessageIsNotEvaluableEvenWithoutExclusions() {
+        let box = mailbox([.text(.from, .contains, "a"), .text(.entireMessage, .contains, "b")])
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: nil),
+                       .notEvaluable(reasons: ["criteria[1]: entire_message (the Envelope Index has no message text)"]))
+    }
+
+    // spec-example: smart-mailboxes / evaluation outcome
     func testPlanRawHeaderIsNotEvaluableNamingTheHeader() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,
                                criteria: [.editable(.flagged(true)),

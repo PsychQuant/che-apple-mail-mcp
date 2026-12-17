@@ -23,6 +23,7 @@ final class SmartMailboxReadbackTests: XCTestCase {
         XCTAssertEqual(SmartMailboxReadback.diff(requested: requested, stored: listed("A", requested).mailbox), [])
     }
 
+    // spec-example: smart-mailboxes / read-back outcomes
     func testDiffNamesEachDifference() {
         var stored = requested
         stored.match = .any
