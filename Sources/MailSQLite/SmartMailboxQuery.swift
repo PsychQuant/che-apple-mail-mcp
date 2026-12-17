@@ -55,6 +55,30 @@ public struct SmartMailboxMailboxesChangedError: Error, Equatable, LocalizedErro
     }
 }
 
+/// The Envelope Index could not be opened for the listing's own connection.
+public struct SmartMailboxIndexUnavailableError: Error, Equatable, LocalizedError {
+    public let reason: String
+    public init(reason: String) { self.reason = reason }
+    public var errorDescription: String? { "the Envelope Index could not be opened for the listing: \(reason)" }
+}
+
+/// One read of the `mailboxes` table: what the exclusion roles are established on.
+public struct SmartMailboxIndexSnapshot: Sendable {
+    public struct Mailbox: Sendable {
+        public let rowId: Int
+        public let account: String
+        public let path: String
+        public let components: [String]
+    }
+    /// The URL schemes of each account's rows.
+    public let schemes: [String: Set<String>]
+    /// Every row whose URL decodes.
+    public let rowIds: Set<Int>
+    /// The stored URL of each of those rows.
+    public let urls: [Int: String]
+    public let mailboxes: [Mailbox]
+}
+
 /// A message matches the criteria but sits in a mailbox the exclusion resolution did not
 /// classify, so whether an exclusion applies to it is not known. No messages are returned.
 public struct SmartMailboxUnclassifiedMatchError: Error, Equatable, LocalizedError {
@@ -322,7 +346,7 @@ extension EnvelopeIndexReader {
               let db = opened else {
             let why = opened.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
             sqlite3_close(opened)
-            throw MailSQLiteError.queryFailed("Opening the Envelope Index for the listing failed: \(why)")
+            throw SmartMailboxIndexUnavailableError(reason: why)
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, Self.busyTimeoutMilliseconds)
@@ -439,7 +463,10 @@ extension EnvelopeIndexReader {
         }
         defer { sqlite3_finalize(stmt) }
         var current: [Int: String] = [:]
-        try forEachRow(stmt, "Mailbox rows") { current[Int(sqlite3_column_int64(stmt, 0))] = columnText(stmt, 1) }
+        // A URL with a NUL in it has no entry: it is not the text before the NUL.
+        try forEachRow(stmt, "Mailbox rows") {
+            if let url = Self.wholeText(stmt, 1) { current[Int(sqlite3_column_int64(stmt, 0))] = url }
+        }
         return exclusions.allClassified.filter { rowId in
             guard let url = current[rowId], MailboxURL.decode(url) != nil else { return true }
             // A row without a recorded URL was not part of the read the roles were established
@@ -448,18 +475,30 @@ extension EnvelopeIndexReader {
         }.count
     }
 
-    /// The account schemes, every decodable mailbox row and its URL, from one read of
-    /// `mailboxes`, so the rows a resolution classifies are the rows of the accounts it looked at.
-    public func mailboxAccountSnapshot() throws -> (schemes: [String: Set<String>], rowIds: Set<Int>, urls: [Int: String]) {
+    /// The account schemes, every decodable mailbox row, its URL and its path, from one read of
+    /// `mailboxes`. The exclusion roles are established on this one read and nothing else, so
+    /// the URL that is checked again at query time is the URL a role was proved with.
+    public func mailboxAccountSnapshot() throws -> SmartMailboxIndexSnapshot {
         var schemes: [String: Set<String>] = [:]
         var rowIds: Set<Int> = []
         var urls: [Int: String] = [:]
+        var mailboxes: [SmartMailboxIndexSnapshot.Mailbox] = []
         for row in try decodedMailboxRows() {
             schemes[row.url.accountUUID, default: []].insert(row.url.scheme)
             rowIds.insert(row.rowId)
             urls[row.rowId] = row.raw
+            mailboxes.append(.init(rowId: row.rowId, account: row.url.accountUUID, path: row.url.mailboxPath,
+                                   components: row.url.pathComponents))
         }
-        return (schemes, rowIds, urls)
+        return SmartMailboxIndexSnapshot(schemes: schemes, rowIds: rowIds, urls: urls, mailboxes: mailboxes)
+    }
+
+    /// The whole text of a column, or nil when it holds a NUL: `String(cString:)` would stop at
+    /// the NUL, and two different values would then read as the same text.
+    static func wholeText(_ stmt: OpaquePointer?, _ column: Int32) -> String? {
+        guard let bytes = sqlite3_column_text(stmt, column) else { return "" }
+        let text = String(cString: bytes)
+        return text.utf8.count == Int(sqlite3_column_bytes(stmt, column)) ? text : nil
     }
 
     private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL, raw: String)] {
@@ -471,7 +510,7 @@ extension EnvelopeIndexReader {
         defer { sqlite3_finalize(stmt) }
         var rows: [(rowId: Int, url: MailboxURL, raw: String)] = []
         try forEachRow(stmt, "Mailbox rows") {
-            let raw = columnText(stmt, 1)
+            guard let raw = Self.wholeText(stmt, 1) else { return }
             if let parsed = MailboxURL.decode(raw) {
                 rows.append((Int(sqlite3_column_int64(stmt, 0)), parsed, raw))
             }

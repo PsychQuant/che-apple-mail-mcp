@@ -45,7 +45,9 @@ final class SmartMailboxQueryTests: XCTestCase {
 
     /// Builds a temp Envelope Index with the real column collations
     /// (address NOCASE, comment BINARY, subject RTRIM) and the given rows.
-    private func makeReader(_ rows: [Row], mailboxes: [(Int, String)] = []) throws -> EnvelopeIndexReader {
+    private var lastIndexPath = ""
+
+    private func makeReader(_ rows: [Row], mailboxes: [(Int, String)] = [], extraSQL: String = "") throws -> EnvelopeIndexReader {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(
             "SmartMailboxQueryTests-\(UUID().uuidString)", isDirectory: true)
@@ -79,6 +81,8 @@ final class SmartMailboxQueryTests: XCTestCase {
             try insert(db, "INSERT INTO addresses VALUES (?, ?, ?)", [id, address, comment])
         }
         for (id, url) in mailboxes { try insert(db, "INSERT INTO mailboxes (ROWID, url) VALUES (?, ?)", [id, url]) }
+        if !extraSQL.isEmpty { try exec(db, extraSQL) }
+        lastIndexPath = path
         for row in rows {
             try insert(db, "INSERT INTO subjects VALUES (?, ?)", [row.id, row.subject])
             try insert(db, """
@@ -242,8 +246,8 @@ final class SmartMailboxQueryTests: XCTestCase {
         let same = SmartMailboxExclusionMailboxes(junk: [2], trash: [3], sent: [4], classified: [1, 2, 3, 4], mailboxURLs: urls)
         XCTAssertEqual(outcome(same), "SmartMailboxUnclassifiedMatchError(count: 1)", "message 2 is in row 9, never classified")
 
-        // Row 9 was classified, and is not in the index any more: its message must not be listed.
-        var gone = same; gone.classified.insert(9)
+        // Row 9 was classified with its URL, and is not in the index any more: its message must not be listed.
+        var gone = same; gone.classified.insert(9); gone.mailboxURLs[9] = "imap://UUID-A/Old"
         XCTAssertEqual(outcome(gone), "SmartMailboxMailboxesChangedError(count: 1)")
 
         // The inbox row holds another URL than the one that was classified.
@@ -262,6 +266,30 @@ final class SmartMailboxQueryTests: XCTestCase {
         XCTAssertThrowsError(try reader.smartMailboxMessages(mailbox([.text(.from, .contains, "alice")]), exclusions: unrecorded,
                                                              limit: 10, now: Self.now, calendar: Self.calendar)) { error in
             XCTAssertEqual(error as? SmartMailboxMailboxesChangedError, SmartMailboxMailboxesChangedError(count: 1))
+        }
+    }
+
+    /// A URL with a NUL in it is not read as the text before the NUL.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testAMailboxURLWithANulIsNotClassified() throws {
+        // Row 9 holds "imap://UUID-A/INBOX", a NUL, then "ABC".
+        let reader = try makeReader([Row(id: 1, sender: 1, mailbox: 9)], extraSQL:
+            "INSERT INTO mailboxes (ROWID, url) VALUES (9, CAST(x'696d61703a2f2f555549442d412f494e424f5800414243' AS TEXT));")
+        let snapshot = try reader.mailboxAccountSnapshot()
+        XCTAssertFalse(snapshot.rowIds.contains(9))
+        XCTAssertNil(snapshot.urls[9])
+        XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, "alice")])) { error in
+            XCTAssertEqual(error as? SmartMailboxUnclassifiedMatchError, SmartMailboxUnclassifiedMatchError(count: 1))
+        }
+    }
+
+    /// The index cannot be opened for the listing: that is the index being unavailable, not a query error.
+    // spec-example: smart-mailboxes / listing beside another read
+    func testAnIndexThatCannotBeOpenedForTheListingIsUnavailable() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1)])
+        try FileManager.default.removeItem(atPath: lastIndexPath)
+        XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, "alice")])) { error in
+            XCTAssertEqual("\(type(of: error))", "SmartMailboxIndexUnavailableError", "\(error)")
         }
     }
 

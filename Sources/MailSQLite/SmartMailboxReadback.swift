@@ -33,7 +33,9 @@ public enum SmartMailboxReadback {
                             sleep: (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) -> Outcome {
         let deadline = now().addingTimeInterval(timeout)
         while true {
-            if let listed = try? read(), let found = locate(listed) {
+            // The limit is checked after the read as well: a read that comes back after it does
+            // not decide the outcome.
+            if let listed = try? read(), now() <= deadline, let found = locate(listed) {
                 let lines = diff(requested: requested, stored: found.mailbox)
                 return lines.isEmpty ? .verified(id: found.mailbox.id) : .mismatch(id: found.mailbox.id, diff: lines)
             }

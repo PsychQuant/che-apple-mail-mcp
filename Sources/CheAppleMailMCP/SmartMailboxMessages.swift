@@ -140,7 +140,14 @@ struct SmartMailboxMessages {
             let page = try reader.smartMailboxMessages(mailbox, exclusions: exclusions, limit: limit,
                                                        now: now(), calendar: calendar)
             return ["messages": page.results, "truncated": page.truncated, "evaluation": "sqlite"]
-        } catch let error where error is SmartMailboxUnclassifiedMatchError || error is SmartMailboxMailboxesChangedError {
+        } catch let unavailable as SmartMailboxIndexUnavailableError {
+            Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index could not be opened for smart mailbox "
+                + "\(Self.forLog(id)); no messages were returned\n")
+            throw SmartMailboxToolError(
+                code: SmartMailboxToolError.envelopeIndexUnavailable,
+                detail: "\(unavailable.localizedDescription), so smart mailbox \(id) was not evaluated and no messages "
+                    + "were returned. Reading it needs Full Disk Access; check_fda reports the grant and retries opening the index.")
+                } catch let error where error is SmartMailboxUnclassifiedMatchError || error is SmartMailboxMailboxesChangedError {
             let why = error.localizedDescription
             // The reason can name an account, a mailbox or Mail's own error text; it goes to the
             // caller in the tool error and is not copied into the log.
@@ -192,11 +199,13 @@ struct SmartMailboxMessages {
     /// Mail does not show.
     func resolveExclusions(for mailbox: SmartMailbox, reader: EnvelopeIndexReader) async -> ExclusionResolution {
         let roles = Self.neededRoles(for: mailbox)
-        let schemes: [String: Set<String>]
-        let classified: Set<Int>
-        let urls: [Int: String]
-        do { (schemes, classified, urls) = try reader.mailboxAccountSnapshot() }
+        // Everything below works on this one read of the index: the accounts, the candidates for
+        // each role and the rows a confirmed path stands for. A later read could pair a role
+        // with a row whose URL is not the one that gets checked again at query time.
+        let snapshot: SmartMailboxIndexSnapshot
+        do { snapshot = try reader.mailboxAccountSnapshot() }
         catch { return .unresolved("the Envelope Index mailbox list could not be read: \(error.localizedDescription)") }
+        let schemes = snapshot.schemes, classified = snapshot.rowIds, urls = snapshot.urls
         let accounts = schemes.filter { $0.value != ["local"] }.keys.sorted()
         // Only On My Mac mailboxes: there is no account whose roles could apply, so Mail is not
         // asked anything (the listing then needs no Automation).
@@ -216,18 +225,12 @@ struct SmartMailboxMessages {
         var unavailable: Set<Int> = []
         for account in accounts {
             guard mailAccounts.contains(account) else {
-                do { unavailable.formUnion(try reader.mailboxRowIds(accountId: account)) }
-                catch { return .unresolved("the Envelope Index mailbox rows could not be read: \(error.localizedDescription)") }
+                unavailable.formUnion(snapshot.mailboxes.filter { $0.account == account }.map(\.rowId))
                 continue
             }
-            switch await resolveAccount(account, roles: roles, reader: reader) {
+            switch await resolveAccount(account, roles: roles, snapshot: snapshot) {
             case .failure(let why): return .unresolved("account \(account): \(why.text)")
             case .success(let rowIds):
-                // The rows come from a later read of the index than the snapshot: one that is
-                // not in the snapshot has no recorded URL and cannot be rechecked.
-                guard rowIds.values.allSatisfy({ $0.isSubset(of: classified) }) else {
-                    return .unresolved("a mailbox of account \(account) appeared in the Envelope Index while its roles were being established")
-                }
                 for (role, ids) in rowIds { resolved[role, default: []].formUnion(ids) }
             }
         }
@@ -255,7 +258,7 @@ struct SmartMailboxMessages {
     /// Live check on 2026-12-17: Mail confirmed a path for junk, trash and sent on all eight
     /// configured accounts, so none of them is refused by this.
     private func resolveAccount(_ account: String, roles: [String],
-                                reader: EnvelopeIndexReader) async -> Result<[String: Set<Int>], Unresolved> {
+                                snapshot: SmartMailboxIndexSnapshot) async -> Result<[String: Set<Int>], Unresolved> {
         let names: [String: Any]
         do { names = try await control.getSpecialMailboxes(accountId: account, accountName: nil) }
         catch { return .failure(Unresolved(text: "special mailbox names unavailable: \(error.localizedDescription)")) }
@@ -266,15 +269,8 @@ struct SmartMailboxMessages {
             }
             leaves.append((role, leaf))
         }
-        let entries: [(path: String, components: [String])]
-        do {
-            entries = try reader.listMailboxes(accountId: account).compactMap { row in
-                guard let path = row["name"] as? String else { return nil }
-                return (path, (row["path_components"] as? [String]) ?? [path])
-            }
-        } catch {
-            return .failure(Unresolved(text: "the Envelope Index mailbox list could not be read: \(error.localizedDescription)"))
-        }
+        let mine = snapshot.mailboxes.filter { $0.account == account }
+        let entries: [(path: String, components: [String])] = mine.map { ($0.path, $0.components) }
         let candidates = specialMailboxPathCandidates(leaves: leaves, mailboxes: entries)
         for (role, leaf) in leaves where !candidates.contains(where: { $0.key == role }) {
             return .failure(Unresolved(text: "no Envelope Index mailbox of the account is a candidate for the \(role) mailbox \"\(leaf)\""))
@@ -287,9 +283,7 @@ struct SmartMailboxMessages {
         case .success(let components):
             var rowIds: [String: Set<Int>] = [:]
             for (role, path) in components {
-                let ids: Set<Int>
-                do { ids = try reader.mailboxRowIds(accountId: account, pathComponents: path) }
-                catch { return .failure(Unresolved(text: "the Envelope Index mailbox rows could not be read: \(error.localizedDescription)")) }
+                let ids = Set(mine.filter { $0.components == path }.map(\.rowId))
                 guard !ids.isEmpty else { return .failure(Unresolved(text: "the confirmed \(role) mailbox has no Envelope Index row")) }
                 rowIds[role] = ids
             }

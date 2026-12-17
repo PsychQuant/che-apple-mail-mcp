@@ -396,7 +396,8 @@ extension SmartMailbox {
         func plain(_ item: [String: Any], _ others: Set<String> = []) -> Bool {
             SmartMailboxPlistScalar.hasOnly(item, strings: labels, others: others)
         }
-        let outerAny = dict["MailboxCriteria"] as? [Any] ?? []
+        // Criteria that are not a list are one entry that cannot be read, not no criteria.
+        let outerAny = dict["MailboxCriteria"] as? [Any] ?? [NSNull()]
         // An entry that is not a dictionary is kept (listed raw) rather than dropped: dropping
         // it would make the remaining definition look complete.
         let outer = outerAny.compactMap { $0 as? [String: Any] }
@@ -441,8 +442,10 @@ extension SmartMailbox {
                 && SmartMailboxPlistScalar.isBoolean(wrapper["AllCriteriaMustBeSatisfied"])
         } else {
             // Not the shape Mail writes: list what is there, read-only.
+            // None, or more than one: each wrapper is listed raw as a whole. Opening several
+            // would merge lists that each carry their own all/any into one.
             match = (outerAll == false) ? .any : .all
-            userItems = wrappers.flatMap { $0["Criteria"] as? [Any] ?? [] } + others + malformed
+            userItems = wrappers + others + malformed
             standardShape = false
         }
 

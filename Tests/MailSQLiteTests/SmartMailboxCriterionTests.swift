@@ -439,6 +439,28 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertFalse(d.editable)
     }
 
+    // spec-example: smart-mailboxes / exclusion and wrapper shapes
+    func testTwoWrappersOrCriteriaThatAreNotAListAreListedRaw() throws {
+        let junk: [String: Any] = ["Header": "NotInJunkMailbox"]
+        func wrapper(_ all: Bool, _ value: String) -> [String: Any] {
+            ["Header": "Compound", "Name": "user criteria", "AllCriteriaMustBeSatisfied": all,
+             "Criteria": [["Header": "from", "Expression": value]]]
+        }
+        // Two wrappers, one "all" and one "any": neither is opened, both are listed.
+        let two = try XCTUnwrap(SmartMailbox.fromPlist(try fromDisk([
+            "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+            "MailboxCriteria": [junk, wrapper(true, "a"), wrapper(false, "b")]])))
+        XCTAssertFalse(two.editable)
+        XCTAssertEqual(two.criteria, [.raw(header: "Compound", qualifier: nil, expression: "user criteria"),
+                                      .raw(header: "Compound", qualifier: nil, expression: "user criteria")])
+
+        // Criteria that are not a list are one entry that cannot be read, not "no criteria".
+        let odd = try XCTUnwrap(SmartMailbox.fromPlist(["MailboxID": "X", "MailboxName": "n", "MailboxCriteria": "oops"]))
+        XCTAssertFalse(odd.editable)
+        XCTAssertFalse(odd.standardShape)
+        XCTAssertEqual(odd.criteria, [.raw(header: nil, qualifier: nil, expression: nil)])
+    }
+
     // spec-example: smart-mailboxes / plist scalar types
     func testANumberIsNotABooleanAndABooleanIsNotANumber() throws {
         let days: [String: Any] = ["Header": "DateReceived", "Qualifier": "IsLessThan", "Expression": "7",

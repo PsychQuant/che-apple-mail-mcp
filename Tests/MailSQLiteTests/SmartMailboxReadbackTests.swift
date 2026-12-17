@@ -145,4 +145,28 @@ final class SmartMailboxReadbackTests: XCTestCase {
             locate: { $0.first }, now: { clock }, sleep: { clock.addTimeInterval($0) })
         XCTAssertEqual(result, .verified(id: "A"), "a read that fails mid-rewrite is retried, not reported")
     }
+
+    /// A read that comes back after the limit does not decide the outcome.
+    // spec-example: smart-mailboxes / read-back outcomes
+    func testAReadThatReturnsAfterTheLimitIsPending() throws {
+        let definition = try SmartMailboxDefinition.parse([
+            "name": "n", "match": "all", "criteria": [["field": "subject", "qualifier": "contains", "value": "x"]]])
+        let stored = try XCTUnwrap(SmartMailbox.fromPlist([
+            "MailboxID": "A", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+            "MailboxCriteria": [["Header": "NotInJunkMailbox"], ["Header": "NotInTrashMailbox"],
+                                ["Header": "NotInASpecialMailbox", "SpecialMailboxType": 3],
+                                ["Header": "Compound", "Name": "user criteria", "AllCriteriaMustBeSatisfied": true,
+                                 "Criteria": [["Header": "subject", "Expression": "x"]]]]]))
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        let slow = SmartMailboxReadback.poll(
+            requested: definition,
+            read: { clock.addTimeInterval(6); return [SmartMailboxStore.Listed(mailbox: stored, unreadCount: nil, inFolder: false)] },
+            locate: { $0.first }, now: { clock }, sleep: { clock.addTimeInterval($0) })
+        XCTAssertEqual(slow, .pending)
+        let prompt = SmartMailboxReadback.poll(
+            requested: definition,
+            read: { clock.addTimeInterval(1); return [SmartMailboxStore.Listed(mailbox: stored, unreadCount: nil, inFolder: false)] },
+            locate: { $0.first }, now: { clock }, sleep: { clock.addTimeInterval($0) })
+        XCTAssertEqual(prompt, .verified(id: "A"))
+    }
 }

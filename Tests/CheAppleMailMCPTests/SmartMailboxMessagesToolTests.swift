@@ -20,6 +20,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         private var _names = 0, _proofs = 0, _accounts = 0, _other: [String] = []
         private var _nameScripts: [String] = []
         var proofFails = false
+        /// Runs when Mail is asked to confirm the special mailbox paths.
+        var onProof: (() -> Void)?
         var proofMatches = true
         var namesFail = false
         /// Mail's account list (the `list_accounts` wire format); nil makes the read throw.
@@ -49,6 +51,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
             }
             if script.contains("proofRows") {
                 lock.lock(); _proofs += 1; lock.unlock()
+                onProof?()
                 if proofFails { throw MailError.operationFailed("proof stand-in failed") }
                 let count = script.components(separatedBy: "forKey:\"index\"").count - 1
                 let results = (0..<count).map { "{\"index\":\($0),\"available\":true,\"matches\":\(self.proofMatches)}" }
@@ -131,6 +134,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     private let fromAlice: [String: Any] = ["Header": "from", "Expression": "alice"]
     private let bodyHello: [String: Any] = ["Header": "Body", "Expression": "hello"]
 
+    private var lastIndex = ""
+
     private func makeServer(_ mailboxes: [[String: Any]], recipients: Bool = true,
                             extraSQL: String = "") async throws -> CheAppleMailMCPServer {
         let root = try makeRoot()
@@ -140,6 +145,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
             .write(to: mailData.appendingPathComponent("SyncedSmartMailboxes.plist"))
         let index = root.appendingPathComponent("Envelope Index").path
         try writeIndex(at: index, recipients: recipients, extraSQL: extraSQL)
+        lastIndex = index
         return try await CheAppleMailMCPServer(
             databasePath: index, initialSync: false,
             classificationDirectory: root.appendingPathComponent("classification", isDirectory: true),
@@ -340,6 +346,27 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED: 1 matching message is in a mailbox"), message)
         XCTAssertTrue(message.hasSuffix("so nothing was returned."), message)
         XCTAssertEqual(mail.other.count, 0)
+    }
+
+    /// The roles are worked out on the one read whose URLs are checked again: a change to the
+    /// index while Mail is asked does not move a role to another row.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testRolesAreResolvedOnTheSnapshotNotOnALaterRead() async throws {
+        let mail = await installMail()
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+        let index = lastIndex
+        mail.onProof = {
+            // While Mail answers, the junk row (2) is renamed and a new row takes the junk URL.
+            var db: OpaquePointer?
+            sqlite3_open(index, &db)
+            sqlite3_exec(db, "UPDATE mailboxes SET url = 'imap://UUID-A/OldJunk' WHERE ROWID = 2;"
+                + "INSERT INTO mailboxes (ROWID, url) VALUES (7, 'imap://UUID-A/Junk');", nil, nil, nil)
+            sqlite3_close(db)
+        }
+        let message = await callError(server, ["id": .string("A")])
+        // The role stays on row 2, the row it was proved for; that row no longer holds its URL.
+        XCTAssertTrue(message.hasPrefix("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED: 1 mailbox whose"), message)
+        XCTAssertTrue(message.contains("changed or disappeared"), message)
     }
 
     /// An id written to the log carries no control characters and is cut short.
