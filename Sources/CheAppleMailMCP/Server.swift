@@ -1346,7 +1346,13 @@ class CheAppleMailMCPServer {
                 }) {
                     return formatJSON(account.fields)
                 }
-                throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
+// In `auto` a name the directories do not carry is still asked of Mail: an Exchange
+                // account's directory can map to no address, and Mail knows its display name. An
+                // explicit account_id goes to Mail as that id, so no other account is substituted.
+                guard appAccess == .auto else {
+                    throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
+                }
+                Diagnostics.emit("get_account_info: no local account directory matches the request; asking Mail\n")
             }
             let info = try await mailController.getAccountInfo(accountName: accountName, accountId: accountId)
             return formatJSON(info)

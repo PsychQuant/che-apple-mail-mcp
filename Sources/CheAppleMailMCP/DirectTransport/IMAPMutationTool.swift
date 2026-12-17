@@ -146,7 +146,12 @@ enum IMAPMutationTool {
                     let needsDraft: Bool
                     switch input.selector {
                     case .draft:
-                        guard try await session.draftsMailbox().utf8.elementsEqual(target.mailbox.utf8) else {
+                        // The lookup's own refusal names its reason (the capability's letter case,
+                        // #781) and holds no server data: it is passed on, not replaced below.
+                        let drafts: String
+                        do { drafts = try await session.draftsMailbox() }
+                        catch let refusal as SendDraftRefusal { throw IMAPRefusal(refusal.description) }
+                        guard drafts.utf8.elementsEqual(target.mailbox.utf8) else {
                             throw IMAPRefusal("The receipt does not belong to the configured drafts mailbox.")
                         }
                         needsDraft = true

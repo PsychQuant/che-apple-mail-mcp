@@ -28,6 +28,8 @@ final class VerifiedIMAPTests: XCTestCase {
         var noMapping = false
         var moveLeavesUID = false
         var draftRole = "INBOX"
+        /// The drafts mailbox lookup refuses with this text (a SPECIAL-USE spelling, #781).
+        var draftsRefusal: String?
         var didClose = false
         var calls: [String] = []
         var writes: [String] = []
@@ -190,7 +192,10 @@ final class VerifiedIMAPTests: XCTestCase {
 }
 
 extension VerifiedIMAPTests.Fixture: DirectTransportSession {
-    func draftsMailbox() async throws -> String { draftRole }
+    func draftsMailbox() async throws -> String {
+        if let draftsRefusal { throw SendDraftRefusal(description: draftsRefusal) }
+        return draftRole
+    }
     func sentMailbox() async throws -> String { throw Closed() }
     func drafts(withMessageID messageID: String, in mailbox: String) async throws -> [DraftSummary] { throw Closed() }
     func drafts(withSubjectContaining subject: String, in mailbox: String) async throws -> [DraftSummary] { throw Closed() }

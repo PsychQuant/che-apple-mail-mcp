@@ -490,6 +490,23 @@ final class MailAccessPolicyTests: XCTestCase {
                 "draft_receipt": .object(receipt.merging(changes) { _, new in new })]
     }
 
+    /// The drafts lookup's own refusal reaches the caller on the receipt path as well (#781):
+    /// the session did open, and the reason is the capability's letter case.
+    func testADraftReceiptCarriesTheDraftsLookupRefusal() async throws {
+        let f = VerifiedIMAPTests.Fixture()
+        f.source[0].draft = true
+        f.draftsRefusal = "the server lists SPECIAL-USE in another letter case, so the drafts mailbox is not looked up by name"
+        let server = try await directServer(.never, session: f)
+        do {
+            _ = try await server.executeToolCall(name: "mark_read", arguments: receiptArgs())
+            XCTFail("the refusal was lost")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("another letter case"), error.localizedDescription)
+            XCTAssertFalse(error.localizedDescription.contains("Cannot open the direct transport session"), error.localizedDescription)
+        }
+        XCTAssertEqual(f.writes.count, 0)
+    }
+
     // spectra-scenario: verified-imap-mutations / Receipt from a newly appended draft
     // spectra-scenario: verified-imap-mutations / Receipt from a newly appended draft / Receipt for UID 501
     func testDraftReceiptSupportsOnlyTheTwoFlagsAfterRecheckingTheRoleAndDraft() async throws {

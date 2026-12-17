@@ -120,6 +120,21 @@ final class LocalAccountListingTests: XCTestCase {
         XCTAssertEqual(calls.value, 0)
     }
 
+    /// A name the account directories do not carry (an Exchange account whose directory maps
+    /// to no address) is still asked of Mail in `auto`, and never in `never` (#777 round 2).
+    func testAccountInfoAsksMailForANameTheDirectoriesDoNotCarry() async throws {
+        let (auto, asked) = try await makeServer(.auto, directories: [exchange], mapping: [:], reply: native)
+        _ = try? await auto.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
+        XCTAssertGreaterThan(asked.value, 0, "auto asks Mail for the account by name")
+
+        let (never, silent) = try await makeServer(.never, directories: [exchange], mapping: [:])
+        do {
+            _ = try await never.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
+            XCTFail("never has no account of that name")
+        } catch MailError.invalidParameter { }
+        XCTAssertEqual(silent.value, 0)
+    }
+
     func testConfiguredIsAnOptionalBooleanOnTheWire() throws {
         let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "list_accounts" })
         guard case .object(let input) = tool.inputSchema,
