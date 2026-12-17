@@ -264,6 +264,101 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
             assertRefused(run(mail), mail, "UI_MISMATCH", "read")
             XCTAssertTrue(mail.log.contains("cancel"), "\(item)")
         }
+        // The scenario's own case: `contains` is chosen and the popup shows another comparison.
+        let mail = FakeMailUI(); mail.misdirectedItem = .qualifierContains
+        let contains = [Row(fieldItem: S.fieldSubject.editorIndex, qualifierItem: S.qualifierContains.editorIndex, text: "x")]
+        assertRefused(run(mail, rows: contains), mail, "UI_MISMATCH", "after \"L-qualifierContains\" was chosen")
+        XCTAssertTrue(mail.log.contains("choose qualifierContains"), "\(mail.log)")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+    }
+
+    // MARK: - What Mail does not answer for is not taken as absent (#763 fix round 2)
+
+    /// Two viewers appear after the press: which one is the tool's is not known, so none is closed.
+    // spec-example: smart-mailboxes / window identity
+    func testAViewerTheUserOpensAlongsideTheToolsIsNotClosed() {
+        let mail = FakeMailUI(); mail.hasViewer = false; mail.userViewerOpensWithNewViewer = true
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("2 viewer windows appeared"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("close user viewer"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("close viewer"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("open editor"), "\(mail.log)")
+        XCTAssertTrue(mail.userViewerOpen)
+        XCTAssertFalse(report.uiRestored, "a window the tool opened may be left")
+    }
+
+    /// The viewer the tool asked for shows only after it gave up: that is reported.
+    // spec-example: smart-mailboxes / window identity
+    func testAViewerThatOpensAfterTheWaitIsReportedAsLeftBehind() {
+        let mail = FakeMailUI(); mail.hasViewer = false; mail.newViewerDelay = 12
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertFalse(report.uiRestored)
+        XCTAssertFalse(mail.log.contains("close viewer"), "\(mail.log)")
+    }
+
+    /// The window list answered for the busy check and then no more: no menu item is pressed.
+    // spec-example: smart-mailboxes / unreadable window contents
+    func testAWindowListThatStopsAnsweringPressesNothing() {
+        let mail = FakeMailUI(); mail.windowsAnswerOnce = true
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("did not answer"), report.failure.localizedDescription)
+        XCTAssertEqual(mail.log, [])
+        XCTAssertTrue(report.uiRestored)
+    }
+
+    /// An editor that stops answering for its identifier after an ignored default press is still open.
+    // spec-example: smart-mailboxes / unreadable window contents
+    func testAnEditorThatStopsTellingItsIdentifierIsNotTakenForClosed() {
+        let mail = FakeMailUI(); mail.ignoredDefaultPress = true; mail.panelIdentifierUnreadableAfterDefault = true
+        let report = run(mail, target: "Existing")
+        XCTAssertFalse(report.confirmed)
+        XCTAssertTrue(report.defaultPressed)
+        XCTAssertTrue(report.failure.localizedDescription.contains("stayed open"), report.failure.localizedDescription)
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+        XCTAssertFalse(mail.editorOpen)
+        XCTAssertFalse(report.panelLeftOpen)
+    }
+
+    /// A criterion control that does not tell its role is not skipped.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testACriterionControlThatDoesNotTellItsRoleStopsTheRun() {
+        let mail = FakeMailUI(); mail.rowRolesReadable = false
+        assertRefused(run(mail), mail, "UI_MISMATCH", "criterion")
+        XCTAssertFalse(mail.log.contains { $0.hasPrefix("choose ") }, "\(mail.log)")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+    }
+
+    /// A section that does not tell whether it is expanded is not taken for collapsed.
+    // spec-example: smart-mailboxes / unreadable sidebar state
+    func testASectionThatDoesNotTellItsStateIsLeftAsItIs() {
+        let mail = FakeMailUI(); mail.sectionDisclosureReadable = false
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("expanded"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("collapse"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("expand"), "\(mail.log)")
+        XCTAssertTrue(mail.sectionExpanded)
+        XCTAssertTrue(report.uiRestored)
+    }
+
+    /// The name field keeps another value than the one it was given.
+    // spec-example: smart-mailboxes / text field shows a third value
+    func testANameFieldShowingAThirdValueCancels() {
+        let mail = FakeMailUI(); mail.nameValueFilter = { String($0.dropLast()) }
+        assertRefused(run(mail), mail, "UI_MISMATCH", "the name field reads back")
+        XCTAssertEqual(mail.log.filter { $0 == "set name" }.count, 1, "\(mail.log)")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+    }
+
+    /// A third value seen while waiting cancels, even though the field then shows the requested one.
+    // spec-example: smart-mailboxes / text field shows a third value
+    func testAThirdValueSeenWhileWaitingCancels() {
+        let mail = FakeMailUI(); mail.nameTransientValue = "zzz"
+        assertRefused(run(mail), mail, "UI_MISMATCH", "the name field reads back \"zzz\"")
+        XCTAssertEqual(mail.log.filter { $0 == "set name" }.count, 1, "\(mail.log)")
     }
 
     // spec-example: smart-mailboxes / popup lands on another entry

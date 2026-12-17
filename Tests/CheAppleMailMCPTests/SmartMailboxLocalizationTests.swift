@@ -136,6 +136,19 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["E-fieldFrom"]])
     }
 
+    /// A table entry that is present but blank names nothing.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testABlankTableEntryIsNotAName() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "fr": "F", "de": "D"],
+                                                extraNames: ["fr": [.qualifierEndsWith: " "], "de": [.fieldSubject: ""]])
+        let loc = try SmartMailboxLocalization(mailAppPath: app.path)
+        XCTAssertThrowsError(try loc.names(.qualifierEndsWith, language: "fr"))
+        let languages = loc.editorLanguages()
+        XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["E-fieldFrom"], ["F-fieldFrom"]], "de has a blank probe name")
+        XCTAssertEqual(languages.map(\.missing), [0, 1])
+        XCTAssertFalse(languages.contains { $0.items.contains { $0.contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } } })
+    }
+
     /// Two languages that agree on every name one of them has are still two entries.
     // spec-example: smart-mailboxes / incomplete interface languages
     func testAnIncompleteTwinOfACompleteLanguageIsItsOwnEntry() throws {

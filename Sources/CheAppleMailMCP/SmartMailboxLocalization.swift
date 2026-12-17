@@ -101,7 +101,8 @@ struct SmartMailboxLocalization {
     func names(_ item: SmartMailboxUIString, language: String) throws -> Set<String> {
         let (table, keys) = item.source
         let strings = tables[table]?[language] ?? [:]
-        let found = Set(keys.compactMap { strings[$0] })
+        // A blank entry names nothing; it would also match a menu entry whose title is empty.
+        let found = Set(keys.compactMap { strings[$0] }.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
         guard !found.isEmpty else {
             throw SmartMailboxLocalizationError(detail: "no \(table) string for \(item) in language \(language)")
         }

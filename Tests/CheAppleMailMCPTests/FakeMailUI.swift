@@ -14,6 +14,8 @@ final class FakeNode: MailUINode {
     var alive = true
     /// False while reading this node's children fails (Mail busy), as distinct from no children.
     var childrenReadable: () -> Bool = { true }
+    /// True for an attribute Mail does not answer for at the moment.
+    var unreadable: (String) -> Bool = { _ in false }
 
     init(_ role: String, id: String = "", title: String = "", value: (() -> Any?)? = nil, at point: CGPoint = .zero) {
         attributes[kAXRoleAttribute] = { role }
@@ -23,7 +25,7 @@ final class FakeNode: MailUINode {
         if let value { attributes[kAXValueAttribute] = value }
     }
 
-    private func read(_ attribute: String) -> Any? { alive ? attributes[attribute]?() : nil }
+    private func read(_ attribute: String) -> Any? { alive && !unreadable(attribute) ? attributes[attribute]?() : nil }
     func string(_ attribute: String) -> String? { read(attribute) as? String }
     func int(_ attribute: String) -> Int? { read(attribute) as? Int }
     func bool(_ attribute: String) -> Bool? { read(attribute) as? Bool }
@@ -80,6 +82,24 @@ final class FakeMailUI {
     var replacePanelWhenSentToggles = false
     /// Mail stores this instead of the text a criterion value field is given.
     var fieldValueFilter: ((String) -> String)?
+    /// While false, the editor panel does not answer for its identifier.
+    var panelIdentifierReadable = true
+    /// Pressing the default button makes the panel stop answering for its identifier.
+    var panelIdentifierUnreadableAfterDefault = false
+    /// Mail answers for its window list once, then no more.
+    var windowsAnswerOnce = false
+    /// The user opens a viewer of their own just as the tool's new-viewer press is handled.
+    var userViewerOpensWithNewViewer = false
+    /// How long Mail takes to show the viewer the tool asked for.
+    var newViewerDelay: TimeInterval = 0.3
+    /// While false, the controls of the criterion rows do not answer for their role.
+    var rowRolesReadable = true
+    /// While false, the Smart Mailboxes section does not tell whether it is expanded.
+    var sectionDisclosureReadable = true
+    /// Mail stores this instead of the name the name field is given.
+    var nameValueFilter: ((String) -> String)?
+    /// The name field shows this for a moment after it is set, then the name it was given.
+    var nameTransientValue: String?
     /// A viewer window the user opened during the run.
     private(set) var userViewerOpen = false
 
@@ -119,6 +139,7 @@ final class FakeMailUI {
         let app = FakeNode(kAXApplicationRole)
         app.attributes[kAXWindowsAttribute] = { [unowned self] in
             guard self.answersWindows else { return nil }
+            if self.windowsAnswerOnce { self.answersWindows = false }
             var windows = self.otherWindows.map { FakeNode(kAXWindowRole, id: $0) }
             if self.hasViewer { windows.append(self.viewer) }
             if self.userViewerOpen { windows.append(self.userViewer) }
@@ -135,7 +156,8 @@ final class FakeMailUI {
         }
         let items = [
             item("Mail.menuBar.fileMenu.newViewerWindow") { [unowned self] in
-                self.log.append("new viewer"); self.after(0.3) { self.hasViewer = true }
+                self.log.append("new viewer"); self.after(self.newViewerDelay) { self.hasViewer = true }
+                if self.userViewerOpensWithNewViewer { self.after(0.1) { self.userViewerOpen = true } }
             },
             item("Mail.menuBar.mailboxMenu.newSmartMailbox") { [unowned self] in self.open(Editor(name: "New", rows: [.init(items: [.fieldFrom, .qualifierContains], text: "x")])) },
             item("Mail.menuBar.mailboxMenu.editSmartMailbox",
@@ -186,6 +208,7 @@ final class FakeMailUI {
         }
         let section = row(name(.sectionTitle), level: 0, role: kAXStaticTextRole)
         section.attributes[kAXDisclosingAttribute] = { [unowned self] in self.sectionExpanded }
+        section.unreadable = { [unowned self] in $0 == kAXDisclosingAttribute && !self.sectionDisclosureReadable }
         section.setters[kAXDisclosingAttribute] = { [unowned self] value in
             self.sectionExpanded = value as? Bool == true
             self.log.append(self.sectionExpanded ? "expand" : "collapse")
@@ -219,8 +242,18 @@ final class FakeMailUI {
 
     private func makePanel() -> FakeNode {
         let panel = FakeNode(hasViewer ? kAXSheetRole : kAXWindowRole, id: "Mail.smartMailboxPanel")
+        panel.unreadable = { [unowned self] in $0 == "AXIdentifier" && !self.panelIdentifierReadable }
         let name = FakeNode(kAXTextFieldRole, value: { [unowned self] in self.editor?.name })
-        name.setters[kAXValueAttribute] = { [unowned self] in self.editor?.name = $0 as! String }
+        name.setters[kAXValueAttribute] = { [unowned self] in
+            self.log.append("set name")
+            let text = $0 as! String
+            if let transient = self.nameTransientValue {
+                self.editor?.name = transient
+                self.after(0.2) { self.editor?.name = text }
+            } else {
+                self.editor?.name = self.nameValueFilter?(text) ?? text
+            }
+        }
         let match = popup([.matchAll, .matchAny], get: { [unowned self] in self.editor?.match ?? .matchAll }) { [unowned self] in self.editor?.match = $0 }
         func box(_ item: Item, _ path: WritableKeyPath<Editor, Bool>) -> FakeNode {
             let box = FakeNode(kAXCheckBoxRole, title: self.name(item), value: { [unowned self] in self.editor?[keyPath: path] == true ? 1 : 0 })
@@ -241,6 +274,7 @@ final class FakeMailUI {
         ok.attributes[kAXEnabledAttribute] = { true }
         ok.actions[kAXPressAction] = { [unowned self] in
             self.log.append("default")
+            if self.panelIdentifierUnreadableAfterDefault { self.panelIdentifierReadable = false }
             if self.viewerChildrenUnreadableAfterDefault > 0 {
                 self.viewerChildrenReadable = false
                 self.after(self.viewerChildrenUnreadableAfterDefault) { self.viewerChildrenReadable = true }
@@ -318,7 +352,9 @@ final class FakeMailUI {
         remove.actions[kAXPressAction] = { [unowned self] in
             self.editor?.rows.removeLast(); self.rowNodes.removeLast().forEach { $0.alive = false }
         }
-        return nodes + [add, remove]
+        let all = nodes + [add, remove]
+        all.forEach { $0.unreadable = { [unowned self] in $0 == kAXRoleAttribute && !self.rowRolesReadable } }
+        return all
     }
 
     private func popup(_ items: [Item], at point: CGPoint = .zero, get: @escaping () -> Item, choose: @escaping (Item) -> Void) -> FakeNode {
