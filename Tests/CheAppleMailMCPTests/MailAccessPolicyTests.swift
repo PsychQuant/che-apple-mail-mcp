@@ -249,6 +249,11 @@ final class MailAccessPolicyTests: XCTestCase {
                            ["account_id": "G", "account_name": "Google", "inbox": "INBOX", "drafts": "草稿",
                             "sent": "已寄出", "trash": "垃圾桶", "junk": "垃圾郵件"])
         }
+        // The second account of the example: its own names, not the first account's.
+        let icloud = try await directResult(account, tool, ["account_id": .string("I")])
+        XCTAssertEqual(icloud as? [String: String],
+                       ["account_id": "I", "account_name": "iCloud", "inbox": "Inbox", "drafts": "Drafts",
+                        "sent": "Sent", "trash": "Trash", "junk": "Junk"])
         let pop = try await directResult(account, tool, ["account_id": .string("P")])
         XCTAssertEqual(pop as? [String: String], ["account_id": "P", "account_name": "Work",
                                                  "drafts": "Drafts", "sent": "Sent", "trash": "Trash"])

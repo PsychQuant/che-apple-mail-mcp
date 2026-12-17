@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Replay Mail's UPDATE triggers with synthetic rows. Read only schema from Mail.
 
-Run by hand: `python3 Experiments/Path0Flags/verify.py`. No test runs it (#798):
+Run by hand: `python3 Experiments/Path0Flags/verify.py`. The ordinary suite replays the
+same UPDATEs on a recorded copy of the definitions (`LocalFlagUpdateReplayTests`, with
+`Tests/Fixtures/mail-v10-flag-schema.json`); this script is for another Mail version (#798):
 it reads the table and trigger definitions from this Mac's own Envelope Index,
 so it needs Full Disk Access and its result depends on the installed Mail
 version. It only queries the schema of that store, through a read-only

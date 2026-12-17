@@ -111,8 +111,12 @@ final class StdioShutdownTests: XCTestCase {
 
     private enum Startup { case requested, standard, prohibited }
 
+    /// What `tools/list` answered in the last `exercise(listTools: true)`: one line per tool,
+    /// its name and its access annotations.
+    private var listed: [String] = []
+
     private func exercise(blocked: Bool, strict: Bool, handshake: Bool = false, brokenStdout: Bool = false,
-                          startup: Startup = .requested) throws {
+                          startup: Startup = .requested, access: String? = nil, listTools: Bool = false) throws {
         let executable = try probe()
         let directory = executable.deletingLastPathComponent().appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
@@ -128,6 +132,8 @@ final class StdioShutdownTests: XCTestCase {
         process.arguments = [mode, directory.appendingPathComponent("absent-index").path]
         process.environment = Self.probeEnvironment(from: ProcessInfo.processInfo.environment, strict: strict)
         if startup == .prohibited { process.environment?["CHE_MAIL_APP_ACCESS"] = "never" }
+        if let access { process.environment?["CHE_MAIL_APP_ACCESS"] = access }
+        else if startup != .prohibited { process.environment?.removeValue(forKey: "CHE_MAIL_APP_ACCESS") }
         process.standardInput = stdin
         process.standardError = stderr
         let outputPipe = brokenStdout ? Pipe() : nil
@@ -178,6 +184,26 @@ final class StdioShutdownTests: XCTestCase {
             if blocked {
                 XCTAssertFalse((try String(contentsOf: stderrURL)).contains("PROBE_SYNC_END"),
                                "handshake must not wait for the six-second script")
+            }
+            if listTools {
+                let frames = #"{"jsonrpc":"2.0","method":"notifications/initialized"}"# + "\n"
+                    + #"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"# + "\n"
+                try stdin.fileHandleForWriting.write(contentsOf: Data(frames.utf8))
+                let listDeadline = ProcessInfo.processInfo.systemUptime + 5
+                var lines: [Data] = []
+                while process.isRunning && ProcessInfo.processInfo.systemUptime < listDeadline {
+                    lines = (try Data(contentsOf: stdoutURL)).split(separator: 0x0a).map { Data($0) }
+                    if lines.count >= 2 { break }
+                    Thread.sleep(forTimeInterval: 0.01)
+                }
+                let answer = try XCTUnwrap(lines.dropFirst().first, "tools/list did not answer")
+                let reply = try JSONSerialization.jsonObject(with: answer) as? [String: Any]
+                XCTAssertEqual(reply?["id"] as? Int, 2)
+                let tools = ((reply?["result"] as? [String: Any])?["tools"] as? [[String: Any]]) ?? []
+                listed = try tools.map { tool in
+                    let notes = try JSONSerialization.data(withJSONObject: tool["annotations"] ?? [:], options: [.sortedKeys])
+                    return "\(tool["name"] as? String ?? "?") \(String(decoding: notes, as: UTF8.self))"
+                }.sorted()
             }
         }
         let shutdownStart = ProcessInfo.processInfo.systemUptime
@@ -310,6 +336,23 @@ final class StdioShutdownTests: XCTestCase {
     // spectra-scenario: mail-access-policy / Start without any mail applications
     func testDefaultStartupDoesNotRequestMail() throws {
         try exercise(blocked: false, strict: false, handshake: true, startup: .standard)
+    }
+
+    /// The same tool names and access annotations are listed with the setting absent, `auto`
+    /// and `never`, and listing them starts no Mail work (the index is absent throughout).
+    // spectra-scenario: mail-access-policy / Start without any mail applications
+    func testToolsAreListedAlikeUnderEverySettingWithoutMailWork() throws {
+        var lists: [[String]] = []
+        for access in [nil, "auto", "never"] as [String?] {
+            listed = []
+            try exercise(blocked: false, strict: false, handshake: true, startup: .standard, access: access, listTools: true)
+            XCTAssertFalse(listed.isEmpty, "no tools listed for \(access ?? "unset")")
+            lists.append(listed)
+        }
+        XCTAssertEqual(lists[0], lists[1])
+        XCTAssertEqual(lists[0], lists[2])
+        XCTAssertEqual(lists[0].map { String($0.prefix { $0 != " " }) },
+                       CheAppleMailMCPServer.defineTools().map(\.name).sorted())
     }
 
     // spectra-scenario: mail-access-policy / Explicit startup work in the controlled stdio probe

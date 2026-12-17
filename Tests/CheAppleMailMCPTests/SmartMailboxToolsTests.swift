@@ -67,10 +67,13 @@ final class SmartMailboxToolsTests: LocalMailboxRoleFixture {
                              ["Header": "subject", "Expression": "first", "Qualifier": 7] as [String: Any],
                              "malformed criterion", ["Header": "UnknownField"]] as [Any] {
             try store([read, unknown])
-            do {
-                _ = try await query(access: .auto)
-                XCTFail("unsupported criterion was skipped")
-            } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_NOT_EVALUABLE"), "\(error)") }
+            // The example asks for `never`; `auto` refuses the same way, before any script.
+            for access in [MailAccessPolicy.never, .auto] {
+                do {
+                    _ = try await query(access: access)
+                    XCTFail("unsupported criterion was skipped under \(access)")
+                } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_NOT_EVALUABLE"), "\(error)") }
+            }
         }
         try store([read])
         try configure([account: paths])
@@ -122,6 +125,30 @@ final class SmartMailboxToolsTests: LocalMailboxRoleFixture {
             _ = try await query(access: .auto)
             XCTFail("duplicate IDs cannot select a mailbox")
         } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_STORE_UNREADABLE"), "\(error)") }
+    }
+
+    /// Through the server's own dispatch: the policy and the configured roles reach the listing.
+    // spec-example: smart-mailboxes / configured roles and access policy
+    func testTheServerPassesThePolicyAndTheConfiguredRolesToTheListing() async throws {
+        await forbidScripts()
+        try sql("DELETE FROM messages WHERE mailbox=3; DELETE FROM mailboxes WHERE ROWID=3")
+        try store([read])
+        func server(_ access: MailAccessPolicy) async throws -> CheAppleMailMCPServer {
+            try await CheAppleMailMCPServer(databasePath: index, initialSync: false, classificationDirectory: root,
+                                            accountMapping: [account: "a@example.invalid"], appAccess: access,
+                                            smartMailboxDirectory: root.path)
+        }
+        // Nothing configured: `never` may not ask Mail, so the roles are unresolved.
+        do {
+            _ = try await server(.never).executeToolCall(name: "list_smart_mailbox_messages", arguments: ["id": .string("one")])
+            XCTFail("listed without any established exclusion")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("SMART_MAILBOX_EXCLUSIONS_UNRESOLVED"), "\(error)") }
+        // Configured: the same call lists, from the configuration alone.
+        try configure([account: paths])
+        let raw = try await server(.never).executeToolCall(name: "list_smart_mailbox_messages", arguments: ["id": .string("one")])
+        let page = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any])
+        XCTAssertEqual(page["exclusion_source"] as? String, "configured")
+        XCTAssertEqual(ids(page), ["10", "20", "70"])
     }
 
     private func ids(_ page: [String: Any]) -> [String] {
