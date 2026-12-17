@@ -198,7 +198,7 @@ code:
 ---
 ### Requirement: The plain-text alternative leaves out comments and hidden elements
 
-The plain-text alternative that explicit IMAP `create_draft` derives from an HTML body SHALL NOT contain the text of an HTML comment, of a `script`, `style` or `title` element, of a `head` element or of a `template` element, and SHALL keep the visible text that follows them. A comment SHALL end at the first `-->` whose two hyphens may be the hyphens of the comment's own opening, so that `<!-->` and `<!--->` are empty comments, whatever other characters the comment holds; a comment without an end SHALL hide the rest of the input. The content of a `script`, `style` or `title` element SHALL NOT be read as markup and SHALL end at the first end tag of that element, whatever `<`, `>`, comment openings and quote characters it holds; the name in that end tag SHALL be followed by an HTML space character, `/` or `>`. The legacy form in which an end tag inside a comment-wrapped `script` does not end the element is not recognised: the content ends at the first end tag. The self-closing form is not recognised: a `script`, `style`, `title` or `template` start tag written with `/>` starts the element as any other start tag does, also inside `svg` and `math`, so the scanner hides rather than shows where it cannot tell. A tag's name SHALL end at an HTML space character, `/` or `>`. A `body` start tag SHALL end the hiding of a `head` element that was not closed. A `template` element SHALL hide its content also inside a `head` element or another `template`, and an end tag SHALL end only the innermost hidden element of that name. Element names SHALL be matched without regard to ASCII letter case. A `>` inside a quoted attribute value SHALL NOT end a tag, an end tag included. An HTML body that is not empty and has no visible text SHALL be refused before any credential is read and before any connection is opened; the checks of the sender and of the attachments come first.
+The plain-text alternative that explicit IMAP `create_draft` derives from an HTML body SHALL NOT contain the text of an HTML comment, of a `script`, `style` or `title` element, of a `head` element or of a `template` element, and SHALL keep the visible text that follows them. A comment SHALL end at the first `-->` whose two hyphens may be the hyphens of the comment's own opening, so that `<!-->` and `<!--->` are empty comments, whatever other characters the comment holds; a comment without an end SHALL hide the rest of the input. The content of a `script`, `style` or `title` element SHALL NOT be read as markup and SHALL end at the first end tag of that element, whatever `<`, `>`, comment openings and quote characters it holds; the name in that end tag SHALL be followed by an HTML space character, `/` or `>`. The legacy form in which an end tag inside a comment-wrapped `script` does not end the element is not recognised: the content ends at the first end tag. The self-closing form is not recognised: a `script`, `style`, `title` or `template` start tag written with `/>` starts the element as any other start tag does, also inside `svg` and `math`, so the scanner hides rather than shows where it cannot tell. A tag's name SHALL end at an HTML space character, `/` or `>`. The hiding of a `head` element that was not closed SHALL end at the first start tag that cannot stand in `head`, that is any start tag other than `head`, `html`, `title`, `meta`, `link`, `style`, `script`, `base`, `noscript` and `template`: HTML lets an author leave out `</head>` and `<body>`. A quote character SHALL open an attribute value only directly after `=`, HTML space characters allowed between them; in an unquoted value it is part of the value. The content of a `textarea` element SHALL NOT be read as markup: it ends at that element's first end tag and is shown as written, unless it stands in a hidden element. A `template` element SHALL hide its content also inside a `head` element or another `template`, and an end tag SHALL end only the innermost hidden element of that name. Element names SHALL be matched without regard to ASCII letter case. A `>` inside a quoted attribute value SHALL NOT end a tag, an end tag included. An HTML body that is not empty and has no visible text SHALL be refused before any credential is read and before any connection is opened; the checks of the sender and of the attachments come first.
 
 #### Scenario: A comment holds a greater-than sign or an apostrophe
 
@@ -242,6 +242,18 @@ The plain-text alternative that explicit IMAP `create_draft` derives from an HTM
 - **WHEN** the plain-text alternative is derived from the HTML body in the row
 - **THEN** it is the text in the second column
 
+##### Example: Omitted tags, unquoted values and textarea
+
+| HTML body | plain alternative |
+| --------- | ----------------- |
+| `<html><head><title>Notes</title><p>Visible</p></html>` | `Visible` |
+| `<head><meta charset=utf-8><link rel=x><style>p{}</style><div>Shown</div>` | `Shown` |
+| `<p data-note=O'Reilly>Visible</p>` | `Visible` |
+| `<a href=x title=it's>Link</a> after` | `Link after` |
+| `<p title='a>b'>kept</p>` | `kept` |
+| `<template><textarea></template></textarea>secret</template>shown` | `shown` |
+| `<textarea>a </b> c</textarea> end` | `a </b> c end` |
+
 #### Scenario: The HTML body has no visible text
 
 - **WHEN** the HTML body holds only hidden content
@@ -257,3 +269,10 @@ The plain-text alternative that explicit IMAP `create_draft` derives from an HTM
 
 - **WHEN** `create_draft` runs with `transport: "imap"`, `format: "html"` and the body in the row
 - **THEN** the call is refused, no credential is read and no connection is opened
+
+<!-- @trace
+source: idd-777-fix2
+updated: 2026-12-18
+code:
+  - .spectra.yaml
+-->

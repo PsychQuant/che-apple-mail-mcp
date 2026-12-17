@@ -211,6 +211,33 @@ final class MailAccessPolicyTests: XCTestCase {
         XCTAssertEqual(calls.all, ["list"])
     }
 
+    /// The same tool names and access annotations are registered with the setting absent, `auto`
+    /// and `never`, and building the server with an absent index sends Mail nothing. This is
+    /// in-process: the stdio probe is sent nothing past `initialize` (#623), so the `tools/list`
+    /// frame itself is not exercised here.
+    // spectra-scenario: mail-access-policy / Start without any mail applications
+    func testTheSameToolsAreRegisteredUnderEverySettingWithoutMailWork() async throws {
+        await MailController.shared.setTestSeams(scriptRunner: { _ in
+            XCTFail("a script ran while the server was built"); throw MailError.operationFailed("test")
+        }, refusal: nil, scriptListRunner: { _ in
+            XCTFail("a list script ran while the server was built"); throw MailError.operationFailed("test")
+        }, automationGranted: false)
+        addTeardownBlock { await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil) }
+        func listing(_ access: MailAccessPolicy?) async throws -> [String] {
+            let server = try await CheAppleMailMCPServer(
+                databasePath: root.appendingPathComponent("missing").path, classificationDirectory: root,
+                accountMapping: [:], appAccess: access)
+            return try server.registeredTools.map { tool in
+                let notes = try JSONEncoder().encode(tool.annotations)
+                return "\(tool.name) \(String(decoding: notes, as: UTF8.self))"
+            }.sorted()
+        }
+        let unset = try await listing(nil), auto = try await listing(.auto), never = try await listing(.never)
+        XCTAssertEqual(unset.count, CheAppleMailMCPServer.defineTools().count)
+        XCTAssertEqual(unset, auto)
+        XCTAssertEqual(unset, never)
+    }
+
     // spectra-scenario: special-mailbox-resolution / No account selector returns unified names unchanged
     // spectra-scenario: special-mailbox-resolution / account_id returns that account's special-mailbox real names
     // spectra-scenario: special-mailbox-resolution / account_id returns that account's special-mailbox real names / Gmail + iCloud multi-account

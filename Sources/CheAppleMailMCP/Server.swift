@@ -29,6 +29,8 @@ class CheAppleMailMCPServer {
         try await MailController.shared.configuredAccountIdentities()
     }
     private let tools: [Tool]
+    /// The tools this instance answers `tools/list` with. For tests.
+    var registeredTools: [Tool] { tools }
     /// Owns the Envelope Index reader and retries the open when it failed (#537).
     private let indexProvider: IndexReaderProvider
     /// The reader, or `nil` while it cannot be opened. Asked on every use, so a
