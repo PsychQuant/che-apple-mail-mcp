@@ -17,8 +17,9 @@ enum SmartMailboxEditorArguments {
     static let dateValueKeys: Set<String> = ["amount", "unit"]
 
     /// Native Swift values, so the model's casts stay strict (a JSON `1` is not a boolean and
-    /// `true` is not an amount). An explicit `null` member of an object is the same as leaving
-    /// it out. A whole-number double becomes an integer (some clients send `7.0`).
+    /// `true` is not an amount). An explicit `null` stays `NSNull`, which no member accepts: it
+    /// is refused, never taken for an omitted member (`include_trash: null` is not `false`).
+    /// A whole-number double becomes an integer (some clients send `7.0`).
     static func native(_ value: Value) -> Any {
         switch value {
         case .null: return NSNull()
@@ -35,7 +36,7 @@ enum SmartMailboxEditorArguments {
 
     static func object(_ members: [String: Value]) -> [String: Any] {
         var result: [String: Any] = [:]
-        for (key, value) in members where value != .null { result[key] = native(value) }
+        for (key, value) in members { result[key] = native(value) }
         return result
     }
 
@@ -45,6 +46,7 @@ enum SmartMailboxEditorArguments {
     /// mailbox the caller did not ask for and then report it as verified.
     static func definition(from arguments: [String: Value]) throws -> SmartMailboxDefinition {
         var members = object(arguments)
+        // `id` is checked by the caller; create accepts an explicit null for it.
         members["id"] = nil
         if let unknown = Set(members.keys).subtracting(definitionKeys).sorted().first {
             throw SmartMailboxError.invalidDefinition(
@@ -154,6 +156,20 @@ struct SmartMailboxEditor {
     /// 4. Accessibility (`ACCESSIBILITY_REQUIRED`).
     /// 5. Mail's localization tables (`LOCALIZATION_UNRESOLVED`).
     func run(update: Bool, arguments: [String: Value]) async throws -> [String: Any] {
+        // Snapshot, editor and read-back run as one, one call at a time in this process: two
+        // calls interleaving could each take the other's new smart mailbox for their own.
+        await SmartMailboxWriteGate.shared.acquire()
+        do {
+            let result = try await runAlone(update: update, arguments: arguments)
+            await SmartMailboxWriteGate.shared.release()
+            return result
+        } catch {
+            await SmartMailboxWriteGate.shared.release()
+            throw error
+        }
+    }
+
+    private func runAlone(update: Bool, arguments: [String: Value]) async throws -> [String: Any] {
         let targetId: String?
         if update {
             guard let id = arguments["id"]?.stringValue, !id.isEmpty else {
@@ -187,7 +203,8 @@ struct SmartMailboxEditor {
                         + "in_folder: true). This version finds only the smart mailboxes directly under the sidebar section, "
                         + "so nothing was opened or changed. Edit this smart mailbox in Mail.")
             }
-            let sameName = listed.filter { !$0.inFolder && $0.mailbox.name == current.name }.count
+            // Smart mailboxes inside folders count too: the sidebar check goes by name.
+            let sameName = listed.filter { $0.mailbox.name == current.name }.count
             guard sameName == 1 else {
                 throw SmartMailboxToolError(
                     code: SmartMailboxToolError.nameAmbiguous,
@@ -229,7 +246,14 @@ struct SmartMailboxEditor {
 
         let plan = Self.plan(for: definition, languages: languages, target: target)
         let idsBefore = Set(listed.map(\.mailbox.id))
-        let report = try await control.fillSmartMailboxEditor(plan, timeout: Self.timeout(rows: plan.rows.count))
+        let store = self.store
+        let snapshot = before
+        let beforeConfirm: @Sendable () -> String? = {
+            guard let snapshot else { return nil }
+            return Self.targetChange(snapshot, in: try? store.list())
+        }
+        let report = try await control.fillSmartMailboxEditor(plan, timeout: Self.timeout(rows: plan.rows.count),
+                                                              beforeConfirm: beforeConfirm)
         guard report.confirmed || report.defaultPressed else { throw report.failure }
         if let error = report.error {
             // The default button was pressed, so the write is checked like any other.
@@ -247,8 +271,41 @@ struct SmartMailboxEditor {
                 return Self.locateUpdated(before: before, requested: definition, in: fresh)
             },
             now: now, sleep: sleep)
-        if !report.confirmed, case .pending = outcome { throw report.failure }
+        if !report.confirmed {
+            switch outcome {
+            case .pending:
+                throw report.failure
+            case .mismatch(let id, let diff):
+                // Not seen to close, and the store holds something else: the caller has to look.
+                let error = report.error as? SmartMailboxToolError
+                throw SmartMailboxToolError(
+                    code: error?.code ?? SmartMailboxToolError.uiMismatch,
+                    detail: (error?.detail ?? "the editor was not seen to close after its default button was pressed")
+                        + "; smart mailbox \(id) holds a definition that differs from the request ("
+                        + diff.joined(separator: "; ") + "). Check list_smart_mailboxes before trying again. "
+                        + "Nothing was deleted or reverted.")
+            case .verified:
+                break
+            }
+        }
         return Self.result(outcome, definition: definition, report: report, update: update, knownId: before?.id)
+    }
+
+    /// Why the update target no longer is the smart mailbox the editor was opened for, or nil
+    /// when it still is: the same entry, top-level, the only smart mailbox with its name.
+    static func targetChange(_ snapshot: SmartMailbox, in listed: [SmartMailboxStore.Listed]?) -> String? {
+        guard let listed else { return "smart mailbox \(snapshot.id) could not be read again from Mail's store" }
+        guard let entry = listed.first(where: { $0.mailbox.id == snapshot.id }) else {
+            return "smart mailbox \(snapshot.id) is no longer in Mail's store"
+        }
+        guard !entry.inFolder, entry.mailbox == snapshot else {
+            return "smart mailbox \(snapshot.id) changed in Mail's store while the editor was open"
+        }
+        let sameName = listed.filter { $0.mailbox.name == snapshot.name }.count
+        guard sameName == 1 else {
+            return "smart mailbox \(snapshot.id) now shares its name with \(sameName - 1) other smart mailbox(es)"
+        }
+        return nil
     }
 
     /// The updated entry, once it can be told from the entry as it was before the edit.
@@ -288,8 +345,27 @@ struct SmartMailboxEditor {
                 + (update ? "be changed" : "exist")
                 + ": confirm with list_smart_mailboxes before trying again. Nothing was deleted or reverted."
         }
+        if report.panelLeftOpen { result["panel_left_open"] = true }
         if !report.selectionRestored { result["selection_restored"] = false }
         if !report.uiRestored { result["ui_restored"] = false }
         return result
+    }
+}
+
+/// One smart mailbox write at a time in this process. An actor alone is not enough: its methods
+/// can interleave at every `await`, so waiters are queued and handed the gate in turn.
+actor SmartMailboxWriteGate {
+    static let shared = SmartMailboxWriteGate()
+    private var busy = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        guard busy else { busy = true; return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    /// Hands the gate to the next waiter, which then holds it, or frees it.
+    func release() {
+        if waiters.isEmpty { busy = false } else { waiters.removeFirst().resume() }
     }
 }

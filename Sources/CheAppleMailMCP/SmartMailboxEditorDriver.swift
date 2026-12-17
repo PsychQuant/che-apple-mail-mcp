@@ -48,6 +48,7 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     private let now: () -> Date
     private let sleep: (TimeInterval) -> Void
     private let deadline: Date
+    private let beforeConfirm: () -> String?
 
     private var stage = "check Mail's windows"
     private var names: [[String]] = []
@@ -66,8 +67,10 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     init(app: Node, plan: SmartMailboxEditorPlan, timeout: TimeInterval,
          now: @escaping () -> Date = Date.init,
-         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }) {
+         sleep: @escaping (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) },
+         beforeConfirm: @escaping () -> String? = { nil }) {
         self.app = app
+        self.beforeConfirm = beforeConfirm
         self.plan = plan
         self.timeout = timeout
         self.now = now
@@ -186,6 +189,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         stage = "confirm"
         guard let button = try openPanel().node(kAXDefaultButtonAttribute) else { throw notFound("the editor's default button") }
         guard button.bool(kAXEnabledAttribute) == true else { throw mismatch("the editor's default button is disabled") }
+        // What the editor was opened on can change meanwhile (an iCloud sync); checked last.
+        if let reason = beforeConfirm() { throw mismatch("\(reason), so the editor was cancelled before confirming") }
         // The reads above can take long when Mail is busy; the limit is checked at the press.
         try checkDeadline()
         defaultPressed = true

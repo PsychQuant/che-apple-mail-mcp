@@ -26,6 +26,9 @@ final class SmartMailboxEditorToolTests: XCTestCase {
     private final class Control: SmartMailboxMailControl, @unchecked Sendable {
         private let lock = NSLock()
         private var _runs: [(plan: SmartMailboxEditorPlan, timeout: TimeInterval)] = []
+        private var _beforeConfirm: (@Sendable () -> String?)?
+        /// The check the driver runs immediately before the default button, from the last run.
+        var beforeConfirm: (@Sendable () -> String?)? { lock.lock(); defer { lock.unlock() }; return _beforeConfirm }
         private var _other = 0
         var trusted = true
         /// What filling the editor answers; it may rewrite the synthetic store first.
@@ -37,8 +40,9 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         var other: Int { lock.lock(); defer { lock.unlock() }; return _other }
 
         func smartMailboxAccessibilityTrusted() async -> Bool { trusted }
-        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport {
-            lock.lock(); _runs.append((plan, timeout)); lock.unlock()
+        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval,
+                                    beforeConfirm: @escaping @Sendable () -> String?) async throws -> SmartMailboxEditorReport {
+            lock.lock(); _runs.append((plan, timeout)); _beforeConfirm = beforeConfirm; lock.unlock()
             return try reply(plan)
         }
         private func unexpected() -> Error {
@@ -259,10 +263,6 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         try writeStore([existing])
         let inputs: [(String, [String: Value])] = [
             ("a whole-number double amount", arguments(criteria: [inLast("date_received", .double(7.0), "days")])),
-            ("explicit null qualifier and value", arguments(criteria: [
-                .object(["field": .string("has_attachment"), "qualifier": .null, "value": .null])])),
-            ("explicit null include options", arguments(criteria: [attachment],
-                                                        extra: ["include_sent": .null, "include_trash": .null, "id": .null])),
         ]
         for (label, input) in inputs {
             let control = Control()
@@ -302,9 +302,9 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let readOnly = SmartMailboxFixtures.plistEntry(id: "RAW-1", name: "Raw", criteria: [
             ["Header": "from", "Expression": "a"], ["Header": "Priority", "Qualifier": "IsGreaterThan", "Expression": "3"]])
         let nested = SmartMailboxFixtures.plistEntry(id: "NESTED-1", name: "Nested", criteria: [["Header": "subject", "Expression": "n"]])
-        // A same-named smart mailbox inside a folder is not a top-level row, so it does not
-        // make its top-level namesake ambiguous.
-        let nestedNamesake = SmartMailboxFixtures.plistEntry(id: "NESTED-2", name: "Raw", criteria: [["Header": "subject", "Expression": "m"]])
+        // A same-named smart mailbox inside a folder makes its top-level namesake ambiguous: the
+        // sidebar check goes by name, and the nested row could stay selected.
+        let nestedNamesake = SmartMailboxFixtures.plistEntry(id: "NESTED-2", name: "Twins", criteria: [["Header": "subject", "Expression": "m"]])
         try writeStore([existing, ["MailboxID": "FOLDER", "MailboxName": "Folder", "MailboxChildren": [nested, nestedNamesake]],
                         duplicateA, duplicateB, readOnly])
 
@@ -327,7 +327,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
 
         // spec-example: smart-mailboxes / Duplicate names
         (outcome, runs) = await attempt(["id": .string("DUP-B")])
-        XCTAssertTrue(outcome.hasPrefix("SMART_MAILBOX_NAME_AMBIGUOUS: 2 smart mailboxes are named \"Twins\""), outcome)
+        XCTAssertTrue(outcome.hasPrefix("SMART_MAILBOX_NAME_AMBIGUOUS: 3 smart mailboxes are named \"Twins\""), outcome)
         XCTAssertTrue(outcome.contains("Nothing was opened or changed"), outcome)
         XCTAssertEqual(runs, 0)
 
@@ -567,7 +567,129 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertTrue(outcome.hasPrefix("UI_MISMATCH: the editor stayed open"), outcome)
         XCTAssertTrue(outcome.contains("check list_smart_mailboxes before trying again"), outcome)
         XCTAssertEqual(unsaved.runs.count, 1, "never retried")
+
+        // Saved, but not as requested: an error that names the difference, not a normal result.
+        try writeStore([existing])
+        let differs = Control()
+        differs.reply = { _ in
+            try self.writeStore([self.existing, SmartMailboxFixtures.plistEntry(
+                id: "NEW-1", name: "測試-763-a", criteria: Array(self.threePlistCriteria.prefix(2)))])
+            return Self.report(late, confirmed: false, defaultPressed: true)
+        }
+        let differed = await message {
+            try await self.editor(differs).run(update: false, arguments: self.arguments(criteria: self.threeCriteria))
+        }
+        XCTAssertTrue(differed.hasPrefix("UI_MISMATCH: the editor stayed open"), differed)
+        XCTAssertTrue(differed.contains("smart mailbox NEW-1 holds a definition that differs from the request"), differed)
+        XCTAssertTrue(differed.contains("criteria count: requested 3, stored 2"), differed)
+        XCTAssertTrue(differed.contains("Nothing was deleted or reverted"), differed)
     }
+
+    /// A verified save with the editor left open says so.
+    // spec-example: smart-mailboxes / editor left open
+    func testAVerifiedSaveReportsAnEditorLeftOpen() async throws {
+        try writeStore([existing])
+        let late = SmartMailboxToolError(code: "UI_MISMATCH", detail: "the editor stayed open after its default button was pressed")
+        let control = Control()
+        control.reply = { _ in
+            try self.writeStore([self.existing, self.createdEntry])
+            var report = Self.report(late, confirmed: false, defaultPressed: true)
+            report.panelLeftOpen = true
+            return report
+        }
+        let result = try await editor(control).run(update: false, arguments: arguments(criteria: threeCriteria))
+        XCTAssertEqual(result["verified"] as? Bool, true)
+        XCTAssertEqual(result["panel_left_open"] as? Bool, true)
+    }
+
+    // MARK: - Refused arguments: explicit null (#763 verify round 1)
+
+    // spec-example: smart-mailboxes / explicit null
+    func testAnExplicitNullIsRefusedNotTakenForOmitted() async throws {
+        try writeStore([existing])
+        let cases: [([String: Value], String)] = [
+            (arguments(criteria: [attachment], extra: ["include_trash": .null]), "INVALID_DEFINITION: include_trash"),
+            (arguments(criteria: [attachment], extra: ["include_trashed": .null]), "INVALID_DEFINITION: unknown argument \"include_trashed\""),
+            (arguments(criteria: [.object(["field": .string("flagged"), "qualifier": .null, "value": .bool(true)])]),
+             "INVALID_DEFINITION: criteria[0]: flagged takes no qualifier"),
+            (arguments(criteria: [.object(["field": .string("has_attachment"), "value": .null])]),
+             "INVALID_DEFINITION: criteria[0]: has_attachment takes no value"),
+        ]
+        for (input, expected) in cases {
+            let control = Control()
+            let outcome = await message { try await self.editor(control).run(update: false, arguments: input) }
+            XCTAssertTrue(outcome.hasPrefix(expected), "\(expected): \(outcome)")
+            XCTAssertEqual(control.runs.count, 0)
+        }
+    }
+
+    // MARK: - The target is checked again before the default button (#763 verify round 1)
+
+    // spec-example: smart-mailboxes / target changed before confirming
+    func testTheTargetIsCheckedAgainImmediatelyBeforeConfirming() async throws {
+        try writeStore([existing])
+        let control = Control()
+        var verdicts: [String?] = []
+        control.reply = { _ in
+            let check = try XCTUnwrap(control.beforeConfirm)
+            verdicts.append(check())                                    // unchanged
+            try self.writeStore([SmartMailboxFixtures.plistEntry(id: "OLD-1", name: "Renamed", criteria: [["Header": "subject", "Expression": "old"]])])
+            verdicts.append(check())                                    // renamed by a sync
+            try self.writeStore([SmartMailboxFixtures.plistEntry(id: "OLD-1", name: "Existing", criteria: [
+                ["Header": "subject", "Expression": "old"], ["Header": "Priority", "Qualifier": "IsGreaterThan", "Expression": "3"]])])
+            verdicts.append(check())                                    // gained an unsupported criterion
+            try self.writeStore([self.existing, SmartMailboxFixtures.plistEntry(id: "OTHER", name: "Existing", criteria: [])])
+            verdicts.append(check())                                    // another one took the name
+            try self.writeStore([])
+            verdicts.append(check())                                    // gone
+            return Self.report(.init(code: "UI_MISMATCH", detail: "stand-in"), stage: "confirm", confirmed: false)
+        }
+        _ = await message { try await self.editor(control).run(update: true, arguments: self.updateArguments()) }
+        XCTAssertEqual(verdicts.count, 5)
+        XCTAssertNil(verdicts[0])
+        for verdict in verdicts.dropFirst() {
+            XCTAssertTrue(verdict?.hasPrefix("smart mailbox OLD-1 ") == true, "\(String(describing: verdict))")
+        }
+    }
+
+    // MARK: - Concurrent writes (#763 verify round 1)
+
+    /// Two creates with the same name run one after the other, snapshot to read-back, so each
+    /// finds its own new smart mailbox.
+    // spec-example: smart-mailboxes / concurrent writes
+    func testConcurrentCreatesWithTheSameNameAreEachVerified() async throws {
+        try writeStore([existing])
+        final class Shared: @unchecked Sendable {
+            let lock = NSLock(); var entered = 0; var stored: [[String: Any]] = []
+        }
+        let shared = Shared()
+        shared.stored = [existing]
+        let control = Control()
+        control.reply = { _ in
+            shared.lock.lock(); shared.entered += 1; let mine = shared.entered; shared.lock.unlock()
+            // Give a second call the chance to start while this one is "in the editor".
+            let end = Date().addingTimeInterval(0.5)
+            while Date() < end {
+                shared.lock.lock(); let both = shared.entered > 1; shared.lock.unlock()
+                if both { break }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            shared.lock.lock()
+            shared.stored.append(SmartMailboxFixtures.plistEntry(id: "NEW-\(mine)", name: "測試-763-a", criteria: self.threePlistCriteria))
+            let entries = shared.stored
+            shared.lock.unlock()
+            try self.writeStore(entries)
+            return Self.report()
+        }
+        let first = editor(control), second = editor(control)
+        let input = arguments(criteria: threeCriteria)
+        async let a = first.run(update: false, arguments: input)
+        async let b = second.run(update: false, arguments: input)
+        let results = try await [a, b]
+        XCTAssertEqual(results.compactMap { $0["verified"] as? Bool }, [true, true], "\(results)")
+        XCTAssertEqual(Set(results.compactMap { $0["id"] as? String }), ["NEW-1", "NEW-2"])
+    }
+
 
     // MARK: - Update (tasks 3.5, 3.6)
 

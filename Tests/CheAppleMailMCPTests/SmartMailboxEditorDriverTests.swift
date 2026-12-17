@@ -20,13 +20,14 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     ])
 
     private func run(_ mail: FakeMailUI, target: String? = nil, name: String = "測試", rows: [Row]? = nil,
-                     timeout: TimeInterval = 90) -> SmartMailboxEditorReport {
+                     timeout: TimeInterval = 90, beforeConfirm: @escaping () -> String? = { nil }) -> SmartMailboxEditorReport {
         let plan = SmartMailboxEditorPlan(
             name: name, matchItem: S.matchAny.editorIndex, includeSentItem: S.includeSent.editorIndex,
             includeTrashItem: S.includeTrash.editorIndex, includeSent: false, includeTrash: true, rows: rows ?? self.rows,
             languages: SmartMailboxFixtures.languages(["L", "M"]),
             target: target.map { .init(name: $0, sectionTitles: ["L-sectionTitle", "M-sectionTitle"]) })
-        return SmartMailboxEditorDriver(app: mail.app, plan: plan, timeout: timeout, now: mail.now, sleep: mail.sleep).run()
+        return SmartMailboxEditorDriver(app: mail.app, plan: plan, timeout: timeout, now: mail.now, sleep: mail.sleep,
+                                        beforeConfirm: beforeConfirm).run()
     }
 
     private func assertClean(_ report: SmartMailboxEditorReport, _ mail: FakeMailUI, file: StaticString = #filePath, line: UInt = #line) {
@@ -213,6 +214,20 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertTrue(report.failure.localizedDescription.contains("stayed open"), report.failure.localizedDescription)
         XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
         XCTAssertFalse(mail.editorOpen)
+    }
+
+    /// A reason from the check made immediately before the default button cancels the editor.
+    // spec-example: smart-mailboxes / target changed before confirming
+    func testAChangedTargetCancelsBeforeTheDefaultButton() {
+        let mail = FakeMailUI()
+        var checks = 0
+        let report = run(mail, target: "Existing", beforeConfirm: { checks += 1; return "smart mailbox OLD-1 changed" })
+        XCTAssertEqual(checks, 1)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_MISMATCH: smart mailbox OLD-1 changed"),
+                      report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertNil(mail.saved)
+        assertClean(report, mail)
     }
 
     // MARK: - Deadline and text fields

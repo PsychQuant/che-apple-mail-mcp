@@ -37,18 +37,22 @@ protocol SmartMailboxMailControl: Sendable {
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func smartMailboxAccessibilityTrusted() async -> Bool
     /// Fills Mail's smart mailbox editor once (`SmartMailboxEditorDriver`). Never retried by callers.
-    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport
+    /// `beforeConfirm` runs immediately before the default button; a reason it returns cancels.
+    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval,
+                                beforeConfirm: @escaping @Sendable () -> String?) async throws -> SmartMailboxEditorReport
     /// The uuid of every account Mail lists; throws when any record of the list cannot be read.
     func listAccountIdsComplete() async throws -> [String]
 }
 
 extension MailController: SmartMailboxMailControl {
     /// Runs on this actor, so it never overlaps another tool that drives Mail's interface.
-    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) throws -> SmartMailboxEditorReport {
+    func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval,
+                                beforeConfirm: @escaping @Sendable () -> String?) throws -> SmartMailboxEditorReport {
         guard let mail = NSRunningApplication.runningApplications(withBundleIdentifier: AXNode.mailBundleIdentifier).first else {
             throw SmartMailboxToolError(code: SmartMailboxToolError.uiNotFound, detail: "Mail is not running; nothing was opened or changed")
         }
-        return SmartMailboxEditorDriver(app: AXNode.application(pid: mail.processIdentifier), plan: plan, timeout: timeout).run()
+        return SmartMailboxEditorDriver(app: AXNode.application(pid: mail.processIdentifier), plan: plan, timeout: timeout,
+                                        beforeConfirm: beforeConfirm).run()
     }
 }
 

@@ -408,7 +408,8 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         }
         func smartMailboxAccessibilityTrusted() async -> Bool { true }
         func listAccountIdsComplete() async throws -> [String] { _ = try mail.run("repeat with acc in accounts"); return [] }
-        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval) async throws -> SmartMailboxEditorReport {
+        func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval,
+                                    beforeConfirm: @escaping @Sendable () -> String?) async throws -> SmartMailboxEditorReport {
             _ = try mail.run("no listing may fill the editor"); throw MailError.operationFailed("unreachable")
         }
     }
