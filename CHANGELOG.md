@@ -52,6 +52,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     did not show the change in time. Nothing is deleted, reverted or retried
     in any case; after `"pending"`, check `list_smart_mailboxes` before calling
     again.
+  - What cannot be read is not guessed. A plist entry that is not a criterion
+    is listed raw and makes the smart mailbox read-only; a stored definition
+    in a non-standard shape is never reported as verified.
+    `list_smart_mailbox_messages` fails with
+    `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a matching message sits in a
+    mailbox whose junk, trash or sent role could not be established, and when
+    Mail's account list has a record that cannot be read.
+  - The writing tools act only on the viewer window and the editor panel they
+    bound themselves, treat a window Mail does not answer for as unknown, and
+    read the target again immediately before confirming: a target that
+    changed, disappeared or gained a namesake cancels the editor. They run one
+    at a time, refuse an explicit null instead of reading it as omitted, and
+    refuse an interface language that Mail's tables name incompletely. When
+    the editor is not seen to close, a store that holds the request is a
+    success (with `panel_left_open: true` if the editor then stayed open) and
+    a store that holds anything else is an error naming the difference.
   - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
     most of a large mail store can keep Mail busy for minutes when such a smart
     mailbox is changed repeatedly (seen at about 100,000 messages).
