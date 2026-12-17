@@ -112,6 +112,18 @@ final class FakeMailUI {
     var transientChoice: (item: Item, shows: Item)?
     /// Expanding the section makes it stop telling whether it is expanded.
     var disclosureUnreadableAfterExpand = false
+    /// After this many reads of the window list, a viewer of the user's appears.
+    var userViewerAppearsAfterReads: Int?
+    /// The second read of the editor's default button takes this long.
+    var defaultButtonSecondReadTakes: TimeInterval = 0
+    /// The smart mailbox row at this position tells its name once per look, then no more.
+    var smartMailboxRowAnswersOnce: Int?
+    /// While false, the entries of popup menus do not tell whether they are enabled.
+    var popupEntriesEnabledReadable = true
+    /// The editor closes again a moment after it opened.
+    var editorClosesRightAfterOpening = false
+    /// A checkbox shows the mixed state for a moment after it is pressed.
+    var checkboxTransientMixed = false
     /// A viewer window the user opened during the run.
     private(set) var userViewerOpen = false
     /// Closes the editor at once, as when Mail takes it away.
@@ -154,6 +166,10 @@ final class FakeMailUI {
         app.attributes[kAXWindowsAttribute] = { [unowned self] in
             guard self.answersWindows else { return nil }
             if self.windowsAnswerOnce { self.answersWindows = false }
+            if let after = self.userViewerAppearsAfterReads {
+                if after == 0 { self.userViewerOpen = true; self.userViewerAppearsAfterReads = nil }
+                else { self.userViewerAppearsAfterReads = after - 1 }
+            }
             if let after = self.composeWindowAppearsAfterReads {
                 if after == 0 { self.otherWindows = ["_NS:41"]; self.composeWindowAppearsAfterReads = nil }
                 else { self.composeWindowAppearsAfterReads = after - 1 }
@@ -239,6 +255,14 @@ final class FakeMailUI {
             rows += smartMailboxes.enumerated().map { index, name in
                 let node = row(name, level: 1, role: kAXTextFieldRole)
                 if index == unreadableSmartMailboxRow { node.kids()[0].kids()[0].unreadable = { $0 == kAXValueAttribute } }
+                if index == smartMailboxRowAnswersOnce {
+                    var reads = 0
+                    node.kids()[0].kids()[0].unreadable = { attribute in
+                        guard attribute == kAXValueAttribute else { return false }
+                        reads += 1
+                        return reads > 1
+                    }
+                }
                 return node
             }
         }
@@ -257,6 +281,7 @@ final class FakeMailUI {
             self.editor = contents
             self.rowNodes = contents.rows.indices.map { self.makeRow($0) }
             self.panel = self.makePanel()
+            if self.editorClosesRightAfterOpening { self.after(0.05) { self.close() } }
         }
     }
 
@@ -282,9 +307,14 @@ final class FakeMailUI {
         }
         let match = popup([.matchAll, .matchAny], get: { [unowned self] in self.editor?.match ?? .matchAll }) { [unowned self] in self.editor?.match = $0 }
         func box(_ item: Item, _ path: WritableKeyPath<Editor, Bool>) -> FakeNode {
-            let box = FakeNode(kAXCheckBoxRole, title: self.name(item), value: { [unowned self] in self.editor?[keyPath: path] == true ? 1 : 0 })
+            var mixedUntil: Date?
+            let box = FakeNode(kAXCheckBoxRole, title: self.name(item), value: { [unowned self] in
+                if let until = mixedUntil, self.time < until { return 2 }
+                return self.editor?[keyPath: path] == true ? 1 : 0
+            })
             box.actions[kAXPressAction] = { [unowned self] in
                 self.editor?[keyPath: path].toggle()
+                if self.checkboxTransientMixed { mixedUntil = self.time.addingTimeInterval(0.2) }
                 if item == .includeSent, self.replacePanelWhenSentToggles {
                     self.replacePanelWhenSentToggles = false
                     self.log.append("replace editor")
@@ -314,9 +344,12 @@ final class FakeMailUI {
             self.after(self.closeDelay) { self.close() }
         }
         cancel.actions[kAXPressAction] = { [unowned self] in self.log.append("cancel"); self.after(0.1) { self.close() } }
+        var buttonReads = 0
         panel.attributes[kAXDefaultButtonAttribute] = { [unowned self] in
+            buttonReads += 1
             self.time.addTimeInterval(self.defaultButtonReadTakes)
             self.defaultButtonReadTakes = 0
+            if buttonReads == 2 { self.time.addTimeInterval(self.defaultButtonSecondReadTakes) }
             return ok
         }
         panel.attributes[kAXCancelButtonAttribute] = { cancel }
@@ -397,6 +430,8 @@ final class FakeMailUI {
             let opened = FakeNode(kAXMenuRole)
             let entries = items.enumerated().map { index, item -> FakeNode in
                 let entry = FakeNode(kAXMenuItemRole, title: self.name(item))
+                entry.attributes[kAXEnabledAttribute] = { true }
+                entry.unreadable = { [unowned self] in $0 == kAXEnabledAttribute && !self.popupEntriesEnabledReadable }
                 entry.actions[kAXPressAction] = {
                     if self.menuEntriesDieOnClose { menu?.kids().forEach { $0.alive = false } }
                     menu = nil

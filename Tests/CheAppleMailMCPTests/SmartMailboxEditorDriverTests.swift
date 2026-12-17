@@ -415,6 +415,63 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertFalse(report.uiRestored)
     }
 
+    /// A viewer found on the last look before the press is used; no second one is opened.
+    // spec-example: smart-mailboxes / window identity
+    func testAViewerSeenOnTheLastLookIsUsedNotJoinedByAnother() {
+        let mail = FakeMailUI(); mail.hasViewer = false; mail.userViewerAppearsAfterReads = 1
+        let report = run(mail, target: "Existing")
+        XCTAssertFalse(mail.log.contains("new viewer"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains("close user viewer"), "\(mail.log)")
+        XCTAssertTrue(mail.userViewerOpen)
+        XCTAssertTrue(report.uiRestored, "nothing was opened")
+    }
+
+    /// The last read of the default button runs past the time limit: it is not pressed.
+    // spec-example: smart-mailboxes / deadline before confirming
+    func testTheDefaultButtonIsNotPressedWhenItsLastReadRunsPastTheLimit() {
+        let mail = FakeMailUI(); mail.defaultButtonSecondReadTakes = 120
+        let report = run(mail, target: "Existing")
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertNil(mail.saved)
+        XCTAssertFalse(report.defaultPressed)
+        XCTAssertTrue(report.failure.localizedDescription.contains("within 90 seconds"), report.failure.localizedDescription)
+    }
+
+    /// The names used to find the target are the ones that were checked: a row that answers
+    /// once and then no more is still counted as the target's namesake.
+    // spec-example: smart-mailboxes / unreadable sidebar state
+    func testTheSidebarIsReadOnceForCheckingAndChoosing() {
+        let mail = FakeMailUI(); mail.smartMailboxes = ["Existing", "Existing"]; mail.smartMailboxRowAnswersOnce = 1
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("2 rows named the target"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("select Existing"), "\(mail.log)")
+    }
+
+    /// A popup entry that does not tell whether it is enabled is not pressed.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testAPopupEntryThatDoesNotTellItsStateIsNotPressed() {
+        let mail = FakeMailUI(); mail.popupEntriesEnabledReadable = false
+        assertRefused(run(mail), mail, "UI_NOT_FOUND", "did not tell whether it is enabled")
+        XCTAssertFalse(mail.log.contains { $0.hasPrefix("choose ") }, "\(mail.log)")
+    }
+
+    /// The editor is gone before its first criterion row shows: that is a lost panel.
+    // spec-example: smart-mailboxes / window identity
+    func testAnEditorLostBeforeItsRowsShowIsNotFound() {
+        let mail = FakeMailUI(); mail.editorClosesRightAfterOpening = true
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("default"))
+    }
+
+    /// A checkbox that shows a third state while it is polled cancels.
+    // spec-example: smart-mailboxes / popup lands on another entry
+    func testACheckboxShowingAThirdStateCancels() {
+        let mail = FakeMailUI(); mail.checkboxTransientMixed = true
+        assertRefused(run(mail), mail, "UI_MISMATCH", "checkbox")
+    }
+
     /// The name field keeps another value than the one it was given.
     // spec-example: smart-mailboxes / text field shows a third value
     func testANameFieldShowingAThirdValueCancels() {

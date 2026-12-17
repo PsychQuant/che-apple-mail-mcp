@@ -166,9 +166,10 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         }
         stage = "open the editor"
         let menuItem = plan.target == nil ? Self.newSmartMailboxMenuItem : Self.editSmartMailboxMenuItem
-        let item = try enabledMenuItem(menuItem)
-        // Checked again at the press: a window can have opened since the first look.
+        // Checked again at the press: a window can have opened since the first look. The item's
+        // state is the last thing read before it is pressed.
         try plainViewers()
+        let item = try enabledMenuItem(menuItem)
         menuPressed = true
         item.press()
         // No panel existed before the press (the busy check), so the one that appears is this run's.
@@ -176,6 +177,7 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             throw notFound("the smart mailbox editor did not open within 10 seconds of pressing \(menuItem)")
         }
         guard wait(10, { (try? self.rows())?.isEmpty == false ? true : nil }) != nil else {
+            _ = try openPanel()   // a panel that is gone is that, not an editor without rows
             throw mismatch("the editor shows no criterion row")
         }
         // The edit menu item can act on an earlier selection, so the editor has to show the
@@ -210,17 +212,22 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         guard button.bool(kAXEnabledAttribute) == true else { throw mismatch("the editor's default button is disabled") }
         // What the editor was opened on can change meanwhile (an iCloud sync); checked last.
         if let reason = beforeConfirm() { throw mismatch("\(reason), so the editor was cancelled before confirming") }
-        // The reads above can take long when Mail is busy; the limit is checked at the press.
-        try checkDeadline()
         // The store check takes time: the button is read again from the bound panel, so a panel
         // that closed meanwhile is "no longer open", not a press that seems to have closed it.
         guard let current = panel, let pressable = current.node(kAXDefaultButtonAttribute), pressable.isSame(button) else {
             throw notFound("the smart mailbox editor is no longer open")
         }
+        // Every read above can take long when Mail is busy; the limit is checked after the last
+        // of them, with nothing but the press left to do.
+        try checkDeadline()
         defaultPressed = true
-        pressable.press()
+        let accepted = pressable.press()
         guard wait(20, { self.panelIsClosed ? true : nil }) != nil else {
             throw mismatch("the editor stayed open after its default button was pressed")
+        }
+        // A press Mail did not accept is not what closed the editor: the store decides.
+        guard accepted else {
+            throw mismatch("the editor closed, but its default button did not accept the press")
         }
         confirmed = true
     }
@@ -407,29 +414,51 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     // MARK: - Popups
 
-    private func menu(of popup: Node) -> Node? { popup.children.first { $0.role == kAXMenuRole } }
+    /// The popup's open menu: `.some(menu)` open, `.some(nil)` read and there is none, nil when
+    /// the popup's children or the role of one of them cannot be read.
+    private func menuState(of popup: Node) -> Node?? {
+        guard let children = popup.nodes(kAXChildrenAttribute) else { return nil }
+        for child in children {
+            guard let role = child.string(kAXRoleAttribute) else { return nil }
+            if role == kAXMenuRole { return .some(child) }
+        }
+        return .some(nil)
+    }
+
+    /// True only when the popup was read and has no menu.
+    private func menuIsClosed(_ popup: Node) -> Bool {
+        if case .some(.none) = menuState(of: popup) { return true }
+        return false
+    }
 
     /// Opens the popup's menu and answers its entries. Mail can ignore a press made while the
     /// panel is still sliding open, so it is pressed again, only while no menu is open.
     private func openMenu(_ popup: Node, _ what: String) throws -> [Node] {
         openMenuOwner = popup
-        for _ in 1...3 {
+        for attempt in 1...3 {
             try checkDeadline()
+            // Pressed again only when the popup was read and shows no menu: a menu that is open
+            // but does not list its entries yet is waited for, not pressed shut.
+            if attempt > 1, !menuIsClosed(popup) { break }
             popup.press()
-            if let entries = wait(4, { self.menu(of: popup).map(\.children).flatMap { $0.isEmpty ? nil : $0 } }) {
+            let entries = wait(4) { () -> [Node]? in
+                guard case .some(.some(let menu)) = self.menuState(of: popup),
+                      let entries = menu.nodes(kAXChildrenAttribute), !entries.isEmpty else { return nil }
                 return entries
             }
+            if let entries { return entries }
         }
-        throw notFound("\(what): its menu did not open")
+        throw notFound("\(what): its menu did not open, or did not list its entries")
     }
 
     /// Closes the menu this driver opened, by the menu's own cancel action.
     private func closeMenu() {
         guard let popup = openMenuOwner else { return }
-        openMenuOwner = nil
-        if wait(0.15, { self.menu(of: popup) == nil ? true : nil }) != nil { return }
-        menu(of: popup)?.perform(kAXCancelAction)
-        _ = wait(3) { self.menu(of: popup) == nil ? true : nil }
+        // The popup is let go only once it was read without a menu; a popup that does not
+        // answer keeps its place, so that a later cleanup can still cancel its menu.
+        if wait(0.15, { self.menuIsClosed(popup) ? true : nil }) != nil { openMenuOwner = nil; return }
+        if case .some(.some(let menu)) = menuState(of: popup) { menu.perform(kAXCancelAction) }
+        if wait(3, { self.menuIsClosed(popup) ? true : nil }) != nil { openMenuOwner = nil }
     }
 
     /// Picks the one menu entry named by `item` and waits until the popup shows it. `popup` is
@@ -441,7 +470,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         var failure: Error = mismatch(what)
         for _ in 1...3 {
             let current = try popup()
-            let shown = current.text
+            // Without the value shown now, "still the old value" could not be told later.
+            guard let shown = current.text else { throw notFound("\(what) did not tell its value") }
             let entries = try openMenu(current, what)
             // Every title is read once, here; the match and the press both use this reading. An
             // entry that does not tell its title could be the wanted one: not counted as absent.
@@ -462,6 +492,10 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
                 continue
             }
             let chosen = titles[hits[0]] ?? ""
+            guard entries[hits[0]].bool(kAXEnabledAttribute) == true else {
+                closeMenu()
+                throw notFound("\(what): the menu entry \"\(chosen)\" is disabled or did not tell whether it is enabled")
+            }
             try checkDeadline()
             entries[hits[0]].press()
             // Every look counts, as for a text field: a value that is neither the old one nor
@@ -512,7 +546,7 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         for _ in 1...3 {
             try checkDeadline()
             let node = try field()
-            let before = node.text
+            guard let before = node.text else { throw notFound("\(what) did not tell its value") }
             node.set(kAXFocusedAttribute, true)
             node.set(kAXValueAttribute, text)
             // Every look counts: a value that is neither the old one nor the requested one ends
@@ -535,12 +569,20 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     private func setCheckbox(_ item: Int, _ on: Bool, _ what: String) throws {
         for _ in 1...3 {
-            try checkDeadline()
             let box = try checkbox(item, what)
             guard let state = box.int(kAXValueAttribute) else { throw mismatch("\(what) does not tell its state") }
             if (state == 1) == on { return }
+            try checkDeadline()
             box.press()
-            _ = wait(3) { (try? self.checkbox(item, what))?.int(kAXValueAttribute) == (on ? 1 : 0) ? true : nil }
+            // As for a popup: a state that is neither the old one nor the wanted one cancels.
+            var third: Int?
+            _ = wait(3) { () -> Bool? in
+                guard let value = (try? self.checkbox(item, what))?.int(kAXValueAttribute) else { return nil }
+                if value == (on ? 1 : 0) { return true }
+                if value != state { third = value; return false }
+                return nil
+            }
+            if let third { throw mismatch("\(what) shows the state \(third) after it was pressed") }
         }
         guard try checkbox(item, what).int(kAXValueAttribute) == (on ? 1 : 0) else {
             throw mismatch("\(what) did not take the requested state")
@@ -634,7 +676,13 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
 
     /// A section row carries a static text, a mailbox row a text field (observed).
     private func label(_ row: Node, _ roles: [String] = [kAXStaticTextRole, kAXTextFieldRole]) -> String? {
-        descendant(of: row, depth: 3) { roles.contains($0.role) && $0.text != nil }?.text
+        var found: String?
+        _ = descendant(of: row, depth: 3) { node in
+            guard roles.contains(node.role), let text = node.text else { return false }
+            found = text
+            return true
+        }
+        return found
     }
 
     private func level(_ row: Node) -> Int? { row.int(kAXDisclosureLevelAttribute) }
@@ -658,33 +706,54 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         return found
     }
 
-    /// Every row has to tell its level, and every section row and every row inside the Smart
-    /// Mailboxes section its name: a row that does not answer could be the section's end or
-    /// the target's namesake, and skipping it would make the target look like the only one.
-    private func requireReadable(_ rows: [Node], titles: [String]) throws {
-        var inSection = false
+    /// One look at the sidebar: every row with its level and, where it tells one, its name. The
+    /// section and the target are found on this reading and on nothing read afterwards, so a row
+    /// that answered for the check cannot drop out before the choice.
+    private struct Sidebar {
+        var rows: [Node]
+        var levels: [Int]
+        var names: [String?]
+        /// The Smart Mailboxes section row.
+        var section: Int
+        /// The rows inside that section, up to the next section row.
+        var inside: Range<Int>
+    }
+
+    /// Every row has to tell its level, and every section row and every row directly inside the
+    /// Smart Mailboxes section its name: a row that does not answer could be the section's end
+    /// or the target's namesake, and skipping it would make the target look like the only one.
+    private func readSidebar(_ rows: [Node], titles: [String]) throws -> Sidebar {
+        var levels: [Int] = []
+        var names: [String?] = []
         for row in rows {
             guard let level = level(row) else { throw notFound("a sidebar row did not tell its level") }
-            if level == 0 {
-                guard let name = label(row) else { throw notFound("a sidebar section did not tell its title") }
-                inSection = titles.contains(name)
-            } else if inSection, level == 1 {
-                guard label(row, [kAXTextFieldRole]) != nil else {
-                    throw notFound("a smart mailbox row in the sidebar did not tell its name")
-                }
-            }
+            levels.append(level)
+            names.append(level == 0 ? label(row) : label(row, [kAXTextFieldRole]))
         }
+        for index in rows.indices where levels[index] == 0 {
+            guard names[index] != nil else { throw notFound("a sidebar section did not tell its title") }
+        }
+        let sections = rows.indices.filter { levels[$0] == 0 && titles.contains(names[$0] ?? "") }
+        guard sections.count == 1 else {
+            throw notFound("the Smart Mailboxes section of the sidebar (\(sections.count) matching rows of \(rows.count))")
+        }
+        let section = sections[0]
+        let end = rows.indices.first { $0 > section && levels[$0] == 0 } ?? rows.endIndex
+        for index in (section + 1)..<end where levels[index] == 1 {
+            guard names[index] != nil else { throw notFound("a smart mailbox row in the sidebar did not tell its name") }
+        }
+        return Sidebar(rows: rows, levels: levels, names: names, section: section, inside: (section + 1)..<end)
     }
 
     private func select(_ target: SmartMailboxEditorPlan.Target) throws {
         // "No viewer" has to be read, not assumed, and so does "nothing else is open": a list Mail
         // does not answer for, or one with a window that is not a plain viewer, presses nothing.
+        // This look is the last one before the press, and its answer is the one that is used.
         let present = try plainViewers()
         if let existing = present.first {
             viewerNode = existing
         } else {
             let item = try enabledMenuItem(Self.newViewerWindowMenuItem)
-            try plainViewers()
             openedViewer = true
             item.press()
             // The viewer this run opened is the one that appears. Element identity cannot say who
@@ -703,57 +772,56 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             }
             viewerNode = appeared[0]
         }
-        guard var rows = wait(10, { self.sidebarRows().flatMap { $0.isEmpty ? nil : $0 } }) else {
+        guard let rows = wait(10, { self.sidebarRows().flatMap { $0.isEmpty ? nil : $0 } }) else {
             throw notFound("the sidebar outline \(Self.sidebarOutlineIdentifier)")
         }
+        var sidebar = try readSidebar(rows, titles: target.sectionTitles)
         // A row that does not tell whether it is selected leaves the selection unrecorded.
         let states = rows.map { $0.bool(kAXSelectedAttribute) }
         let selected = rows.indices.filter { states[$0] == true }
-        if !states.contains(nil), selected.count == 1, let label = label(rows[selected[0]]) { recordedRow = (selected[0], label) }
+        if !states.contains(nil), selected.count == 1, let label = label(rows[selected[0]]) {
+            recordedRow = (selected[0], label)
+            // The new name is accepted at this position afterwards only if the row that was
+            // selected is the target: a row directly inside the section with the target's name,
+            // as read in this same look (with the section collapsed it cannot be).
+            recordedRowIsTarget = sidebar.inside.contains(selected[0]) && sidebar.levels[selected[0]] == 1
+                && sidebar.names[selected[0]] == target.name
+        }
 
-        try requireReadable(rows, titles: target.sectionTitles)
-        var section = try sectionIndex(in: rows, titles: target.sectionTitles)
         // Whether the section is expanded has to be read: taking "no answer" for collapsed would
         // end with this run collapsing a section the user had open.
         guard let disclosing = wait(5, { () -> Bool? in
-            guard let rows = self.sidebarRows(), let index = try? self.sectionIndex(in: rows, titles: target.sectionTitles) else { return nil }
-            return rows[index].bool(kAXDisclosingAttribute)
+            guard let rows = self.sidebarRows(), let look = try? self.readSidebar(rows, titles: target.sectionTitles) else { return nil }
+            sidebar = look
+            return look.rows[look.section].bool(kAXDisclosingAttribute)
         }) else {
             throw notFound("the Smart Mailboxes section of the sidebar did not tell whether it is expanded")
         }
         if !disclosing {
             expandedSection = true
-            rows[section].set(kAXDisclosingAttribute, true)
-            let collapsed = rows.count
+            sidebar.rows[sidebar.section].set(kAXDisclosingAttribute, true)
+            let collapsed = sidebar.rows.count
             guard let expanded = wait(5, { self.sidebarRows().flatMap { $0.count > collapsed ? $0 : nil } }) else {
                 throw notFound("the smart mailbox row in the sidebar (the section did not expand)")
             }
-            rows = expanded
-            try requireReadable(rows, titles: target.sectionTitles)
-            section = try sectionIndex(in: rows, titles: target.sectionTitles)
+            sidebar = try readSidebar(expanded, titles: target.sectionTitles)
         }
-        let inSection = rows[(section + 1)...].prefix { (level($0) ?? 0) > 0 }
-        let hits = inSection.indices.filter { level(rows[$0]) == 1 && label(rows[$0], [kAXTextFieldRole]) == target.name }
+        let hits = sidebar.inside.filter { sidebar.levels[$0] == 1 && sidebar.names[$0] == target.name }
         guard hits.count == 1 else {
             throw notFound("the smart mailbox row in the sidebar (\(hits.count) rows named the target under the section)")
         }
-        // The new name is accepted at this position afterwards only if the row that was
-        // selected before is this very row.
-        recordedRowIsTarget = recordedRow?.index == hits[0]
         selectionChanged = true
-        rows[hits[0]].set(kAXSelectedAttribute, true)
+        sidebar.rows[hits[0]].set(kAXSelectedAttribute, true)
         // That the editor then opens on this smart mailbox is checked by its name field.
         // The one selected row has to be a top-level row of the smart mailbox section with the
         // target's name, not a namesake elsewhere in the sidebar or inside a folder.
         let ready = wait(8) { () -> Bool? in
-            guard let rows = self.sidebarRows(), (try? self.requireReadable(rows, titles: target.sectionTitles)) != nil,
-                  let section = try? self.sectionIndex(in: rows, titles: target.sectionTitles) else { return nil }
+            guard let rows = self.sidebarRows(), let look = try? self.readSidebar(rows, titles: target.sectionTitles) else { return nil }
             let states = rows.map { $0.bool(kAXSelectedAttribute) }
             guard !states.contains(nil) else { return nil }
             let selected = rows.indices.filter { states[$0] == true }
-            let sectionEnd = rows[(section + 1)...].firstIndex { (self.level($0) ?? 0) == 0 } ?? rows.endIndex
-            guard selected.count == 1, let index = selected.first, index > section, index < sectionEnd,
-                  self.level(rows[index]) == 1, self.label(rows[index], [kAXTextFieldRole]) == target.name else { return nil }
+            guard selected.count == 1, let index = selected.first, look.inside.contains(index),
+                  look.levels[index] == 1, look.names[index] == target.name else { return nil }
             return self.menuItem(Self.editSmartMailboxMenuItem)?.bool(kAXEnabledAttribute) == true ? true : nil
         }
         guard ready != nil else {

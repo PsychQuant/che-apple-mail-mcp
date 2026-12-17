@@ -273,7 +273,6 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         }
     }
 
-    // spec-example: smart-mailboxes / Store unreadable
     func testAnUnreadableStoreFailsBeforeMail() async throws {
         try FileManager.default.createDirectory(at: mailData, withIntermediateDirectories: true)
         try Data("not a plist".utf8).write(to: mailData.appendingPathComponent("SyncedSmartMailboxes.plist"))
@@ -453,7 +452,6 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertEqual(silent.runs.count, 1)
     }
 
-    // spec-example: smart-mailboxes / Stored definition differs
     func testCreateMismatchKeepsTheSmartMailboxAndNamesTheDifference() async throws {
         try writeStore([existing])
         var stored = threePlistCriteria
@@ -702,7 +700,6 @@ final class SmartMailboxEditorToolTests: XCTestCase {
 
     // MARK: - The target is checked again before the default button (#763 verify round 1)
 
-    // spec-example: smart-mailboxes / target changed before confirming
     func testTheTargetIsCheckedAgainImmediatelyBeforeConfirming() async throws {
         try writeStore([existing])
         let control = Control()

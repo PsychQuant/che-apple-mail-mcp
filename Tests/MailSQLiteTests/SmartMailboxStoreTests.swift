@@ -56,6 +56,7 @@ final class SmartMailboxStoreTests: XCTestCase {
         XCTAssertFalse(listed[0].mailbox.editable)
     }
 
+    // spec-example: smart-mailboxes / Store unreadable
     func testMissingStoreIsUnreadable() {
         XCTAssertThrowsError(try SmartMailboxStore(directory: dir.path).list()) { error in
             XCTAssertEqual((error as? SmartMailboxError)?.code, "SMART_MAILBOX_STORE_UNREADABLE")
