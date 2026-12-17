@@ -606,8 +606,9 @@ public final class EnvelopeIndexReader {
         // UUID — if it doesn't, THROW rather than silently dropping the WHERE
         // clause (which returned *every* account's mailboxes). No selector → all.
         if let accountId = accountId, !accountId.isEmpty {
-            sql += " WHERE url LIKE ?"
-            bindings.append("%://\(accountId)/%")
+            let scope = Self.accountCondition("url", accountId)
+            sql += " WHERE " + scope.sql
+            bindings.append(contentsOf: scope.bindings)
         } else if let accountName = accountName, !accountName.isEmpty {
             guard let uuid = accountUUIDs(forName: accountName).first else {
                 throw MailSQLiteError.accountNotResolvable(name: accountName)
@@ -671,8 +672,9 @@ public final class EnvelopeIndexReader {
         // Account filter
         let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            conditions.append("mb.url LIKE ? ESCAPE '\\'")
-            bindings.append(Self.accountURLPattern(uuid))
+            let scope = Self.accountCondition("mb.url", uuid)
+            conditions.append(scope.sql)
+            bindings.append(contentsOf: scope.bindings)
         }
 
         // Mailbox filter (#317): decode-side ROWID resolution, not encode+LIKE.
@@ -738,16 +740,15 @@ public final class EnvelopeIndexReader {
         return accountUUIDs(forName: accountName).first
     }
 
-    /// The `url LIKE` pattern of one account's mailboxes, for `ESCAPE '\'`:
-    /// `%`, `_` and `\` in the identifier are that character, not a wildcard.
-    /// An identifier can come from the caller (#739).
-    static func accountURLPattern(_ uuid: String) -> String {
-        var literal = ""
-        for character in uuid {
-            if character == "%" || character == "_" || character == "\\" { literal.append("\\") }
-            literal.append(character)
-        }
-        return "%://\(literal)/%"
+    /// The condition that a mailbox URL in `column` belongs to exactly this account (#739): the
+    /// text between `://` and the next `/` equals the identifier, compared by SQLite's binary
+    /// collation, so `%`, `_`, letter case and combining marks are all taken as written. An
+    /// identifier that holds a `/` names no account: a path under an account is not one.
+    /// `LIKE` could not say this: it folds ASCII case and matches `UUID/Parent` against
+    /// `scheme://UUID/Parent/Child`.
+    static func accountCondition(_ column: String, _ uuid: String) -> (sql: String, bindings: [String]) {
+        guard !uuid.contains("/") else { return ("0", []) }
+        return ("substr(\(column), instr(\(column), '://') + 3, length(?) + 1) = (? || '/')", [uuid, uuid])
     }
 
     /// Get unread count via SQLite mailboxes table.
@@ -763,8 +764,9 @@ public final class EnvelopeIndexReader {
 
         let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            conditions.append("url LIKE ? ESCAPE '\\'")
-            bindings.append(Self.accountURLPattern(uuid))
+            let scope = Self.accountCondition("url", uuid)
+            conditions.append(scope.sql)
+            bindings.append(contentsOf: scope.bindings)
         }
         if let mailbox = mailbox {
             // #317: decode-side ROWID resolution, not encode+LIKE. This query

@@ -104,6 +104,20 @@ final class LocalMailboxRoleTests: LocalMailboxRoleFixture {
         XCTAssertThrowsError(try roles().listDrafts(accountId: account))
     }
 
+    /// A `local` mailbox carrying the account's id is not the account's role mailbox, and two
+    /// roles may name paths that differ only in Unicode spelling.
+    func testALocalRowIsNotARoleAndSpellingsAreDistinctPaths() throws {
+        try sql("DELETE FROM mailboxes WHERE ROWID=4; INSERT INTO mailboxes(ROWID,url) VALUES (12,'local://\(account)/Spam')")
+        try configure([account: paths])
+        XCTAssertThrowsError(try roles().getSpecialMailboxes(accountId: account)) {
+            XCTAssertTrue($0.localizedDescription.contains("MAILBOX_ROLE_UNRESOLVED"), "\($0)")
+        }
+        try sql("INSERT INTO mailboxes(ROWID,url) VALUES (13,'imap://\(account)/Caf%C3%A9'), (14,'imap://\(account)/Cafe%CC%81')")
+        try configure([account: ["junk": ["Caf\u{E9}"], "trash": ["Cafe\u{301}"]]])
+        let fields = try XCTUnwrap(roles().getSpecialMailboxes(accountId: account))
+        XCTAssertNotNil(fields["junk"]); XCTAssertNotNil(fields["trash"])
+    }
+
     func testNoImplicitRoleAndFallbackOnlyWhenNothingWasConfigured() throws {
         XCTAssertNil(try roles(.auto).getSpecialMailboxes(accountId: nil))
         XCTAssertNil(try roles(.auto).listDrafts(accountId: account))

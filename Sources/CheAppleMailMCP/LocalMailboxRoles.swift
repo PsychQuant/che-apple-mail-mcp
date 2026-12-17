@@ -31,7 +31,9 @@ struct LocalMailboxRoles {
         for (id, paths) in accounts {
             guard let uuid = UUID(uuidString: id), seen.insert(uuid).inserted,
                   !paths.isEmpty, Set(paths.keys).isSubset(of: known),
-                  Set(paths.values).count == paths.count else { throw Self.invalid }
+                  // Two roles may not name the same path; paths are compared as written, so two
+                  // Unicode spellings of a name are two paths.
+                  Set(paths.values.map { $0.map { Array($0.utf8) } }).count == paths.count else { throw Self.invalid }
             for path in paths.values {
                 guard !path.isEmpty, path.allSatisfy({ !$0.isEmpty && !$0.contains("\0") }) else {
                     throw Self.invalid
@@ -67,7 +69,8 @@ struct LocalMailboxRoles {
             throw MailError.operationFailed("MAILBOX_ROLE_UNRESOLVED: " + detail)
         }
         let version = try reader.mailboxDataVersion()
-        let rows = try reader.indexedMailboxes()[id] ?? []
+        // The account's own mailboxes: a `local` row that carries its id is an On My Mac mailbox.
+        let rows = (try reader.indexedMailboxes()[id] ?? []).filter { $0.url.scheme != "local" }
         let result = try body(reader, id, Self.verified(paths, in: rows))
         guard try version == reader.mailboxDataVersion() else {
             throw MailError.operationFailed("MAILBOX_ROLE_UNRESOLVED: the index changed during the read. Retry the lookup.")

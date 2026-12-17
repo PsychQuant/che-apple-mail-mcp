@@ -64,6 +64,22 @@ final class AccountIdScopeTests: XCTestCase {
     }
 
     /// Without an identifier the name decides, as before: one of the two, never both.
+    /// The identifier is the account part of the URL, compared as written: a path under the
+    /// account is not an account, another letter case is another identifier, and a wildcard
+    /// followed by a combining mark is still that character.
+    func testAccountIdIsTheExactAccountPartOfTheURL() throws {
+        let reader = try makeReader()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(reader.databasePath, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO mailboxes VALUES (3, 'imap://UUID-A/Parent/Child', 1, 7)", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-A"), 10)
+        for id in ["UUID-A/Parent", "uuid-a", "UUID-%\u{301}", "UUID-_\u{301}"] {
+            XCTAssertEqual((try? reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: id)) ?? 0, 0, id)
+            XCTAssertEqual(((try? reader.listMailboxes(accountName: nil, accountId: id)) ?? []).count, 0, id)
+        }
+    }
+
     func testAnEmptyAccountIdLeavesTheScopeToTheName() throws {
         let reader = try makeReader()
         for id in [nil, ""] as [String?] {
