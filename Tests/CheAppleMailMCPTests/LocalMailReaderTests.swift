@@ -229,4 +229,11 @@ final class LocalMailReaderTests: XCTestCase {
         XCTAssertTrue(app["fetch_interval_minutes"] is NSNull)
         XCTAssertTrue(app["background_activity_count"] is NSNull)
     }
+
+    /// A nested template does not end the hidden region at its own end tag (#777 round 2).
+    func testASignatureWithNestedTemplatesKeepsTheirTextHidden() throws {
+        XCTAssertEqual(try LocalMailReaders.signatureText(from: "<template><template>inner</template>hidden</template>Shown"), "Shown")
+        XCTAssertEqual(try LocalMailReaders.signatureText(from: "<template><p>a</p></template><div>Name</div>"), "Name")
+        XCTAssertEqual(try LocalMailReaders.signatureText(from: "<style>a < b</style>Text"), "Text")
+    }
 }

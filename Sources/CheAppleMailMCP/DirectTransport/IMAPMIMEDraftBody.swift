@@ -91,6 +91,9 @@ enum IMAPMIMEDraftBody {
         let bytes = Array(html.utf8)
         let breaks: Set<String> = ["br", "p", "div", "tr", "li", "hr", "h1", "h2", "h3", "h4", "h5", "h6"]
         let rawText: Set<String> = ["script", "style", "title"]
+        // What may stand in `head`. Any other start tag begins the body, whose
+        // `</head>` and `<body>` HTML lets an author leave out.
+        let headContent: Set<String> = ["head", "html", "title", "meta", "link", "style", "script", "base", "noscript", "template"]
         let comment = Array("<!--".utf8)
         // The elements whose content is left out, innermost last: `head` only
         // at the bottom, `template` at any depth.
@@ -122,14 +125,20 @@ enum IMAPMIMEDraftBody {
             // `/>` is not read as self-closing, in `svg` and `math` either:
             // telling needs the element's namespace, which this scan does not
             // have, and guessing wrong showed hidden text. It hides instead.
+            if !closing, hidden == ["head"], !headContent.contains(tag) {
+                hidden.removeLast()
+            }
             if !closing, rawText.contains(tag) {
                 i = endOfRawText(tag, in: bytes, from: i)
+            } else if !closing, tag == "textarea" {
+                // Its content is text, not markup: a `</template>` in it ends
+                // nothing. Shown as written unless it stands in a hidden element.
+                let end = endOfRawText(tag, in: bytes, from: i)
+                if hidden.isEmpty { text.append(contentsOf: bytes[i..<startOfEndTag(before: end, in: bytes, from: i)]) }
+                i = end
             } else if !closing, tag == "template" || (tag == "head" && hidden.isEmpty) {
                 hidden.append(tag)
             } else if closing, tag == hidden.last {
-                hidden.removeLast()
-            } else if !closing, tag == "body", hidden == ["head"] {
-                // `</head>` may be left out: the body starts here.
                 hidden.removeLast()
             } else if hidden.isEmpty, breaks.contains(tag), !text.isEmpty, text.last != 10 {
                 text.append(10)
@@ -149,14 +158,35 @@ enum IMAPMIMEDraftBody {
     private static func endOfTag(in bytes: [UInt8], from: Int) -> Int {
         var i = from
         var quote: UInt8?
+        // A quote opens a value only where a value starts, right after `=`
+        // (spaces allowed): the apostrophe in `title=it's` is part of an
+        // unquoted value and opens nothing.
+        var valueStarts = false
         while i < bytes.count {
             let c = bytes[i]
             i += 1
-            if c == quote { quote = nil }
-            else if quote == nil && (c == 34 || c == 39) { quote = c }
-            else if quote == nil && c == 62 { break }
+            if let open = quote {
+                if c == open { quote = nil }
+            } else if (c == 34 || c == 39) && valueStarts {
+                quote = c
+            } else if c == 62 {
+                break
+            }
+            if c == 61 { valueStarts = true }
+            else if ![9, 10, 12, 13, 32].contains(c) { valueStarts = false }
         }
         return i
+    }
+
+    /// The index of the `<` of the end tag that ends just before `end`, searched from `from`;
+    /// `end` itself when the content ran to the end of the input without one.
+    private static func startOfEndTag(before end: Int, in bytes: [UInt8], from: Int) -> Int {
+        var i = min(end, bytes.count) - 1
+        while i > from {
+            if bytes[i] == 60, i + 1 < bytes.count, bytes[i + 1] == 47 { return i }
+            i -= 1
+        }
+        return bytes[safe: from] == 60 && bytes[safe: from + 1] == 47 ? from : end
     }
 
     /// The index just past the first `needle` at or after `from`, or nil.
@@ -213,4 +243,8 @@ enum IMAPMIMEDraftBody {
         html += "</div>"
         return (String(source.characters), html)
     }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }

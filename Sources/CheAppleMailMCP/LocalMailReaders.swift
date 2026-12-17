@@ -207,16 +207,22 @@ struct LocalMailReaders: Sendable {
 
     /// Extract visible text only. Keep markup inert: an attributed-string
     /// HTML importer or a WebView could load external images or styles.
-    private static func signatureText(from html: String) throws -> String {
+    static func signatureText(from html: String) throws -> String {
         let input = Array(html.utf8)
         var output: [UInt8] = []
         var hidden: String?
+        // Templates nest: the hidden region ends at the end tag of the outermost one.
+        var templates = 0
         var index = 0
         while index < input.count {
             let byte = input[index]
             // Skip raw script/style text, including embedded comparisons
             // such as "a < b". Only a closing tag can end this region.
-            if hidden != nil && !input[index...].starts(with: [60, 47]) {
+            if hidden == "template" {
+                // Its content is markup, so every tag in it is read: an inner template has to
+                // be counted.
+                if byte != 60 { index += 1; continue }
+            } else if hidden != nil && !input[index...].starts(with: [60, 47]) {
                 index += 1
                 continue
             }
@@ -242,7 +248,12 @@ struct LocalMailReaders: Sendable {
                 guard index < input.count else { throw Failure.unavailable }
                 let tag = String(decoding: input[start..<index].prefix { $0 > 32 }, as: UTF8.self).lowercased()
                 index += 1
-                if let current = hidden {
+                if hidden == "template" {
+                    if tag == "template" { templates += 1 }
+                    else if tag == "/template" {
+                        if templates > 0 { templates -= 1 } else { hidden = nil }
+                    }
+                } else if let current = hidden {
                     if tag == "/" + current { hidden = nil }
                 } else if ["script", "style", "head", "template"].contains(tag) {
                     hidden = tag

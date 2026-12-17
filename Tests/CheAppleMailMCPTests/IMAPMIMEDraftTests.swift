@@ -187,6 +187,25 @@ final class IMAPMIMEDraftTests: XCTestCase {
         XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative("<style>a</style\t>ok"), "ok")
     }
 
+    /// Three shapes the scan read wrongly (#785, round 2 of #777): a body that starts without
+    /// `</head>` or `<body>`, an apostrophe in an unquoted attribute value, and a `</template>`
+    /// that is text inside a `textarea`.
+    // spec-example: imap-mime-drafts / Omitted tags, unquoted values and textarea
+    func testOmittedTagsUnquotedValuesAndTextareaKeepTheVisibleText() {
+        let rows: [(html: String, plain: String)] = [
+            ("<html><head><title>Notes</title><p>Visible</p></html>", "Visible"),
+            ("<head><meta charset=utf-8><link rel=x><style>p{}</style><div>Shown</div>", "Shown"),
+            ("<p data-note=O'Reilly>Visible</p>", "Visible"),
+            ("<a href=x title=it's>Link</a> after", "Link after"),
+            ("<p title='a>b'>kept</p>", "kept"),
+            ("<template><textarea></template></textarea>secret</template>shown", "shown"),
+            ("<textarea>a </b> c</textarea> end", "a </b> c end"),
+        ]
+        for row in rows {
+            XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative(row.html), row.plain, row.html)
+        }
+    }
+
     // spec-example: imap-mime-drafts / Bodies without visible text
     // spectra-scenario: imap-mime-drafts / The HTML body has no visible text / Bodies without visible text
     func testAnHTMLBodyWithoutVisibleTextIsRefusedBeforeConnecting() async throws {
