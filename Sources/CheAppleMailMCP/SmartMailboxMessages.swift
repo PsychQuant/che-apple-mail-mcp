@@ -118,8 +118,10 @@ struct SmartMailboxMessages {
         let exclusions: SmartMailboxExclusionMailboxes
         switch await resolveExclusions(for: mailbox, reader: reader) {
         case .unresolved(let why):
-            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved "
-                + "(\(why)); no messages were returned\n")
+            // The reason can name an account, a mailbox or Mail's own error text; it goes to the
+            // caller in the tool error and is not copied into the log.
+            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved; "
+                + "no messages were returned\n")
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.exclusionsUnresolved,
                 detail: "\(why). Listing without the exclusion could include junk, trash or sent messages "
@@ -131,10 +133,12 @@ struct SmartMailboxMessages {
             let page = try reader.smartMailboxMessages(mailbox, exclusions: exclusions, limit: limit,
                                                        now: now(), calendar: calendar)
             return ["messages": page.results, "truncated": page.truncated, "evaluation": "sqlite"]
-        } catch let unclassified as SmartMailboxUnclassifiedMatchError {
-            let why = unclassified.localizedDescription
-            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved "
-                + "(\(why)); no messages were returned\n")
+        } catch let error where error is SmartMailboxUnclassifiedMatchError || error is SmartMailboxMailboxesChangedError {
+            let why = error.localizedDescription
+            // The reason can name an account, a mailbox or Mail's own error text; it goes to the
+            // caller in the tool error and is not copied into the log.
+            Diagnostics.emit("list_smart_mailbox_messages: special mailboxes for smart mailbox \(id) unresolved; "
+                + "no messages were returned\n")
             throw SmartMailboxToolError(
                 code: SmartMailboxToolError.exclusionsUnresolved,
                 detail: "\(why). Listing without the exclusion could include junk, trash or sent messages "
@@ -183,11 +187,15 @@ struct SmartMailboxMessages {
         let roles = Self.neededRoles(for: mailbox)
         let schemes: [String: Set<String>]
         let classified: Set<Int>
-        do { (schemes, classified) = try reader.mailboxAccountSnapshot() }
+        let urls: [Int: String]
+        do { (schemes, classified, urls) = try reader.mailboxAccountSnapshot() }
         catch { return .unresolved("the Envelope Index mailbox list could not be read: \(error.localizedDescription)") }
         let accounts = schemes.filter { $0.value != ["local"] }.keys.sorted()
+        // Only On My Mac mailboxes: there is no account whose roles could apply, so Mail is not
+        // asked anything (the listing then needs no Automation).
         guard !accounts.isEmpty else {
-            return .resolved(SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: classified))
+            return .resolved(SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: classified,
+                                                            mailboxURLs: urls))
         }
 
         let mailAccounts: Set<String>
@@ -213,7 +221,7 @@ struct SmartMailboxMessages {
         }
         return .resolved(SmartMailboxExclusionMailboxes(junk: resolved["junk"] ?? [], trash: resolved["trash"] ?? [],
                                                         sent: resolved["sent"] ?? [], unavailable: unavailable,
-                                                        classified: classified))
+                                                        classified: classified, mailboxURLs: urls))
     }
 
     struct Unresolved: Error { let text: String }

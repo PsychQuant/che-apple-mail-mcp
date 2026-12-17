@@ -23,7 +23,7 @@ final class SmartMailboxQueryTests: XCTestCase {
         var subject: String = "plain"
         var prefix: String? = nil
         var sender: Int? = 4
-        var mailbox: Int = SmartMailboxQueryTests.inbox
+        var mailbox: Int? = SmartMailboxQueryTests.inbox
         var received: Int64? = 1_795_000_000
         var viewed: Int64? = nil
         var read = 0
@@ -43,7 +43,7 @@ final class SmartMailboxQueryTests: XCTestCase {
 
     /// Builds a temp Envelope Index with the real column collations
     /// (address NOCASE, comment BINARY, subject RTRIM) and the given rows.
-    private func makeReader(_ rows: [Row]) throws -> EnvelopeIndexReader {
+    private func makeReader(_ rows: [Row], mailboxes: [(Int, String)] = []) throws -> EnvelopeIndexReader {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent(
             "SmartMailboxQueryTests-\(UUID().uuidString)", isDirectory: true)
@@ -63,7 +63,7 @@ final class SmartMailboxQueryTests: XCTestCase {
                                     comment TEXT COLLATE BINARY NOT NULL);
             CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT NOT NULL, unread_count INTEGER DEFAULT 0);
             CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, sender INTEGER, subject_prefix TEXT,
-                                   subject INTEGER NOT NULL, date_received INTEGER, mailbox INTEGER NOT NULL,
+                                   subject INTEGER NOT NULL, date_received INTEGER, mailbox INTEGER,
                                    read INTEGER NOT NULL DEFAULT 0, flagged INTEGER NOT NULL DEFAULT 0,
                                    deleted INTEGER NOT NULL DEFAULT 0, date_last_viewed INTEGER);
             CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL,
@@ -76,6 +76,7 @@ final class SmartMailboxQueryTests: XCTestCase {
         for (id, address, comment) in Self.addressRows {
             try insert(db, "INSERT INTO addresses VALUES (?, ?, ?)", [id, address, comment])
         }
+        for (id, url) in mailboxes { try insert(db, "INSERT INTO mailboxes (ROWID, url) VALUES (?, ?)", [id, url]) }
         for row in rows {
             try insert(db, "INSERT INTO subjects VALUES (?, ?)", [row.id, row.subject])
             try insert(db, """
@@ -175,7 +176,7 @@ final class SmartMailboxQueryTests: XCTestCase {
             Row(id: 1, sender: 1, received: 1_795_000_003),
             Row(id: 2, sender: 1, mailbox: 9, received: 1_795_000_002),
             Row(id: 3, sender: 1, mailbox: Self.trash, received: 1_795_000_001),
-        ])
+        ], mailboxes: [(9, "imap://UUID-R/INBOX")])
         let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
                                                         unavailable: [9], classified: [Self.inbox])
         for (includeSent, includeTrash, expected) in [(true, true, [1, 3]), (false, false, [1])] {
@@ -208,6 +209,57 @@ final class SmartMailboxQueryTests: XCTestCase {
 
     /// `%` and `_` are escaped per Unicode scalar: a wildcard combined with a following mark
     /// into one grapheme is still a literal.
+    /// A matching message with no mailbox at all is counted, exclusions or not.
+    // spec-example: smart-mailboxes / unclassified mailbox
+    func testAMatchWithNoMailboxRefusesTheCallEvenWithExclusions() throws {
+        let reader = try makeReader([
+            Row(id: 1, sender: 1, received: 1_795_000_002),
+            Row(id: 2, sender: 1, mailbox: nil, received: 1_795_000_001),
+        ])
+        XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, "alice")])) { error in
+            XCTAssertEqual(error as? SmartMailboxUnclassifiedMatchError, SmartMailboxUnclassifiedMatchError(count: 1))
+        }
+        // A message in the junk mailbox is classified: excluded, and not a reason to refuse.
+        let junk = try makeReader([Row(id: 1, sender: 1), Row(id: 2, sender: 1, mailbox: Self.junk)])
+        XCTAssertEqual(try ids(junk, [.text(.from, .contains, "alice")]), [1])
+    }
+
+    /// A classified row that is gone, undecodable or renamed when the query runs refuses the call.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testAClassifiedMailboxThatChangedSinceItWasClassifiedRefusesTheCall() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1), Row(id: 2, sender: 1, mailbox: 9)])
+        func outcome(_ exclusions: SmartMailboxExclusionMailboxes) -> String {
+            do {
+                let page = try reader.smartMailboxMessages(mailbox([.text(.from, .contains, "alice")]), exclusions: exclusions,
+                                                           limit: 10, now: Self.now, calendar: Self.calendar)
+                return "\(page.results.count) messages"
+            } catch { return "\(error)" }
+        }
+        let urls = [1: "imap://UUID-A/INBOX", 2: "imap://UUID-A/Junk", 3: "imap://UUID-A/Trash", 4: "imap://UUID-A/Sent"]
+        let same = SmartMailboxExclusionMailboxes(junk: [2], trash: [3], sent: [4], classified: [1, 2, 3, 4], mailboxURLs: urls)
+        XCTAssertEqual(outcome(same), "SmartMailboxUnclassifiedMatchError(count: 1)", "message 2 is in row 9, never classified")
+
+        // Row 9 was classified, and is not in the index any more: its message must not be listed.
+        var gone = same; gone.classified.insert(9)
+        XCTAssertEqual(outcome(gone), "SmartMailboxMailboxesChangedError(count: 1)")
+
+        // The inbox row holds another URL than the one that was classified.
+        var renamed = urls; renamed[1] = "imap://UUID-A/Archive"
+        let moved = SmartMailboxExclusionMailboxes(junk: [2], trash: [3], sent: [4], classified: [1, 2, 3, 4], mailboxURLs: renamed)
+        XCTAssertEqual(outcome(moved), "SmartMailboxMailboxesChangedError(count: 1)")
+    }
+
+    /// A value SQLite refuses to bind fails the call; it is not evaluated as NULL.
+    // spec-example: smart-mailboxes / value SQLite cannot bind
+    func testAValueSQLiteCannotBindFailsTheCall() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1)])
+        sqlite3_limit(reader.db, SQLITE_LIMIT_LENGTH, 40)
+        let long = String(repeating: "a", count: 60)
+        XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, long), .text(.from, .contains, "alice")], match: .any)) { error in
+            XCTAssertTrue("\(error)".contains("Bind failed"), "\(error)")
+        }
+    }
+
     // spec-example: smart-mailboxes / literal wildcard with a combining mark
     func testAWildcardCombinedWithAMarkIsStillLiteral() throws {
         let reader = try makeReader([

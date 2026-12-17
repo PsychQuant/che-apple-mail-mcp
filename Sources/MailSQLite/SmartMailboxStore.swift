@@ -40,7 +40,14 @@ public struct SmartMailboxStore: Sendable {
         }
         let unread = readUnreadCounts()
         var result: [Listed] = []
-        walk(entries, unread: unread, into: &result)
+        try walk(entries, unread: unread, into: &result)
+        // An id is how every tool names a smart mailbox. Two entries with one id cannot be
+        // told apart, so neither is offered: the store is refused as a whole.
+        var counts: [String: Int] = [:]
+        for listed in result { counts[listed.mailbox.id, default: 0] += 1 }
+        if let (id, count) = counts.filter({ $0.value > 1 }).min(by: { $0.key < $1.key }) {
+            throw SmartMailboxError.storeUnreadable("\(count) smart mailboxes share the id \(id)")
+        }
         return result
     }
 
@@ -55,15 +62,25 @@ public struct SmartMailboxStore: Sendable {
         return try list()
     }
 
-    private func walk(_ entries: [Any], unread: [String: Int], inFolder: Bool = false, into result: inout [Listed]) {
+    /// Lists every entry that carries criteria. An entry that cannot be read as a mailbox
+    /// (not a dictionary, criteria without an id or a name, children that are not a list) is
+    /// not skipped: a listing with a hole in it would pass for the whole store.
+    private func walk(_ entries: [Any], unread: [String: Int], inFolder: Bool = false, into result: inout [Listed]) throws {
         for entry in entries {
-            guard let dict = entry as? [String: Any] else { continue }
-            if dict["MailboxCriteria"] != nil, let mailbox = SmartMailbox.fromPlist(dict) {
+            guard let dict = entry as? [String: Any] else {
+                throw SmartMailboxError.storeUnreadable("\(Self.syncedFileName) holds an entry that is not a mailbox")
+            }
+            if dict["MailboxCriteria"] != nil {
+                guard let mailbox = SmartMailbox.fromPlist(dict) else {
+                    throw SmartMailboxError.storeUnreadable("\(Self.syncedFileName) holds a smart mailbox without an id or a name")
+                }
                 result.append(Listed(mailbox: mailbox, unreadCount: unread[mailbox.id], inFolder: inFolder))
             }
-            if let children = dict["MailboxChildren"] as? [Any], !children.isEmpty {
-                walk(children, unread: unread, inFolder: true, into: &result)
+            guard let children = dict["MailboxChildren"] else { continue }
+            guard let list = children as? [Any] else {
+                throw SmartMailboxError.storeUnreadable("\(Self.syncedFileName) holds a mailbox whose children are not a list")
             }
+            try walk(list, unread: unread, inFolder: true, into: &result)
         }
     }
 

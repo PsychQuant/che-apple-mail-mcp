@@ -24,17 +24,35 @@ public struct SmartMailboxExclusionMailboxes: Sendable {
     /// a mailbox indexed after the resolution, no mailbox row at all) is one whose exclusion is
     /// not known, so the evaluation refuses rather than list or drop it.
     public var classified: Set<Int>
+    /// The `url` each classified row had when it was classified. The evaluation reads the
+    /// rows again in the transaction of its query and refuses when a row is gone, no longer
+    /// decodes, or (for a row listed here) holds another URL: a ROWID alone does not say that
+    /// the row is still the mailbox whose role was established.
+    public var mailboxURLs: [Int: String]
 
-    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = [], classified: Set<Int>) {
+    public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = [], classified: Set<Int>,
+                mailboxURLs: [Int: String] = [:]) {
         self.junk = junk
         self.trash = trash
         self.sent = sent
         self.unavailable = unavailable
         self.classified = classified
+        self.mailboxURLs = mailboxURLs
     }
 
     /// `classified` plus the exclusion sets, which are classified by definition.
     var allClassified: Set<Int> { classified.union(junk).union(trash).union(sent).union(unavailable) }
+}
+
+/// A mailbox row the exclusions were established for is gone, no longer decodes or holds
+/// another URL when the query runs, so its role is no longer known. No messages are returned.
+public struct SmartMailboxMailboxesChangedError: Error, Equatable, LocalizedError {
+    public let count: Int
+    public init(count: Int) { self.count = count }
+    public var errorDescription: String? {
+        "\(count) mailbox\(count == 1 ? "" : "es") whose junk, trash or sent role was established "
+            + "changed or disappeared in the Envelope Index before the messages were read, so nothing was returned."
+    }
 }
 
 /// A message matches the criteria but sits in a mailbox the exclusion resolution did not
@@ -285,8 +303,27 @@ extension EnvelopeIndexReader {
         let limit = min(max(limit, 1), SmartMailboxQuery.maxLimit)
         let (matchSQL, bindings) = try SmartMailboxQuery.whereClause(mailbox, exclusions: exclusions,
                                                                       now: now, calendar: calendar)
+        // The criteria alone, without the exclusions: `m.mailbox NOT IN (…)` is not true for a
+        // NULL mailbox, so the exclusion clause would hide such a message from the count below.
+        let (criteriaSQL, criteriaBindings) = try SmartMailboxQuery.whereClause(
+            mailbox, exclusions: SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: []),
+            now: now, calendar: calendar)
         let classifiedList = exclusions.allClassified.sorted().map(String.init).joined(separator: ",")
         let whereSQL = "\(matchSQL) AND m.mailbox IN (\(classifiedList))"
+
+        // One read transaction for the three reads below, so they see the same index: the
+        // mailbox rows are the ones that were classified, no matching message sits outside
+        // them, and the page is read from that same state.
+        guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else {
+            throw MailSQLiteError.queryFailed("Begin failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_exec(db, "COMMIT", nil, nil, nil) }
+        let changed = try changedMailboxRows(exclusions)
+        if changed > 0 { throw SmartMailboxMailboxesChangedError(count: changed) }
+        let unclassified = try countMatches(
+            criteriaSQL + " AND (m.mailbox IS NULL OR m.mailbox NOT IN (\(classifiedList)))", bindings: criteriaBindings)
+        if unclassified > 0 { throw SmartMailboxUnclassifiedMatchError(count: unclassified) }
+
         // LEFT JOINs: a message with no sender row (or a missing subject or mailbox row)
         // is still a member when its criteria match.
         let sql = """
@@ -306,16 +343,7 @@ extension EnvelopeIndexReader {
         }
         defer { sqlite3_finalize(stmt) }
 
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        var index: Int32 = 1
-        for binding in bindings {
-            switch binding {
-            case .text(let text): sqlite3_bind_text(stmt, index, text, -1, transient)
-            case .integer(let value): sqlite3_bind_int64(stmt, index, value)
-            }
-            index += 1
-        }
-        sqlite3_bind_int64(stmt, index, Int64(limit + 1))
+        try bind(bindings + [.integer(Int64(limit + 1))], to: stmt)
 
         let formatter = ISO8601DateFormatter()
         var results: [[String: Any]] = []
@@ -341,12 +369,6 @@ extension EnvelopeIndexReader {
             results.append(row)
         }
         let truncated = results.count > limit
-        // Checked after the page is read, so a message that reaches an unclassified mailbox
-        // between the two reads refuses the call rather than being missed. A message that leaves
-        // one in that window was already excluded from the page.
-        let unclassified = try countMatches(matchSQL + " AND (m.mailbox IS NULL OR m.mailbox NOT IN (\(classifiedList)))",
-                                            bindings: bindings)
-        if unclassified > 0 { throw SmartMailboxUnclassifiedMatchError(count: unclassified) }
         return (Array(results.prefix(limit)), truncated)
     }
 }
@@ -370,43 +392,74 @@ extension EnvelopeIndexReader {
             throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
         }
         defer { sqlite3_finalize(stmt) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        for (offset, binding) in bindings.enumerated() {
-            let index = Int32(offset + 1)
-            switch binding {
-            case .text(let text): sqlite3_bind_text(stmt, index, text, -1, transient)
-            case .integer(let value): sqlite3_bind_int64(stmt, index, value)
-            }
-        }
+        try bind(bindings, to: stmt)
         guard sqlite3_step(stmt) == SQLITE_ROW else {
             throw MailSQLiteError.queryFailed("Count failed: \(String(cString: sqlite3_errmsg(db)))")
         }
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
-    /// The account schemes and every decodable mailbox row, from one read of `mailboxes`, so
-    /// the rows a resolution classifies are the rows of the accounts it looked at.
-    public func mailboxAccountSnapshot() throws -> (schemes: [String: Set<String>], rowIds: Set<Int>) {
-        var schemes: [String: Set<String>] = [:]
-        var rowIds: Set<Int> = []
-        for row in try decodedMailboxRows() {
-            schemes[row.url.accountUUID, default: []].insert(row.url.scheme)
-            rowIds.insert(row.rowId)
+    /// Binds every parameter and checks each result: a parameter SQLite refused would stay
+    /// NULL, and the statement would then run as another query.
+    private func bind(_ bindings: [SmartMailboxBinding], to stmt: OpaquePointer?) throws {
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (offset, binding) in bindings.enumerated() {
+            let index = Int32(offset + 1)
+            let status: Int32
+            switch binding {
+            case .text(let text): status = sqlite3_bind_text(stmt, index, text, -1, transient)
+            case .integer(let value): status = sqlite3_bind_int64(stmt, index, value)
+            }
+            guard status == SQLITE_OK else {
+                throw MailSQLiteError.queryFailed("Bind failed for parameter \(index) (SQLite result code \(status))")
+            }
         }
-        return (schemes, rowIds)
     }
 
-    private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL)] {
+    /// How many classified mailbox rows are no longer what was classified: gone, no longer
+    /// decodable, or holding another URL than `mailboxURLs` recorded.
+    private func changedMailboxRows(_ exclusions: SmartMailboxExclusionMailboxes) throws -> Int {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &stmt, nil) == SQLITE_OK else {
             throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
         }
         defer { sqlite3_finalize(stmt) }
-        var rows: [(rowId: Int, url: MailboxURL)] = []
+        var current: [Int: String] = [:]
+        try forEachRow(stmt, "Mailbox rows") { current[Int(sqlite3_column_int64(stmt, 0))] = columnText(stmt, 1) }
+        return exclusions.allClassified.filter { rowId in
+            guard let url = current[rowId], MailboxURL.decode(url) != nil else { return true }
+            if let recorded = exclusions.mailboxURLs[rowId] { return recorded != url }
+            return false
+        }.count
+    }
+
+    /// The account schemes, every decodable mailbox row and its URL, from one read of
+    /// `mailboxes`, so the rows a resolution classifies are the rows of the accounts it looked at.
+    public func mailboxAccountSnapshot() throws -> (schemes: [String: Set<String>], rowIds: Set<Int>, urls: [Int: String]) {
+        var schemes: [String: Set<String>] = [:]
+        var rowIds: Set<Int> = []
+        var urls: [Int: String] = [:]
+        for row in try decodedMailboxRows() {
+            schemes[row.url.accountUUID, default: []].insert(row.url.scheme)
+            rowIds.insert(row.rowId)
+            urls[row.rowId] = row.raw
+        }
+        return (schemes, rowIds, urls)
+    }
+
+    private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL, raw: String)] {
+        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &stmt, nil) == SQLITE_OK else {
+            throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        var rows: [(rowId: Int, url: MailboxURL, raw: String)] = []
         try forEachRow(stmt, "Mailbox rows") {
-            if let parsed = MailboxURL.decode(columnText(stmt, 1)) {
-                rows.append((Int(sqlite3_column_int64(stmt, 0)), parsed))
+            let raw = columnText(stmt, 1)
+            if let parsed = MailboxURL.decode(raw) {
+                rows.append((Int(sqlite3_column_int64(stmt, 0)), parsed, raw))
             }
         }
         return rows

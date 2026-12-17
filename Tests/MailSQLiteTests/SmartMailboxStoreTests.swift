@@ -47,7 +47,7 @@ final class SmartMailboxStoreTests: XCTestCase {
 
     func testUnknownHeaderAndMalformedEntries() throws {
         let unknown = mailbox("A", "a", [["Header": "SenderIsVIP"]])
-        try write([unknown, ["MailboxName": "no id"], "not a dict"], "SyncedSmartMailboxes.plist")
+        try write([unknown, ["MailboxName": "no id"]], "SyncedSmartMailboxes.plist")
         // No local properties file: unread counts are absent, not an error.
         let listed = try SmartMailboxStore(directory: dir.path).list()
         XCTAssertEqual(listed.count, 1)
@@ -117,5 +117,40 @@ final class SmartMailboxStoreTests: XCTestCase {
 
     func testDefaultDirectoryFollowsMailStoragePath() {
         XCTAssertEqual(SmartMailboxStore.defaultDirectory, EnvelopeIndexReader.mailStoragePath + "/MailData")
+    }
+
+    // MARK: - Entries that cannot be told apart or read (#763 fix round 2)
+
+    private func listError() -> String {
+        do { _ = try SmartMailboxStore(directory: dir.path).list(); return "listed" }
+        catch { return "\(error)" }
+    }
+
+    // spec-example: smart-mailboxes / store entries that cannot be identified
+    func testTwoEntriesWithOneIdMakeTheStoreUnreadable() throws {
+        let one = mailbox("A", "first", [["Header": "subject", "Expression": "x"]])
+        let nested = mailbox("A", "second", [["Header": "subject", "Expression": "y"]])
+        let folder: [String: Any] = ["MailboxID": "F", "MailboxName": "folder", "MailboxChildren": [nested]]
+        try write([one, folder], "SyncedSmartMailboxes.plist")
+        let message = listError()
+        XCTAssertTrue(message.contains("storeUnreadable"), message)
+        XCTAssertTrue(message.contains("2 smart mailboxes share the id A"), message)
+    }
+
+    // spec-example: smart-mailboxes / store entries that cannot be identified
+    func testAnEntryThatCannotBeIdentifiedMakesTheStoreUnreadable() throws {
+        let good = mailbox("A", "first", [["Header": "subject", "Expression": "x"]])
+        var nameless = mailbox("B", "x", [["Header": "subject", "Expression": "y"]]); nameless["MailboxName"] = 7
+        var idless = mailbox("C", "third", [["Header": "subject", "Expression": "z"]]); idless["MailboxID"] = nil
+        for (label, entries) in [("a name that is not a string", [good, nameless] as [Any]), ("no id", [good, idless]),
+                                 ("an entry that is not a dictionary", [good, "oops"])] {
+            try write(entries, "SyncedSmartMailboxes.plist")
+            let message = listError()
+            XCTAssertTrue(message.contains("storeUnreadable"), "\(label): \(message)")
+        }
+        // Children that are not a list are not skipped either.
+        var odd = good; odd["MailboxChildren"] = "none"
+        try write([odd], "SyncedSmartMailboxes.plist")
+        XCTAssertTrue(listError().contains("storeUnreadable"))
     }
 }
