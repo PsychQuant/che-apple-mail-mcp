@@ -419,10 +419,20 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertTrue(b.includeTrash)
         XCTAssertTrue(b.criteria.contains(.raw(header: "NotInTrashMailbox", qualifier: nil, expression: "x")), "\(b.criteria)")
 
-        // A wrapper flag that is a number, not a boolean, is not the standard shape.
+        // A wrapper flag that is a number, not a boolean: the wrapper is listed raw, not opened.
         let c = try stored(outer: [junk], user: [from], wrapper: ["AllCriteriaMustBeSatisfied": 1])
         XCTAssertFalse(c.editable)
         XCTAssertFalse(c.standardShape)
+        XCTAssertEqual(c.criteria, [.raw(header: "Compound", qualifier: nil, expression: "user criteria")])
+
+        // A second junk exclusion is not part of the shape Mail writes: listed, not folded in.
+        let twice = try stored(outer: [junk, ["Header": "NotInJunkMailbox"], ["Header": "NotInTrashMailbox"],
+                                       ["Header": "NotInTrashMailbox"]], user: [from])
+        XCTAssertFalse(twice.editable)
+        XCTAssertFalse(twice.standardShape)
+        XCTAssertEqual(twice.criteria, [.editable(.text(.from, .contains, "x")),
+                                        .raw(header: "NotInJunkMailbox", qualifier: nil, expression: nil),
+                                        .raw(header: "NotInTrashMailbox", qualifier: nil, expression: nil)])
 
         // A wrapper with a field Mail does not write is listed as an outer entry.
         let d = try stored(outer: [junk], user: [from], wrapper: ["Expression": "x"])

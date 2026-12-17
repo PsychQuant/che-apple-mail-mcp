@@ -409,15 +409,19 @@ extension SmartMailbox {
         var sawJunkExclusion = false
         for item in outer {
             switch item["Header"] as? String {
-            case "NotInJunkMailbox" where plain(item):
+            // Each exclusion counts once: a second one is not part of the shape Mail writes.
+            case "NotInJunkMailbox" where plain(item) && !sawJunkExclusion:
                 sawJunkExclusion = true
-            case "NotInTrashMailbox" where plain(item):
+            case "NotInTrashMailbox" where plain(item) && includeTrash:
                 includeTrash = false
-            case "NotInASpecialMailbox" where plain(item, ["SpecialMailboxType"])
+            case "NotInASpecialMailbox" where plain(item, ["SpecialMailboxType"]) && includeSent
                 && SmartMailboxPlistScalar.int(item["SpecialMailboxType"]) == sentSpecialMailboxType:
                 includeSent = false
+            // The wrapper is opened only when its flag is a boolean and its criteria a list;
+            // otherwise it is listed raw as a whole and nothing is read out of it.
             case "Compound" where item["Name"] as? String == userCriteriaName
-                && plain(item, ["AllCriteriaMustBeSatisfied", "Criteria"]) && item["Criteria"] is [Any]:
+                && plain(item, ["AllCriteriaMustBeSatisfied", "Criteria"]) && item["Criteria"] is [Any]
+                && SmartMailboxPlistScalar.isBoolean(item["AllCriteriaMustBeSatisfied"]):
                 wrappers.append(item)
             default:
                 others.append(item)

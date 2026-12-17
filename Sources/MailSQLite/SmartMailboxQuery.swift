@@ -24,10 +24,10 @@ public struct SmartMailboxExclusionMailboxes: Sendable {
     /// a mailbox indexed after the resolution, no mailbox row at all) is one whose exclusion is
     /// not known, so the evaluation refuses rather than list or drop it.
     public var classified: Set<Int>
-    /// The `url` each classified row had when it was classified. The evaluation reads the
-    /// rows again in the transaction of its query and refuses when a row is gone, no longer
-    /// decodes, or (for a row listed here) holds another URL: a ROWID alone does not say that
-    /// the row is still the mailbox whose role was established.
+    /// The `url` each classified row had when it was classified; every row in the sets above
+    /// has to be here. The evaluation reads the rows again in the transaction of its query and
+    /// refuses when a row is gone, no longer decodes, holds another URL, or is not listed here:
+    /// a ROWID alone does not say that the row is still the mailbox whose role was established.
     public var mailboxURLs: [Int: String]
 
     public init(junk: Set<Int>, trash: Set<Int>, sent: Set<Int>, unavailable: Set<Int> = [], classified: Set<Int>,
@@ -293,7 +293,7 @@ extension EnvelopeIndexReader {
     /// true when more rows matched than `limit` (fetches `limit + 1`).
     public func smartMailboxMessages(_ mailbox: SmartMailbox, exclusions: SmartMailboxExclusionMailboxes, limit: Int,
                                      now: Date, calendar: Calendar) throws -> (results: [[String: Any]], truncated: Bool) {
-        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        guard db != nil else { throw MailSQLiteError.queryFailed("Database not open") }
         // Enforce the precondition: a non-standard shape has every criterion translatable
         // but an unknown outer structure, and evaluating it here would be silently wrong.
         if case .notEvaluable(let reasons) = SmartMailboxQuery.plan(for: mailbox, exclusions: exclusions) {
@@ -313,15 +313,30 @@ extension EnvelopeIndexReader {
 
         // One read transaction for the three reads below, so they see the same index: the
         // mailbox rows are the ones that were classified, no matching message sits outside
-        // them, and the page is read from that same state.
+        // them, and the page is read from that same state. The transaction runs on a
+        // connection opened for this call: the reader's own connection is shared by the
+        // server's concurrent requests, and a transaction on it would fail a second listing
+        // and take other reads into this one's snapshot.
+        var opened: OpaquePointer?
+        guard sqlite3_open_v2(databasePath, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db = opened else {
+            let why = opened.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            sqlite3_close(opened)
+            throw MailSQLiteError.queryFailed("Opening the Envelope Index for the listing failed: \(why)")
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, Self.busyTimeoutMilliseconds)
+        // The draft-status expression calls a function the reader registers per connection.
+        try Self.registerDraftsFolderFunction(db)
+        listingConnectionSetup?(db)
         guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else {
             throw MailSQLiteError.queryFailed("Begin failed: \(String(cString: sqlite3_errmsg(db)))")
         }
         defer { sqlite3_exec(db, "COMMIT", nil, nil, nil) }
-        let changed = try changedMailboxRows(exclusions)
+        let changed = try changedMailboxRows(exclusions, on: db)
         if changed > 0 { throw SmartMailboxMailboxesChangedError(count: changed) }
         let unclassified = try countMatches(
-            criteriaSQL + " AND (m.mailbox IS NULL OR m.mailbox NOT IN (\(classifiedList)))", bindings: criteriaBindings)
+            criteriaSQL + " AND (m.mailbox IS NULL OR m.mailbox NOT IN (\(classifiedList)))", bindings: criteriaBindings, on: db)
         if unclassified > 0 { throw SmartMailboxUnclassifiedMatchError(count: unclassified) }
 
         // LEFT JOINs: a message with no sender row (or a missing subject or mailbox row)
@@ -378,8 +393,7 @@ extension EnvelopeIndexReader {
     /// part-way throws (`forEachRow`), so a caller never mistakes a partial list for a
     /// complete one. Rows whose URL does not decode, or has no mailbox path, are skipped.
     /// The number of messages matching `whereSQL` (same aliases as the page query).
-    private func countMatches(_ whereSQL: String, bindings: [SmartMailboxBinding]) throws -> Int {
-        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+    private func countMatches(_ whereSQL: String, bindings: [SmartMailboxBinding], on db: OpaquePointer) throws -> Int {
         let sql = """
             SELECT COUNT(*) FROM messages m
             LEFT JOIN subjects s ON m.subject = s.ROWID
@@ -416,10 +430,9 @@ extension EnvelopeIndexReader {
         }
     }
 
-    /// How many classified mailbox rows are no longer what was classified: gone, no longer
-    /// decodable, or holding another URL than `mailboxURLs` recorded.
-    private func changedMailboxRows(_ exclusions: SmartMailboxExclusionMailboxes) throws -> Int {
-        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+    /// How many classified mailbox rows are not what was classified: gone, no longer decodable,
+    /// holding another URL than `mailboxURLs` recorded, or never recorded there at all.
+    private func changedMailboxRows(_ exclusions: SmartMailboxExclusionMailboxes, on db: OpaquePointer) throws -> Int {
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT ROWID, url FROM mailboxes", -1, &stmt, nil) == SQLITE_OK else {
             throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
@@ -429,8 +442,9 @@ extension EnvelopeIndexReader {
         try forEachRow(stmt, "Mailbox rows") { current[Int(sqlite3_column_int64(stmt, 0))] = columnText(stmt, 1) }
         return exclusions.allClassified.filter { rowId in
             guard let url = current[rowId], MailboxURL.decode(url) != nil else { return true }
-            if let recorded = exclusions.mailboxURLs[rowId] { return recorded != url }
-            return false
+            // A row without a recorded URL was not part of the read the roles were established
+            // on, so nothing says it is the mailbox it was taken for.
+            return exclusions.mailboxURLs[rowId] != url
         }.count
     }
 

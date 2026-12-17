@@ -107,8 +107,12 @@ public enum AccountsScriptParser {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return [] }
         var result: [AccountInfo] = []
-        for record in trimmed.split(separator: recordSeparator, omittingEmptySubsequences: true) {
-            guard let info = parseRecord(String(record)) else { return nil }
+        // Empty records are kept by the split: one after the last separator ends the list, any
+        // other stands for an account that could not be read.
+        var records = trimmed.split(separator: recordSeparator, omittingEmptySubsequences: false)
+        if records.count > 1, records.last?.isEmpty == true { records.removeLast() }
+        for record in records {
+            guard !record.isEmpty, let info = parseRecord(String(record)) else { return nil }
             result.append(info)
         }
         return result

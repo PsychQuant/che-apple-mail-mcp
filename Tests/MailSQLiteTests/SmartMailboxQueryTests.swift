@@ -14,8 +14,10 @@ final class SmartMailboxQueryTests: XCTestCase {
     /// Mailbox ROWIDs in the fixture.
     private static let inbox = 1, junk = 2, trash = 3, sent = 4
 
+    /// The URL of every mailbox row of the fixture, as a resolution would record them.
+    private static let urls = [1: "imap://UUID-A/INBOX", 2: "imap://UUID-A/Junk", 3: "imap://UUID-A/Trash", 4: "imap://UUID-A/Sent"]
     private static let exclusions = SmartMailboxExclusionMailboxes(junk: [junk], trash: [trash], sent: [sent],
-                                                                    classified: [inbox, junk, trash, sent])
+                                                                    classified: [inbox, junk, trash, sent], mailboxURLs: urls)
 
     /// One message row. `sender` is an `addresses` ROWID (see `addressRows`), nil for none.
     private struct Row {
@@ -177,8 +179,9 @@ final class SmartMailboxQueryTests: XCTestCase {
             Row(id: 2, sender: 1, mailbox: 9, received: 1_795_000_002),
             Row(id: 3, sender: 1, mailbox: Self.trash, received: 1_795_000_001),
         ], mailboxes: [(9, "imap://UUID-R/INBOX")])
+        var urls = Self.urls; urls[9] = "imap://UUID-R/INBOX"
         let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
-                                                        unavailable: [9], classified: [Self.inbox])
+                                                        unavailable: [9], classified: [Self.inbox], mailboxURLs: urls)
         for (includeSent, includeTrash, expected) in [(true, true, [1, 3]), (false, false, [1])] {
             let page = try reader.smartMailboxMessages(
                 mailbox([.text(.from, .contains, "alice")], includeSent: includeSent, includeTrash: includeTrash),
@@ -249,12 +252,37 @@ final class SmartMailboxQueryTests: XCTestCase {
         XCTAssertEqual(outcome(moved), "SmartMailboxMailboxesChangedError(count: 1)")
     }
 
+    /// A row used for an exclusion without the URL it was classified with is not trusted.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testAClassifiedRowWithoutARecordedURLRefusesTheCall() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1)])
+        var urls = Self.urls; urls[Self.junk] = nil
+        let unrecorded = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
+                                                        classified: [Self.inbox], mailboxURLs: urls)
+        XCTAssertThrowsError(try reader.smartMailboxMessages(mailbox([.text(.from, .contains, "alice")]), exclusions: unrecorded,
+                                                             limit: 10, now: Self.now, calendar: Self.calendar)) { error in
+            XCTAssertEqual(error as? SmartMailboxMailboxesChangedError, SmartMailboxMailboxesChangedError(count: 1))
+        }
+    }
+
+    /// The listing reads on a connection of its own: a transaction open on the reader's shared
+    /// connection (another request in progress) neither blocks it nor is joined by it.
+    // spec-example: smart-mailboxes / listing beside another read
+    func testAListingDoesNotUseTheSharedConnectionForItsTransaction() throws {
+        let reader = try makeReader([Row(id: 1, sender: 1)])
+        XCTAssertEqual(sqlite3_exec(reader.db, "BEGIN", nil, nil, nil), SQLITE_OK)
+        defer { sqlite3_exec(reader.db, "COMMIT", nil, nil, nil) }
+        XCTAssertEqual(try ids(reader, [.text(.from, .contains, "alice")]), [1])
+        XCTAssertEqual(sqlite3_get_autocommit(reader.db), 0, "the shared connection's own transaction is still open")
+    }
+
     /// A value SQLite refuses to bind fails the call; it is not evaluated as NULL.
     // spec-example: smart-mailboxes / value SQLite cannot bind
     func testAValueSQLiteCannotBindFailsTheCall() throws {
         let reader = try makeReader([Row(id: 1, sender: 1)])
-        sqlite3_limit(reader.db, SQLITE_LIMIT_LENGTH, 40)
-        let long = String(repeating: "a", count: 60)
+        // Room for the statement text, not for the value.
+        reader.listingConnectionSetup = { sqlite3_limit($0, SQLITE_LIMIT_LENGTH, 20_000) }
+        let long = String(repeating: "a", count: 30_000)
         XCTAssertThrowsError(try ids(reader, [.text(.from, .contains, long), .text(.from, .contains, "alice")], match: .any)) { error in
             XCTAssertTrue("\(error)".contains("Bind failed"), "\(error)")
         }
@@ -704,8 +732,9 @@ final class SmartMailboxQueryTests: XCTestCase {
             .hasAttachment,
         ]
         // Every decodable row is classified; a match in an undecodable one refuses, which is also "it runs".
-        let none = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [],
-                                                  classified: try reader.mailboxAccountSnapshot().rowIds)
+        let snapshot = try reader.mailboxAccountSnapshot()
+        let none = SmartMailboxExclusionMailboxes(junk: [], trash: [], sent: [], classified: snapshot.rowIds,
+                                                  mailboxURLs: snapshot.urls)
         for kind in kinds {
             do {
                 let page = try reader.smartMailboxMessages(mailbox([kind]), exclusions: none, limit: 1,

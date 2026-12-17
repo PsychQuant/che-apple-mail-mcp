@@ -47,7 +47,7 @@ final class SmartMailboxStoreTests: XCTestCase {
 
     func testUnknownHeaderAndMalformedEntries() throws {
         let unknown = mailbox("A", "a", [["Header": "SenderIsVIP"]])
-        try write([unknown, ["MailboxName": "no id"]], "SyncedSmartMailboxes.plist")
+        try write([unknown], "SyncedSmartMailboxes.plist")
         // No local properties file: unread counts are absent, not an error.
         let listed = try SmartMailboxStore(directory: dir.path).list()
         XCTAssertEqual(listed.count, 1)
@@ -119,6 +119,18 @@ final class SmartMailboxStoreTests: XCTestCase {
         XCTAssertEqual(SmartMailboxStore.defaultDirectory, EnvelopeIndexReader.mailStoragePath + "/MailData")
     }
 
+    /// An unread count that is not a plist integer is no count.
+    // spec-example: smart-mailboxes / plist scalar types
+    func testAnUnreadCountThatIsNotAnIntegerIsAbsent() throws {
+        try write([mailbox("A", "a", [["Header": "subject", "Expression": "x"]]),
+                   mailbox("B", "b", [["Header": "subject", "Expression": "y"]]),
+                   mailbox("C", "c", [["Header": "subject", "Expression": "z"]])], "SyncedSmartMailboxes.plist")
+        try write(["A": ["MailboxUnreadCount": true], "B": ["MailboxUnreadCount": 2.5], "C": ["MailboxUnreadCount": 3]],
+                  "SmartMailboxesLocalProperties.plist")
+        let listed = try SmartMailboxStore(directory: dir.path).list()
+        XCTAssertEqual(listed.map(\.unreadCount), [nil, nil, 3])
+    }
+
     // MARK: - Entries that cannot be told apart or read (#763 fix round 2)
 
     private func listError() -> String {
@@ -148,6 +160,9 @@ final class SmartMailboxStoreTests: XCTestCase {
             let message = listError()
             XCTAssertTrue(message.contains("storeUnreadable"), "\(label): \(message)")
         }
+        // An entry with neither criteria nor children is not shown to be a folder.
+        try write([good, ["MailboxName": "no id"]], "SyncedSmartMailboxes.plist")
+        XCTAssertTrue(listError().contains("storeUnreadable"))
         // Children that are not a list are not skipped either.
         var odd = good; odd["MailboxChildren"] = "none"
         try write([odd], "SyncedSmartMailboxes.plist")

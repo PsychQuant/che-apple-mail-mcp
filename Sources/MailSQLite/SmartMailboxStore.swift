@@ -76,7 +76,13 @@ public struct SmartMailboxStore: Sendable {
                 }
                 result.append(Listed(mailbox: mailbox, unreadCount: unread[mailbox.id], inFolder: inFolder))
             }
-            guard let children = dict["MailboxChildren"] else { continue }
+            guard let children = dict["MailboxChildren"] else {
+                // Neither criteria nor children: not a smart mailbox and not shown to be a folder.
+                guard dict["MailboxCriteria"] != nil else {
+                    throw SmartMailboxError.storeUnreadable("\(Self.syncedFileName) holds an entry that is neither a smart mailbox nor a folder")
+                }
+                continue
+            }
             guard let list = children as? [Any] else {
                 throw SmartMailboxError.storeUnreadable("\(Self.syncedFileName) holds a mailbox whose children are not a list")
             }
@@ -116,7 +122,8 @@ public struct SmartMailboxStore: Sendable {
         }
         var counts: [String: Int] = [:]
         for (id, value) in root {
-            if let count = (value as? [String: Any])?["MailboxUnreadCount"] as? Int { counts[id] = count }
+            // A plist integer only: a boolean or a real is not a count.
+            if let count = SmartMailboxPlistScalar.int((value as? [String: Any])?["MailboxUnreadCount"]) { counts[id] = count }
         }
         return counts
     }

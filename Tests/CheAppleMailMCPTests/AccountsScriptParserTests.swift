@@ -213,3 +213,18 @@ final class AccountsScriptParserTests: XCTestCase {
         XCTAssertEqual(dict["enabled"] as? Bool, true)
     }
 }
+
+/// #763 fix round 3: the strict parser refuses a record it cannot read, an empty one included.
+final class AccountsScriptParserCompleteTests: XCTestCase {
+    private let rs = String(AccountsScriptParser.recordSeparator), us = String(AccountsScriptParser.unitSeparator)
+    private func record(_ name: String) -> String { [name, "\(name)@example.com", "UUID-\(name)", "\(name)@example.com", "true"].joined(separator: us) }
+
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
+    func testAnEmptyRecordBetweenTwoRecordsIsNotSkipped() {
+        XCTAssertEqual(AccountsScriptParser.parseComplete(record("a") + rs + record("b"))?.count, 2)
+        XCTAssertEqual(AccountsScriptParser.parseComplete(record("a") + rs + record("b") + rs)?.count, 2, "one trailing separator ends the list")
+        XCTAssertNil(AccountsScriptParser.parseComplete(record("a") + rs + rs + record("b")), "an empty record in the middle")
+        XCTAssertNil(AccountsScriptParser.parseComplete(rs + record("a")), "an empty first record")
+        XCTAssertNil(AccountsScriptParser.parseComplete(record("a") + rs + rs), "two trailing separators")
+    }
+}

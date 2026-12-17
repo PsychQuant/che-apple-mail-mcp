@@ -217,6 +217,11 @@ struct SmartMailboxMessages {
             switch await resolveAccount(account, roles: roles, reader: reader) {
             case .failure(let why): return .unresolved("account \(account): \(why.text)")
             case .success(let rowIds):
+                // The rows come from a later read of the index than the snapshot: one that is
+                // not in the snapshot has no recorded URL and cannot be rechecked.
+                guard rowIds.values.allSatisfy({ $0.isSubset(of: classified) }) else {
+                    return .unresolved("a mailbox of account \(account) appeared in the Envelope Index while its roles were being established")
+                }
                 for (role, ids) in rowIds { resolved[role, default: []].formUnion(ids) }
             }
         }
