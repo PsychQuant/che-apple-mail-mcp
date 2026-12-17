@@ -149,7 +149,9 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         return state.viewers
     }
 
-    /// The menu item, only when Mail says it is enabled; a state that cannot be read is not "enabled".
+    /// The menu item, once Mail says it is enabled; a state that cannot be read is not "enabled".
+    /// Finding the item and waiting for its state can take seconds, so this comes first: the
+    /// caller then looks at Mail's windows and presses, with nothing read in between.
     private func enabledMenuItem(_ identifier: String) throws -> Node {
         guard let item = wait(5, { self.menuItem(identifier) }) else { throw notFound("the menu item \(identifier)") }
         guard wait(5, { item.bool(kAXEnabledAttribute) }) == true else {
@@ -166,10 +168,11 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         }
         stage = "open the editor"
         let menuItem = plan.target == nil ? Self.newSmartMailboxMenuItem : Self.editSmartMailboxMenuItem
-        // Checked again at the press: a window can have opened since the first look. The item's
-        // state is the last thing read before it is pressed.
-        try plainViewers()
+        // The item is found and seen enabled first. The windows are then looked at once more and
+        // the item is pressed, nothing else read in between: a window can have opened since the
+        // first look, or while the item was looked for.
         let item = try enabledMenuItem(menuItem)
+        try plainViewers()
         menuPressed = true
         item.press()
         // No panel existed before the press (the busy check), so the one that appears is this run's.
@@ -212,6 +215,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         guard button.bool(kAXEnabledAttribute) == true else { throw mismatch("the editor's default button is disabled") }
         // What the editor was opened on can change meanwhile (an iCloud sync); checked last.
         if let reason = beforeConfirm() { throw mismatch("\(reason), so the editor was cancelled before confirming") }
+        // The store check can take long: the limit is checked here and again after the last read.
+        try checkDeadline()
         // The store check takes time: the button is read again from the bound panel, so a panel
         // that closed meanwhile is "no longer open", not a press that seems to have closed it.
         guard let current = panel, let pressable = current.node(kAXDefaultButtonAttribute), pressable.isSame(button) else {
@@ -431,15 +436,33 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         return false
     }
 
+    /// True when every popup of the editor was read and `popup` is not one of them. Choosing a
+    /// field makes Mail rebuild the row; the popup it removed no longer answers, and it has no
+    /// menu left. A reading that fails says nothing, so it is not "gone".
+    private func popupIsGone(_ popup: Node) -> Bool {
+        guard let rows = try? rows(), let panel = try? panelChildren() else { return false }
+        let present = rows.flatMap(\.popups) + panel.filter { $0.role == kAXPopUpButtonRole }.map(\.node)
+        return !present.contains { $0.isSame(popup) }
+    }
+
+    /// The menu this run opened on `popup` is over: the popup shows none, or Mail removed the popup.
+    private func menuIsOver(_ popup: Node) -> Bool { menuIsClosed(popup) || popupIsGone(popup) }
+
     /// Opens the popup's menu and answers its entries. Mail can ignore a press made while the
     /// panel is still sliding open, so it is pressed again, only while no menu is open.
     private func openMenu(_ popup: Node, _ what: String) throws -> [Node] {
+        // A menu this run opened earlier has to be known closed before any popup is pressed:
+        // pressing over an open menu could shut it, or act on another control.
+        closeMenu()
+        guard openMenuOwner == nil else { throw notFound("\(what): a popup menu opened earlier could not be closed") }
         openMenuOwner = popup
         for attempt in 1...3 {
             try checkDeadline()
-            // Pressed again only when the popup was read and shows no menu: a menu that is open
-            // but does not list its entries yet is waited for, not pressed shut.
-            if attempt > 1, !menuIsClosed(popup) { break }
+            // Pressed only when the popup was read and shows no menu, on the first attempt as on
+            // the later ones: a menu that is open but does not list its entries yet is waited
+            // for, not pressed shut. Before the first press the popup gets a moment to answer.
+            let closed = attempt == 1 ? wait(1, { self.menuIsClosed(popup) ? true : nil }) != nil : menuIsClosed(popup)
+            guard closed else { break }
             popup.press()
             let entries = wait(4) { () -> [Node]? in
                 guard case .some(.some(let menu)) = self.menuState(of: popup),
@@ -456,9 +479,9 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         guard let popup = openMenuOwner else { return }
         // The popup is let go only once it was read without a menu; a popup that does not
         // answer keeps its place, so that a later cleanup can still cancel its menu.
-        if wait(0.15, { self.menuIsClosed(popup) ? true : nil }) != nil { openMenuOwner = nil; return }
+        if wait(0.15, { self.menuIsOver(popup) ? true : nil }) != nil { openMenuOwner = nil; return }
         if case .some(.some(let menu)) = menuState(of: popup) { menu.perform(kAXCancelAction) }
-        if wait(3, { self.menuIsClosed(popup) ? true : nil }) != nil { openMenuOwner = nil }
+        if wait(3, { self.menuIsOver(popup) ? true : nil }) != nil { openMenuOwner = nil }
     }
 
     /// Picks the one menu entry named by `item` and waits until the popup shows it. `popup` is
@@ -468,10 +491,18 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     private func choose(_ item: Int, _ what: String, _ popup: () throws -> Node) throws {
         let wanted = names[item - 1]
         var failure: Error = mismatch(what)
+        // What the popup showed before this run touched it. It is chosen again only while it
+        // still shows that; any other value that is not the wanted one is a third value.
+        var original: String?
         for _ in 1...3 {
             let current = try popup()
             // Without the value shown now, "still the old value" could not be told later.
             guard let shown = current.text else { throw notFound("\(what) did not tell its value") }
+            if let original, shown != original {
+                if wanted.contains(shown) { return }
+                throw mismatch("\(what) reads back \"\(shown)\" where it showed \"\(original)\" before it was set")
+            }
+            original = shown
             let entries = try openMenu(current, what)
             // Every title is read once, here; the match and the press both use this reading. An
             // entry that does not tell its title could be the wanted one: not counted as absent.
@@ -519,6 +550,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     /// The interface language: the one group whose probe names all appear in the field menu.
     private func detectLanguage() throws {
         let popup = try control(0, 0, \.popups, "the field popup of the first criterion")
+        // Like every popup this run opens, it has to tell its current value first.
+        guard popup.text != nil else { throw notFound("the field popup of the first criterion did not tell its value") }
         // The titles are read while the menu is open: Mail may drop the entries when it closes.
         let read = try openMenu(popup, "the field popup of the first criterion").map { $0.string(kAXTitleAttribute) }
         closeMenu()
@@ -543,10 +576,17 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     /// Sets a text field and waits until it reads back. Set again, up to 3 times, only while it
     /// still shows its old value (Mail ignored the set); a third value cancels, like a popup.
     private func setText(_ text: String, _ what: String, _ field: () throws -> Node) throws {
+        var original: String?
         for _ in 1...3 {
             try checkDeadline()
             let node = try field()
             guard let before = node.text else { throw notFound("\(what) did not tell its value") }
+            // As for a popup: set again only while the field still shows what it showed at first.
+            if let original, before != original {
+                if before == text { return }
+                throw mismatch("\(what) reads back \"\(before)\" where it showed \"\(original)\" before \"\(text)\" was set")
+            }
+            original = before
             node.set(kAXFocusedAttribute, true)
             node.set(kAXValueAttribute, text)
             // Every look counts: a value that is neither the old one nor the requested one ends
@@ -568,23 +608,29 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     }
 
     private func setCheckbox(_ item: Int, _ on: Bool, _ what: String) throws {
+        let wanted = on ? 1 : 0
+        // The state the box had before this run pressed it. A retry is allowed only while it
+        // still shows that; the mixed state, or any other, is a third one and cancels.
+        var original: Int?
         for _ in 1...3 {
             let box = try checkbox(item, what)
             guard let state = box.int(kAXValueAttribute) else { throw mismatch("\(what) does not tell its state") }
-            if (state == 1) == on { return }
+            if state == wanted { return }
+            if let original, state != original { throw mismatch("\(what) shows the state \(state) after it was pressed") }
+            guard state == 0 || state == 1 else { throw mismatch("\(what) shows the state \(state)") }
+            original = state
             try checkDeadline()
             box.press()
-            // As for a popup: a state that is neither the old one nor the wanted one cancels.
             var third: Int?
             _ = wait(3) { () -> Bool? in
                 guard let value = (try? self.checkbox(item, what))?.int(kAXValueAttribute) else { return nil }
-                if value == (on ? 1 : 0) { return true }
+                if value == wanted { return true }
                 if value != state { third = value; return false }
                 return nil
             }
             if let third { throw mismatch("\(what) shows the state \(third) after it was pressed") }
         }
-        guard try checkbox(item, what).int(kAXValueAttribute) == (on ? 1 : 0) else {
+        guard try checkbox(item, what).int(kAXValueAttribute) == wanted else {
             throw mismatch("\(what) did not take the requested state")
         }
     }
@@ -748,12 +794,18 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
     private func select(_ target: SmartMailboxEditorPlan.Target) throws {
         // "No viewer" has to be read, not assumed, and so does "nothing else is open": a list Mail
         // does not answer for, or one with a window that is not a plain viewer, presses nothing.
-        // This look is the last one before the press, and its answer is the one that is used.
-        let present = try plainViewers()
+        var present = try plainViewers()
+        var newViewerItem: Node?
+        if present.isEmpty {
+            // The item is found and seen enabled first; the windows are then looked at again, and
+            // that look is the last thing before the press. Its answer is the one that is used.
+            let item = try enabledMenuItem(Self.newViewerWindowMenuItem)
+            present = try plainViewers()
+            if present.isEmpty { newViewerItem = item }
+        }
         if let existing = present.first {
             viewerNode = existing
-        } else {
-            let item = try enabledMenuItem(Self.newViewerWindowMenuItem)
+        } else if let item = newViewerItem {
             openedViewer = true
             item.press()
             // The viewer this run opened is the one that appears. Element identity cannot say who
@@ -779,7 +831,8 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
         // A row that does not tell whether it is selected leaves the selection unrecorded.
         let states = rows.map { $0.bool(kAXSelectedAttribute) }
         let selected = rows.indices.filter { states[$0] == true }
-        if !states.contains(nil), selected.count == 1, let label = label(rows[selected[0]]) {
+        // The name comes from the reading already made, where it has one.
+        if !states.contains(nil), selected.count == 1, let label = sidebar.names[selected[0]] ?? label(rows[selected[0]]) {
             recordedRow = (selected[0], label)
             // The new name is accepted at this position afterwards only if the row that was
             // selected is the target: a row directly inside the section with the target's name,

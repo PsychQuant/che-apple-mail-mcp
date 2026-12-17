@@ -1,5 +1,6 @@
 import XCTest
 @testable import CheAppleMailMCP
+@testable import MailSQLite
 
 /// add-smart-mailboxes (#763) tasks 3.3 to 3.5: filling Mail's smart mailbox editor through
 /// the Accessibility API, against a synthetic interface. Nothing here reaches Mail.
@@ -217,18 +218,48 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         XCTAssertFalse(mail.editorOpen)
     }
 
-    /// A reason from the check made immediately before the default button cancels the editor.
+    /// The target is renamed in the store while the editor is open: the check made immediately
+    /// before the default button reads the store, sees it, and the editor is cancelled.
     // spec-example: smart-mailboxes / target changed before confirming
-    func testAChangedTargetCancelsBeforeTheDefaultButton() {
+    func testATargetRenamedInTheStoreCancelsBeforeTheDefaultButton() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("smart763drv-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        func write(_ name: String) throws {
+            let entry = SmartMailboxFixtures.plistEntry(id: "OLD-1", name: name, criteria: [["Header": "subject", "Expression": "old"]])
+            try PropertyListSerialization.data(fromPropertyList: [entry], format: .binary, options: 0)
+                .write(to: dir.appendingPathComponent("SyncedSmartMailboxes.plist"))
+        }
+        try write("Existing")
+        let store = SmartMailboxStore(directory: dir.path)
+        let snapshot = try XCTUnwrap(try store.list().first).mailbox
+
+        // Unchanged store: the default button is pressed.
+        let calm = FakeMailUI()
+        let pressed = run(calm, target: "Existing", beforeConfirm: { SmartMailboxEditor.targetChange(snapshot, in: try? store.list()) })
+        XCTAssertTrue(pressed.confirmed, "\(String(describing: pressed.error))")
+        XCTAssertTrue(calm.log.contains("default"))
+
+        // A sync renames the target while the editor is open.
         let mail = FakeMailUI()
-        var checks = 0
-        let report = run(mail, target: "Existing", beforeConfirm: { checks += 1; return "smart mailbox OLD-1 changed" })
-        XCTAssertEqual(checks, 1)
-        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_MISMATCH: smart mailbox OLD-1 changed"),
+        let report = run(mail, target: "Existing", beforeConfirm: {
+            try? write("Renamed")
+            return SmartMailboxEditor.targetChange(snapshot, in: try? store.list())
+        })
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_MISMATCH: smart mailbox OLD-1 changed in Mail's store"),
                       report.failure.localizedDescription)
         XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
         XCTAssertNil(mail.saved)
         assertClean(report, mail)
+    }
+
+    /// The store check runs past the time limit: that is what is reported, whatever comes after.
+    // spec-example: smart-mailboxes / deadline before confirming
+    func testAStoreCheckThatRunsPastTheLimitIsReportedAsTheLimit() {
+        let mail = FakeMailUI()
+        let report = run(mail, target: "Existing", beforeConfirm: { mail.sleep(200); mail.closeEditorNow(); return nil })
+        XCTAssertFalse(mail.log.contains("default"), "\(mail.log)")
+        XCTAssertTrue(report.failure.localizedDescription.contains("within 90 seconds"), report.failure.localizedDescription)
     }
 
     // MARK: - Deadline and text fields
@@ -420,10 +451,33 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     func testAViewerSeenOnTheLastLookIsUsedNotJoinedByAnother() {
         let mail = FakeMailUI(); mail.hasViewer = false; mail.userViewerAppearsAfterReads = 1
         let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.confirmed, "the update goes through in that viewer: \(String(describing: report.error))")
+        XCTAssertNotNil(mail.saved)
         XCTAssertFalse(mail.log.contains("new viewer"), "\(mail.log)")
         XCTAssertFalse(mail.log.contains("close user viewer"), "\(mail.log)")
         XCTAssertTrue(mail.userViewerOpen)
         XCTAssertTrue(report.uiRestored, "nothing was opened")
+    }
+
+    /// A window that opens while the menu item's state is read is seen before the press.
+    // spec-example: smart-mailboxes / Another Mail window is open
+    func testAWindowThatAppearsWhileTheMenuItemIsReadIsSeenBeforeThePress() {
+        for target in [nil, "Existing"] as [String?] {
+            let mail = FakeMailUI(); mail.composeWindowAppearsOnEnabledRead = true
+            if target != nil { mail.hasViewer = false }
+            assertRefused(run(mail, target: target), mail, "MAIL_BUSY", "1 open window(s)")
+            XCTAssertEqual(mail.log, [], "\(String(describing: target))")
+        }
+    }
+
+    /// The popup opened to recognise the language has to tell its value first, like any popup.
+    // spec-example: smart-mailboxes / unreadable editor controls
+    func testAPopupThatDoesNotTellItsValueIsNotOpenedForTheLanguage() {
+        let mail = FakeMailUI(); mail.popupValuesReadable = false
+        let report = run(mail)
+        XCTAssertEqual(report.stage, "recognise the interface language")
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("cancel menu"), "no menu was opened: \(mail.log)")
     }
 
     /// The last read of the default button runs past the time limit: it is not pressed.
@@ -470,6 +524,45 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     func testACheckboxShowingAThirdStateCancels() {
         let mail = FakeMailUI(); mail.checkboxTransientMixed = true
         assertRefused(run(mail), mail, "UI_MISMATCH", "checkbox")
+    }
+
+    /// A control that kept its old value while it was polled and shows a third one when the
+    /// next attempt looks at it is not operated again: the first value is the one that counts.
+    // spec-example: smart-mailboxes / third value at the next attempt
+    func testAThirdValueSeenAtTheNextAttemptCancels() {
+        let box = FakeMailUI(); box.lateThird = .checkbox
+        assertRefused(run(box), box, "UI_MISMATCH", "checkbox")
+        XCTAssertEqual(box.log.filter { $0 == "press checkbox" }.count, 1, "\(box.log)")
+
+        let name = FakeMailUI(); name.lateThird = .name
+        assertRefused(run(name), name, "UI_MISMATCH", "the name field reads back \"third\"")
+        XCTAssertEqual(name.log.filter { $0 == "set name" }.count, 1, "\(name.log)")
+
+        let popup = FakeMailUI(); popup.lateThird = .popup
+        assertRefused(run(popup), popup, "UI_MISMATCH", "before it was set")
+        XCTAssertEqual(popup.log.filter { $0 == "choose qualifierEndsWith" }.count, 1, "\(popup.log)")
+    }
+
+    /// A menu that could not be closed is not pressed over, by the popup that owns it or another.
+    // spec-example: smart-mailboxes / menu that does not close
+    func testAMenuThatDoesNotCloseIsNotPressedOver() {
+        let mail = FakeMailUI(); mail.menuCancelIgnored = true
+        let report = run(mail)
+        XCTAssertTrue(report.failure.localizedDescription.hasPrefix("UI_NOT_FOUND: "), report.failure.localizedDescription)
+        XCTAssertTrue(report.failure.localizedDescription.contains("could not be closed"), report.failure.localizedDescription)
+        XCTAssertFalse(mail.log.contains("press over open menu"), "\(mail.log)")
+        XCTAssertFalse(mail.log.contains { $0.hasPrefix("choose ") }, "\(mail.log)")
+        XCTAssertNil(mail.saved)
+    }
+
+    /// The selected row's name is taken from the reading of the sidebar already made.
+    // spec-example: smart-mailboxes / selection restored
+    func testTheSelectedRowIsRecordedFromTheSidebarReading() {
+        let mail = FakeMailUI(); mail.selectedLabel = "Other"; mail.smartMailboxRowAnswersOnce = 1
+        let report = run(mail, target: "Existing")
+        XCTAssertTrue(report.confirmed, "\(String(describing: report.error))")
+        XCTAssertEqual(mail.selectedLabel, "Other", "\(mail.log)")
+        XCTAssertTrue(report.uiRestored)
     }
 
     /// The name field keeps another value than the one it was given.
