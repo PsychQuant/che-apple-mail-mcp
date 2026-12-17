@@ -41,6 +41,8 @@ public enum SmartMailboxReadback {
             }
             if now() >= deadline { return .pending }
             sleep(interval)
+            // No read is started after the limit: its result could not be used.
+            if now() > deadline { return .pending }
         }
     }
 

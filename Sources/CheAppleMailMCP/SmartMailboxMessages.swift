@@ -122,6 +122,16 @@ struct SmartMailboxMessages {
                 detail: "the Envelope Index could not be opened, so smart mailbox \(id) was not evaluated and no messages "
                     + "were returned. Reading it needs Full Disk Access; check_fda reports the grant and retries opening the index.")
         }
+        // The listing reads on a connection of its own. Whether that opens is asked here, before
+        // the exclusions: an index that cannot be opened comes first in the order of failures.
+        do { try reader.checkListingConnection() } catch {
+            Diagnostics.emit("list_smart_mailbox_messages: the Envelope Index could not be opened for smart mailbox "
+                + "\(Self.forLog(id)); no messages were returned\n")
+            throw SmartMailboxToolError(
+                code: SmartMailboxToolError.envelopeIndexUnavailable,
+                detail: "\(error.localizedDescription), so smart mailbox \(id) was not evaluated and no messages "
+                    + "were returned. Reading it needs Full Disk Access; check_fda reports the grant and retries opening the index.")
+        }
         let exclusions: SmartMailboxExclusionMailboxes
         switch await resolveExclusions(for: mailbox, reader: reader) {
         case .unresolved(let why):
@@ -225,7 +235,8 @@ struct SmartMailboxMessages {
         var unavailable: Set<Int> = []
         for account in accounts {
             guard mailAccounts.contains(account) else {
-                unavailable.formUnion(snapshot.mailboxes.filter { $0.account == account }.map(\.rowId))
+                // Its `local` rows are On My Mac mailboxes that happen to carry the same id: kept.
+                unavailable.formUnion(snapshot.mailboxes.filter { $0.account == account && $0.scheme != "local" }.map(\.rowId))
                 continue
             }
             switch await resolveAccount(account, roles: roles, snapshot: snapshot) {

@@ -283,6 +283,32 @@ final class SmartMailboxQueryTests: XCTestCase {
         }
     }
 
+    /// A URL that is not valid UTF-8 is not read as its repaired text, NUL or not.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testAMailboxURLThatIsNotValidTextIsNotClassified() throws {
+        // Row 9: "imap://UUID-A/INBOX", then the bytes FF 00 41. Row 10: invalid UTF-8 without a NUL.
+        let reader = try makeReader([Row(id: 1, sender: 1, mailbox: 9)], extraSQL:
+            "INSERT INTO mailboxes (ROWID, url) VALUES (9, CAST(x'696d61703a2f2f555549442d412f494e424f58ff0041' AS TEXT));"
+            + "INSERT INTO mailboxes (ROWID, url) VALUES (10, CAST(x'696d61703a2f2f555549442d412f58ff' AS TEXT));")
+        let snapshot = try reader.mailboxAccountSnapshot()
+        XCTAssertFalse(snapshot.rowIds.contains(9))
+        XCTAssertFalse(snapshot.rowIds.contains(10), "invalid UTF-8 without a NUL")
+    }
+
+    /// The URL is compared as stored: another spelling of the same characters is another URL.
+    // spec-example: smart-mailboxes / classified mailbox changed
+    func testAClassifiedURLIsComparedScalarByScalar() throws {
+        // Row 9 holds ".../Caf" + U+00E9; it was classified as ".../Cafe" + U+0301.
+        let reader = try makeReader([Row(id: 1, sender: 1)], mailboxes: [(9, "imap://UUID-A/Caf\u{E9}")])
+        var urls = Self.urls; urls[9] = "imap://UUID-A/Cafe\u{301}"
+        let exclusions = SmartMailboxExclusionMailboxes(junk: [Self.junk], trash: [Self.trash], sent: [Self.sent],
+                                                        classified: [Self.inbox, 9], mailboxURLs: urls)
+        XCTAssertThrowsError(try reader.smartMailboxMessages(mailbox([.text(.from, .contains, "alice")]), exclusions: exclusions,
+                                                             limit: 10, now: Self.now, calendar: Self.calendar)) { error in
+            XCTAssertEqual(error as? SmartMailboxMailboxesChangedError, SmartMailboxMailboxesChangedError(count: 1))
+        }
+    }
+
     /// The index cannot be opened for the listing: that is the index being unavailable, not a query error.
     // spec-example: smart-mailboxes / listing beside another read
     func testAnIndexThatCannotBeOpenedForTheListingIsUnavailable() throws {

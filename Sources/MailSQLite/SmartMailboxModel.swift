@@ -408,6 +408,8 @@ extension SmartMailbox {
         var wrappers: [[String: Any]] = []
         var others: [[String: Any]] = []
         var sawJunkExclusion = false
+        // Every entry that presents itself as the user-criteria wrapper, well-formed or not.
+        let namedWrappers = outer.filter { $0["Header"] as? String == "Compound" && $0["Name"] as? String == userCriteriaName }.count
         for item in outer {
             switch item["Header"] as? String {
             // Each exclusion counts once: a second one is not part of the shape Mail writes.
@@ -433,7 +435,7 @@ extension SmartMailbox {
         let userItems: [Any]
         let standardShape: Bool
         let malformed: [Any] = Array(repeating: NSNull(), count: malformedOuter)
-        if wrappers.count == 1, let wrapper = wrappers.first {
+        if wrappers.count == 1, namedWrappers == 1, let wrapper = wrappers.first {
             match = (SmartMailboxPlistScalar.bool(wrapper["AllCriteriaMustBeSatisfied"]) == false) ? .any : .all
             // Outer entries that are neither an exclusion nor the wrapper are listed after the
             // user criteria, so the listing shows everything that limits membership.

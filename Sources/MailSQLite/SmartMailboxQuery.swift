@@ -67,6 +67,8 @@ public struct SmartMailboxIndexSnapshot: Sendable {
     public struct Mailbox: Sendable {
         public let rowId: Int
         public let account: String
+        /// The URL scheme of the row; `local` for the On My Mac store.
+        public let scheme: String
         public let path: String
         public let components: [String]
     }
@@ -341,13 +343,7 @@ extension EnvelopeIndexReader {
         // connection opened for this call: the reader's own connection is shared by the
         // server's concurrent requests, and a transaction on it would fail a second listing
         // and take other reads into this one's snapshot.
-        var opened: OpaquePointer?
-        guard sqlite3_open_v2(databasePath, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = opened else {
-            let why = opened.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
-            sqlite3_close(opened)
-            throw SmartMailboxIndexUnavailableError(reason: why)
-        }
+        let db = try openListingConnection()
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, Self.busyTimeoutMilliseconds)
         // The draft-status expression calls a function the reader registers per connection.
@@ -437,6 +433,24 @@ extension EnvelopeIndexReader {
         return Int(sqlite3_column_int64(stmt, 0))
     }
 
+    /// A read-only connection of the listing's own to the file the reader was opened on.
+    private func openListingConnection() throws -> OpaquePointer {
+        var opened: OpaquePointer?
+        guard sqlite3_open_v2(databasePath, &opened, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db = opened else {
+            let why = opened.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
+            sqlite3_close(opened)
+            throw SmartMailboxIndexUnavailableError(reason: why)
+        }
+        return db
+    }
+
+    /// Whether the listing can open its connection, asked before anything else is established,
+    /// so that an index that cannot be opened is reported as that and not as a later failure.
+    public func checkListingConnection() throws {
+        sqlite3_close(try openListingConnection())
+    }
+
     /// Binds every parameter and checks each result: a parameter SQLite refused would stay
     /// NULL, and the statement would then run as another query.
     private func bind(_ bindings: [SmartMailboxBinding], to stmt: OpaquePointer?) throws {
@@ -470,8 +484,11 @@ extension EnvelopeIndexReader {
         return exclusions.allClassified.filter { rowId in
             guard let url = current[rowId], MailboxURL.decode(url) != nil else { return true }
             // A row without a recorded URL was not part of the read the roles were established
-            // on, so nothing says it is the mailbox it was taken for.
-            return exclusions.mailboxURLs[rowId] != url
+            // on, so nothing says it is the mailbox it was taken for. The URL is compared as it
+            // is stored, code unit by code unit: `String ==` would take another spelling of the
+            // same characters for the same URL.
+            guard let recorded = exclusions.mailboxURLs[rowId] else { return true }
+            return !recorded.utf8.elementsEqual(url.utf8)
         }.count
     }
 
@@ -487,18 +504,21 @@ extension EnvelopeIndexReader {
             schemes[row.url.accountUUID, default: []].insert(row.url.scheme)
             rowIds.insert(row.rowId)
             urls[row.rowId] = row.raw
-            mailboxes.append(.init(rowId: row.rowId, account: row.url.accountUUID, path: row.url.mailboxPath,
+            mailboxes.append(.init(rowId: row.rowId, account: row.url.accountUUID, scheme: row.url.scheme, path: row.url.mailboxPath,
                                    components: row.url.pathComponents))
         }
         return SmartMailboxIndexSnapshot(schemes: schemes, rowIds: rowIds, urls: urls, mailboxes: mailboxes)
     }
 
-    /// The whole text of a column, or nil when it holds a NUL: `String(cString:)` would stop at
-    /// the NUL, and two different values would then read as the same text.
+    /// The whole text of a column, or nil when its bytes hold a NUL or are not valid UTF-8.
+    /// Decoding leniently would stop at the NUL and repair the invalid bytes, and two different
+    /// stored values could then read as the same text.
     static func wholeText(_ stmt: OpaquePointer?, _ column: Int32) -> String? {
         guard let bytes = sqlite3_column_text(stmt, column) else { return "" }
-        let text = String(cString: bytes)
-        return text.utf8.count == Int(sqlite3_column_bytes(stmt, column)) ? text : nil
+        let count = Int(sqlite3_column_bytes(stmt, column))
+        let buffer = UnsafeBufferPointer(start: bytes, count: count)
+        guard !buffer.contains(0) else { return nil }
+        return String(validating: buffer, as: UTF8.self)
     }
 
     private func decodedMailboxRows() throws -> [(rowId: Int, url: MailboxURL, raw: String)] {

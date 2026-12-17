@@ -454,6 +454,15 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertEqual(two.criteria, [.raw(header: "Compound", qualifier: nil, expression: "user criteria"),
                                       .raw(header: "Compound", qualifier: nil, expression: "user criteria")])
 
+        // A well-formed wrapper beside a namesake with a mistyped flag is not opened either.
+        var mistyped = wrapper(true, "b"); mistyped["AllCriteriaMustBeSatisfied"] = 1
+        let beside = try XCTUnwrap(SmartMailbox.fromPlist(try fromDisk([
+            "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+            "MailboxCriteria": [junk, wrapper(true, "a"), mistyped]])))
+        XCTAssertFalse(beside.editable)
+        XCTAssertEqual(beside.criteria, [.raw(header: "Compound", qualifier: nil, expression: "user criteria"),
+                                         .raw(header: "Compound", qualifier: nil, expression: "user criteria")])
+
         // Criteria that are not a list are one entry that cannot be read, not "no criteria".
         let odd = try XCTUnwrap(SmartMailbox.fromPlist(["MailboxID": "X", "MailboxName": "n", "MailboxCriteria": "oops"]))
         XCTAssertFalse(odd.editable)

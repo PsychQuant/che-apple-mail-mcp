@@ -169,4 +169,19 @@ final class SmartMailboxReadbackTests: XCTestCase {
             locate: { $0.first }, now: { clock }, sleep: { clock.addTimeInterval($0) })
         XCTAssertEqual(prompt, .verified(id: "A"))
     }
+
+    /// No read is started once the limit has passed.
+    // spec-example: smart-mailboxes / read-back outcomes
+    func testNoReadIsStartedAfterTheLimit() throws {
+        let definition = try SmartMailboxDefinition.parse([
+            "name": "n", "match": "all", "criteria": [["field": "subject", "qualifier": "contains", "value": "x"]]])
+        var clock = Date(timeIntervalSince1970: 1_800_000_000)
+        var reads = 0
+        let outcome = SmartMailboxReadback.poll(
+            requested: definition,
+            read: { reads += 1; clock.addTimeInterval(4.9); return [] },
+            locate: { $0.first }, now: { clock }, sleep: { clock.addTimeInterval($0) })
+        XCTAssertEqual(outcome, .pending)
+        XCTAssertEqual(reads, 1, "the second read would start at 5.15 seconds")
+    }
 }

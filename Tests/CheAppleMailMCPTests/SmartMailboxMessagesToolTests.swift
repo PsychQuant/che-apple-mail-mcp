@@ -369,6 +369,32 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertTrue(message.contains("changed or disappeared"), message)
     }
 
+    /// The index that cannot be opened for the listing comes before an exclusion that cannot be
+    /// established, in the order the failures are listed.
+    // spec-example: smart-mailboxes / listing beside another read
+    func testAnIndexThatCannotBeOpenedIsReportedBeforeUnresolvedExclusions() async throws {
+        let mail = await installMail()
+        mail.accountsReply = nil
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
+        try FileManager.default.removeItem(atPath: lastIndex)
+        let message = await callError(server, ["id": .string("A")])
+        XCTAssertTrue(message.hasPrefix("ENVELOPE_INDEX_UNAVAILABLE: "), message)
+        XCTAssertEqual(mail.total, 0, "Mail is not asked before the index is known to open")
+    }
+
+    /// An On My Mac mailbox is kept even when its id is shared with rows of an account Mail no longer lists.
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
+    func testALocalMailboxUnderAnUnlistedAccountIdIsKept() async throws {
+        _ = await installMail()
+        let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])], extraSQL:
+            "INSERT INTO mailboxes (ROWID, url) VALUES (8, 'local://UUID-R/Recovered');"
+            + "INSERT INTO subjects VALUES (19, 's19');"
+            + "INSERT INTO messages (ROWID, sender, subject, date_received, mailbox) VALUES (19, 1, 19, 1794000000, 8);")
+        let result = try await call(server, ["id": .string("A")])
+        // 16 (UUID-R's remote inbox) stays out; 19 (the local row under the same id) is listed.
+        XCTAssertEqual((result["messages"] as? [[String: Any]])?.compactMap { $0["id"] as? String }, ["10", "19", "15", "17"])
+    }
+
     /// An id written to the log carries no control characters and is cut short.
     // spec-example: smart-mailboxes / id in the diagnostics log
     func testAnIdIsWrittenToTheLogWithoutControlCharacters() {
