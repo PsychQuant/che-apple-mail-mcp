@@ -7,6 +7,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Smart mailboxes: list them, list their messages, create and replace them**
+  ([#763](https://github.com/PsychQuant/che-apple-mail-mcp/issues/763)).
+  Mail's AppleScript has no smart mailboxes and the Envelope Index has no rows
+  for them; they exist only in Mail's `SyncedSmartMailboxes.plist` and in
+  Mail's window. Four tools (65 in total):
+  - `list_smart_mailboxes` reads the plist directly (Full Disk Access) and
+    returns each definition. Criteria outside the supported mapping are listed
+    raw with `editable: false`.
+  - `list_smart_mailbox_messages` evaluates a definition as an Envelope Index
+    query and never opens or selects anything in Mail. A smart mailbox it
+    cannot evaluate (an `entire_message` criterion, a raw criterion, a
+    non-standard shape) fails with `SMART_MAILBOX_NOT_EVALUABLE` naming every
+    such criterion, and returns no messages.
+    It can list more messages than Mail shows: drafts, and Gmail messages that
+    are sent mail only by label
+    ([#802](https://github.com/PsychQuant/che-apple-mail-mcp/issues/802)).
+  - `create_smart_mailbox` and `update_smart_mailbox` fill Mail's own smart
+    mailbox editor through Accessibility. Mail stays in the background when another
+    app is in front: its editor opens, its menus flash, and it closes again,
+    about 4 to 17 s for one to eight criteria in live runs. Mail does not quit,
+    and the plist is never written directly. They need Accessibility and Full
+    Disk Access, not Automation. Nine criterion fields are
+    supported, a closed list: `from`, `any_recipient`, `subject`,
+    `entire_message`, `date_received`, `date_last_viewed` (only "in the last
+    N days or weeks"), `flagged`, `read_status`, `has_attachment`. Menu entries
+    are chosen by the names Mail's own localization tables give for the
+    interface language, never by position. Every control is read back before
+    the editor is confirmed, and any difference cancels the editor.
+    `update_smart_mailbox` replaces the whole definition, and refuses a target
+    that holds a criterion it cannot write, or whose name another smart
+    mailbox shares, or that sits inside a smart mailbox folder
+    (`list_smart_mailboxes` shows `in_folder: true`).
+  - Both writing tools refuse with `MAIL_BUSY`, before anything is
+    pressed, when Mail has an open window that is not a plain viewer window: a
+    message being written, a message window, settings, or a viewer carrying a
+    sheet. They send no keyboard events and do not use the pointer or the
+    clipboard. Their time limit still cancels the editor and puts Mail's window
+    back.
+  - After confirming, the plist is read back for up to 5 seconds. The result's
+    `verified` is `true`, `false` with a `diff`, or `"pending"` when the store
+    did not show the change in time. Nothing is deleted, reverted or retried
+    in any case; after `"pending"`, check `list_smart_mailboxes` before calling
+    again.
+  - What cannot be read is not guessed. A plist entry that is not a criterion
+    is listed raw and makes the smart mailbox read-only; a stored definition
+    in a non-standard shape is never reported as verified.
+    `list_smart_mailbox_messages` fails with
+    `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` when a matching message sits in a
+    mailbox whose junk, trash or sent role could not be established, and when
+    Mail's account list has a record that cannot be read.
+  - The writing tools act only on the viewer window and the editor panel they
+    bound themselves, treat a window Mail does not answer for as unknown, and
+    read the target again immediately before confirming: a target that
+    changed, disappeared or gained a namesake cancels the editor. They run one
+    at a time, refuse an explicit null instead of reading it as omitted, and
+    refuse an interface language that Mail's tables name incompletely. When
+    the editor is not seen to close, a store that holds the request is a
+    success (with `panel_left_open: true` if the editor then stayed open) and
+    a store that holds anything else is an error naming the difference.
+  - Second round of the same kind. The plist reader accepts an exclusion or
+    the user-criteria wrapper only in the exact shape Mail writes, and tells
+    plist booleans from numbers; the store is refused when two entries share
+    an id or an entry cannot be read as a mailbox. The message listing reads
+    in one transaction and fails when a mailbox it classified has changed or
+    a matching message has no mailbox. The editor driver finds its panel by
+    element identity, reads "no viewer window" before opening one, takes
+    none of two viewers that appear together, and stops when a control, a
+    title or the sidebar section does not answer. After a create that ended
+    without its entry showing, another create of that name fails with
+    `SMART_MAILBOX_WRITE_UNCONFIRMED` until Mail's store shows it.
+  - Third round. The message listing opens a connection of its own for its
+    transaction (the shared one failed a second listing running beside it),
+    and every excluded mailbox row has to carry the URL it was classified
+    with. The editor driver checks Mail's windows again immediately before
+    each press that opens something, presses a menu item only when Mail says
+    it is enabled, reads menu titles once, and treats a third value in a
+    popup like one in a text field. The spec now names, as a closed list, the
+    limits this version accepts.
+  - Fourth round. The exclusion roles are established on one read of the
+    index, the one whose URLs are checked again; the editor driver acts on its
+    last look at Mail's windows, reads the sidebar once, presses a popup entry
+    only when it says it is enabled, and checks its time limit after the last
+    read before the default button.
+  - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
+    most of a large mail store can keep Mail busy for minutes when such a smart
+    mailbox is changed repeatedly (seen at about 100,000 messages).
+  - Changes sync through iCloud to the user's other devices. The two writing
+    tools were verified on macOS 27 / Mail V10 only: the editor's add and
+    remove buttons are found by nib identifiers that another Mail version may
+    renumber, in which case the tools stop and cancel instead of guessing.
+    There is no delete tool.
+
 ## [5.0.0] - 2026-11-23
 
 ### Fixed

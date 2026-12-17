@@ -5,7 +5,7 @@
 [![Swift](https://img.shields.io/badge/Swift-5.9-orange.svg)](https://swift.org/)
 [![MCP](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io/)
 
-**The most comprehensive Apple Mail MCP server** - 61 tools with SQLite-powered millisecond search across 250K+ emails.
+**The most comprehensive Apple Mail MCP server** - 65 tools with SQLite-powered millisecond search across 250K+ emails.
 
 An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mail keeps on this Mac, and the mailboxes on your mail servers. It does not always go through the Mail app:
 
@@ -23,7 +23,7 @@ An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mai
 
 | Feature | Other MCPs | che-apple-mail-mcp |
 |---------|------------|-------------------|
-| Total Tools | ~20 | **61** |
+| Total Tools | ~20 | **65** |
 | Language | Python | **Swift (Native)** |
 | Search Speed | Seconds (AppleScript) | **Milliseconds (SQLite)** |
 | Search Fields | Subject/Sender | **Subject/Sender/Recipient/Date** |
@@ -101,7 +101,7 @@ you these are missing (#353):
 
 | Shipped by the plugin | Present with MCP-only |
 |---|---|
-| All 61 MCP tools | ✅ yes |
+| All 65 MCP tools | ✅ yes |
 | `/archive-mail` + `-migrate` / `-rebuild-threads` / `-repair-synthetic-ids` / `-view` | ❌ the archiving SOP does not exist |
 | `rules/compose-wrapper-free.md` — what the cite-block was, and what a refused compose call means | ⚠️ background: since [#304](https://github.com/PsychQuant/che-apple-mail-mcp/issues/304) the known body-injection trigger has been removed; this rule explains the reported upstream regression FB11734014 and current refusal recipes |
 | `rules/confirmation-triggers.md`, `rules/false-positive-detection.md` | ❌ no confirmation discipline on destructive operations |
@@ -169,7 +169,7 @@ For full details see [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
-## All 61 Tools
+## All 65 Tools
 
 ### Compose signatures
 
@@ -306,6 +306,18 @@ reply_email(
 | Tool | Description |
 |------|-------------|
 | `list_vip_senders` | List VIP senders |
+
+</details>
+
+<details>
+<summary><b>Smart Mailboxes (4)</b></summary>
+
+| Tool | Description |
+|------|-------------|
+| `list_smart_mailboxes` | List smart mailboxes (including those in smart mailbox folders) from Mail's `SyncedSmartMailboxes.plist`; needs Full Disk Access. Criteria outside the supported mapping are listed raw with `editable: false` |
+| `list_smart_mailbox_messages` | List the messages in a smart mailbox by evaluating its definition against the Envelope Index (needs Full Disk Access; Automation is used only to ask Mail which mailboxes are junk, trash and sent). It never opens or selects anything in Mail. It can list more messages than Mail shows: drafts, and Gmail messages that are sent mail only by label (#802). A smart mailbox it cannot evaluate fails with a named error and returns no messages: `SMART_MAILBOX_NOT_EVALUABLE` (a criterion other than from, any_recipient, subject, date_received, date_last_viewed, flagged, read_status, has_attachment; every such criterion is named), `ENVELOPE_INDEX_UNAVAILABLE`, or `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` (Mail did not establish the junk / trash / sent mailboxes, or a matching message is in a mailbox whose role could not be established) |
+| `create_smart_mailbox` | Create a smart mailbox by filling Mail's own editor through Accessibility. Mail stays in the background when another app is in front; its editor opens and closes by itself, about 4 to 17 s for one to eight criteria. Mail does not quit, and its plist is never written directly. Needs Accessibility and Full Disk Access; Mail must be running. Nine criterion fields (closed list): `from`, `any_recipient`, `subject`, `entire_message` (contains, does_not_contain, begins_with, ends_with, is_equal_to); `date_received`, `date_last_viewed` (in_last N days or weeks); `flagged`; `read_status`; `has_attachment`. Every control is read back before the editor is confirmed, and any difference cancels it. The result's `verified` is `true` (the stored definition equals the request), `false` with a `diff` (kept, never deleted), or `"pending"` (Mail's store did not show it within 5 seconds: check `list_smart_mailboxes` before calling again). Writes run one at a time, and an explicit null counts as a value. After a create that ended without the smart mailbox showing in Mail's store, another create of that name fails with `SMART_MAILBOX_WRITE_UNCONFIRMED` until the store shows it. The new smart mailbox syncs through iCloud to your other devices. Verified on macOS 27 / Mail V10 only. There is no delete tool |
+| `update_smart_mailbox` | Replace the whole definition of an existing smart mailbox (`id` from `list_smart_mailboxes`) through the same editor: name, match, both include options and every criterion. A single criterion cannot be added or removed in place. Mail also selects the smart mailbox in its sidebar (opening a viewer window and expanding the Smart Mailboxes section when needed) and puts the window back afterwards. Refused before Mail is touched: `SMART_MAILBOX_NOT_FOUND`, `SMART_MAILBOX_NAME_AMBIGUOUS` (another smart mailbox, inside a folder or not, shares the target's name), `SMART_MAILBOX_NOT_EDITABLE` (the target holds a criterion listed with `editable: false`, which replacing would drop, or it sits inside a smart mailbox folder, `in_folder: true`). Same permissions, criteria, `verified` result, iCloud sync and verified versions as `create_smart_mailbox` |
 
 </details>
 
@@ -616,6 +628,10 @@ Most read tools prefer Apple Mail's local Envelope Index (SQLite) and on-disk `.
 | `list_attachments` | ✓ | ✓ on any error |
 | `save_attachment` | ✓ | ✓ on extraction errors; destination errors are terminal ([#402](https://github.com/PsychQuant/che-apple-mail-mcp/issues/402)) |
 | `get_email_metadata` | ✓ | ✓ on any error (since [#71](https://github.com/PsychQuant/che-apple-mail-mcp/issues/71)) |
+| `list_smart_mailboxes` | ✓ (Mail's `SyncedSmartMailboxes.plist`, not the index) | none: Mail's AppleScript has no smart mailboxes; an unreadable store is `SMART_MAILBOX_STORE_UNREADABLE` |
+| `list_smart_mailbox_messages` | ✓ (the definition as an Envelope Index query) | none: a smart mailbox that cannot be evaluated fails with a named error. Short AppleScript questions only establish which mailboxes are junk, trash and sent |
+
+`create_smart_mailbox` and `update_smart_mailbox` are writes, so they go through Mail: they fill Mail's own smart mailbox editor through Accessibility (Mail stays in the background when another app is in front; the editor is visible while it is filled) and never write the plist. In live runs an update took about 4 to 17 s for one to eight criteria on macOS 27 / Mail V10, the only versions these two tools were verified on; the change syncs through iCloud. They refuse with `MAIL_BUSY` while Mail has an open window that is not a plain viewer window (a message being written, a message window, settings, or a sheet), and they send no keyboard events. Afterwards they read the plist back directly to report `verified`.
 
 `classify_emails` uses the Envelope Index to locate each message but reads its source through AppleScript on purpose: the preview, the refresh before a move and the final native comparison must use the same representation as Mail's own `source` (a sanctioned exception in `.claude/rules/r-must-direct-db.md`, #356). A batch of up to 200 such reads has not been measured; use smaller batches for slow sources.
 
@@ -631,7 +647,7 @@ The fast path requires:
 
 ### EWS / Exchange accounts intentionally bypass the fast path
 
-Exchange (EWS) accounts in Apple Mail **do not materialize `.emlx` files** — message bodies live on the server and are fetched on demand. For these accounts, all 8 read tools (including `get_email_metadata` since [#71](https://github.com/PsychQuant/che-apple-mail-mcp/issues/71)) transparently degrade to AppleScript IPC (which is correct but slower). Symptoms:
+Exchange (EWS) accounts in Apple Mail **do not materialize `.emlx` files** — message bodies live on the server and are fetched on demand. For these accounts, the 8 message read tools above (including `get_email_metadata` since [#71](https://github.com/PsychQuant/che-apple-mail-mcp/issues/71)) transparently degrade to AppleScript IPC (which is correct but slower). Symptoms:
 
 - A bulk fetch of 500 EWS messages will be noticeably slower than 500 IMAP/Gmail messages
 - This is **not a bug** — it's an Apple Mail storage architecture constraint (see [#9](https://github.com/PsychQuant/che-apple-mail-mcp/issues/9))
