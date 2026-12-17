@@ -366,7 +366,7 @@ code:
 ---
 ### Requirement: List the messages of a smart mailbox
 
-`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. A text value SHALL match literally: `%`, `_` and the escape character in it SHALL each be escaped as a Unicode scalar, so that one followed by a combining mark is still escaped. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so.
+`list_smart_mailbox_messages` SHALL take an `id` and an optional `limit` (default 50, maximum 500) and SHALL return `messages`, `truncated` and `evaluation`, whose only value is `"sqlite"`. It SHALL evaluate the smart mailbox as an Envelope Index query and SHALL NOT open, select or change anything in Mail's windows. A smart mailbox is evaluable when it has the standard shape and every criterion is one of `from`, `any_recipient`, `subject`, `date_received`, `date_last_viewed`, `flagged`, `read_status`, `has_attachment` with a qualifier this capability supports. The query SHALL apply the junk exclusion always, the trash exclusion unless `include_trash` is true, and the sent exclusion unless `include_sent` is true. The translation SHALL NOT substitute `contains` for a qualifier it does not recognize. A text value SHALL match literally: `%`, `_` and the escape character in it SHALL each be escaped as a Unicode scalar, so that one followed by a combining mark is still escaped. The exclusions go by the mailbox a message is in, so the result can hold messages Mail does not show in that smart mailbox (observed: drafts, and Gmail messages that are sent mail only by their label); the tool description SHALL say so. Every mailbox of an account that the Envelope Index holds and Mail's account list does not SHALL be excluded, because Mail does not show the messages of an account it no longer has; the tool description SHALL say so. Mailboxes of the On My Mac store, which is not an account in Mail's list, SHALL be kept. An empty account list SHALL NOT be read as Mail having no accounts: like a list that cannot be read, it is not established and the call fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`.
 
 The call SHALL fail, returning no messages, with the first of these that applies, checked in this order:
 
@@ -433,9 +433,24 @@ The call SHALL fail, returning no messages, with the first of these that applies
 | `%` followed by U+0301 | `x` U+0301 `y`; `a%` U+0301 `b`; `a_` U+0301 `b` | only `a%` U+0301 `b` |
 | `_` followed by U+0301 | the same three | only `a_` U+0301 `b` |
 
+#### Scenario: Account Mail no longer lists
+
+- **WHEN** the Envelope Index holds mailboxes of an account that Mail's account list does not contain, and a message in one of them matches the criteria
+- **THEN** that message is not returned, and a matching message in the On My Mac store is returned
+
+##### Example: accounts Mail no longer lists
+
+| Mail's account list | matching message in | Outcome |
+| ------------------- | ------------------- | ------- |
+| lists the other accounts only | the inbox of an indexed account the list lacks | left out |
+| lists the other accounts only | the Outbox of the On My Mac store | returned |
+| cannot be read | any mailbox | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| empty | any mailbox | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+| has a record with an empty account name | any mailbox | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` |
+
 
 <!-- @trace
-source: idd-763-fix1
+source: idd-763-fix1-accounts
 updated: 2026-12-17
 code:
   - .spectra.yaml

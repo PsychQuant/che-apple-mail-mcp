@@ -190,6 +190,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
 
     // MARK: - SQLite path
 
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
     func testATranslatableMailboxWithResolvedExclusionsIsEvaluatedInSQLite() async throws {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
@@ -340,6 +341,7 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
         XCTAssertEqual(mail.other.count, 0)
     }
 
+    // spec-example: smart-mailboxes / accounts Mail no longer lists
     func testAFailedOrEmptyAccountListIsUnresolved() async throws {
         let mail = await installMail()
         let server = try await makeServer([mailbox("A", "From alice", criteria: [fromAlice])])
