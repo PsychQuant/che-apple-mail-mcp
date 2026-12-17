@@ -372,4 +372,101 @@ final class SmartMailboxCriterionTests: XCTestCase {
         XCTAssertNil(SmartMailbox.fromPlist(["MailboxID": "X"]))
         XCTAssertNil(SmartMailbox.fromPlist(["MailboxID": "", "MailboxName": "n"]))
     }
+
+    // MARK: - Strict plist shapes (#763 fix round 2)
+
+    /// A value as Mail's plist gives it: numbers and booleans come back as NSNumber.
+    private func fromDisk(_ value: [String: Any]) throws -> [String: Any] {
+        let data = try PropertyListSerialization.data(fromPropertyList: value, format: .binary, options: 0)
+        return try XCTUnwrap(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+    }
+
+    private func stored(outer: [[String: Any]], user: [[String: Any]], wrapper extra: [String: Any] = [:]) throws -> SmartMailbox {
+        var wrapper: [String: Any] = ["Header": "Compound", "Name": "user criteria",
+                                      "AllCriteriaMustBeSatisfied": true, "Criteria": user]
+        for (key, value) in extra { wrapper[key] = value }
+        return try XCTUnwrap(SmartMailbox.fromPlist(try fromDisk([
+            "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+            "MailboxCriteria": outer + [wrapper],
+        ])))
+    }
+
+    // spec-example: smart-mailboxes / exclusion and wrapper shapes
+    func testAnExclusionOrWrapperOutsideTheShapeMailWritesIsNotStandard() throws {
+        let from: [String: Any] = ["Header": "from", "Expression": "x", "CriterionUniqueId": "C-1"]
+        let junk: [String: Any] = ["Header": "NotInJunkMailbox", "CriterionUniqueId": "J-1", "Name": "junk"]
+
+        // The shape Mail writes, ids and names included, is standard.
+        let real = try stored(outer: [junk, ["Header": "NotInTrashMailbox", "CriterionUniqueId": "T-1", "Name": "trash"],
+                                      ["Header": "NotInASpecialMailbox", "SpecialMailboxType": 3, "Name": "sent"]], user: [from])
+        XCTAssertTrue(real.editable)
+        XCTAssertTrue(real.standardShape)
+        XCTAssertEqual(real.criteria, [.editable(.text(.from, .contains, "x"))])
+        XCTAssertFalse(real.includeTrash)
+        XCTAssertFalse(real.includeSent)
+
+        // A junk exclusion carrying a field Mail does not write is listed, not consumed.
+        var odd = junk; odd["Qualifier"] = 5
+        let a = try stored(outer: [odd], user: [from])
+        XCTAssertFalse(a.editable)
+        XCTAssertFalse(a.standardShape)
+        XCTAssertEqual(a.criteria, [.editable(.text(.from, .contains, "x")),
+                                    .raw(header: "NotInJunkMailbox", qualifier: nil, expression: nil)])
+
+        // So is a trash exclusion with an expression: it does not switch include_trash off.
+        let b = try stored(outer: [junk, ["Header": "NotInTrashMailbox", "Expression": "x"]], user: [from])
+        XCTAssertFalse(b.editable)
+        XCTAssertTrue(b.includeTrash)
+        XCTAssertTrue(b.criteria.contains(.raw(header: "NotInTrashMailbox", qualifier: nil, expression: "x")), "\(b.criteria)")
+
+        // A wrapper flag that is a number, not a boolean, is not the standard shape.
+        let c = try stored(outer: [junk], user: [from], wrapper: ["AllCriteriaMustBeSatisfied": 1])
+        XCTAssertFalse(c.editable)
+        XCTAssertFalse(c.standardShape)
+
+        // A wrapper with a field Mail does not write is listed as an outer entry.
+        let d = try stored(outer: [junk], user: [from], wrapper: ["Expression": "x"])
+        XCTAssertFalse(d.editable)
+    }
+
+    // spec-example: smart-mailboxes / plist scalar types
+    func testANumberIsNotABooleanAndABooleanIsNotANumber() throws {
+        let days: [String: Any] = ["Header": "DateReceived", "Qualifier": "IsLessThan", "Expression": "7",
+                                   "DateIsRelative": true, "DateUnitType": 1]
+        XCTAssertEqual(SmartMailboxCriterion.fromPlist(try fromDisk(days)), .inLast(.dateReceived, amount: 7, unit: .days))
+
+        var booleanUnit = days; booleanUnit["DateUnitType"] = true
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(try fromDisk(booleanUnit)), "true is not unit 1")
+        var numericFlag = days; numericFlag["DateIsRelative"] = 1
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(try fromDisk(numericFlag)), "1 is not true")
+        var realUnit = days; realUnit["DateUnitType"] = 1.5
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(try fromDisk(realUnit)))
+
+        // A criterion with a field outside its calibrated shape is not editable.
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "from", "Expression": "x", "DateUnitType": 1]))
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "ContainsAttachments", "Other": "x"]))
+        XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "from", "Expression": "x", "CriterionUniqueId": 7]))
+        XCTAssertEqual(SmartMailboxCriterion.fromPlist(["Header": "from", "Expression": "x", "CriterionUniqueId": "C"]),
+                       .text(.from, .contains, "x"))
+
+        // The outer all-must-match flag: a number is not the boolean the standard shape has.
+        let box = try XCTUnwrap(SmartMailbox.fromPlist(try fromDisk([
+            "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": 1,
+            "MailboxCriteria": [["Header": "NotInJunkMailbox"],
+                                ["Header": "Compound", "Name": "user criteria", "AllCriteriaMustBeSatisfied": true,
+                                 "Criteria": [["Header": "from", "Expression": "x"]]]],
+        ])))
+        XCTAssertFalse(box.editable)
+    }
+
+    // spec-example: smart-mailboxes / criterion text of spaces
+    func testATextValueOfSpacesIsRefusedOnInputAndNotEditableWhenStored() throws {
+        for blank in ["", " ", "\u{3000} "] {
+            XCTAssertThrowsError(try SmartMailboxDefinition.parse([
+                "name": "n", "match": "all", "criteria": [["field": "subject", "qualifier": "contains", "value": blank]],
+            ]), "input \"\(blank)\"")
+            XCTAssertNil(SmartMailboxCriterion.fromPlist(["Header": "subject", "Expression": blank]), "stored \"\(blank)\"")
+        }
+        XCTAssertEqual(SmartMailboxCriterion.fromPlist(["Header": "subject", "Expression": " x "]), .text(.subject, .contains, " x "))
+    }
 }

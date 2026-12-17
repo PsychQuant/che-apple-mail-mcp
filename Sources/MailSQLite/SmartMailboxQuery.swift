@@ -79,8 +79,8 @@ public enum SmartMailboxQuery {
     /// 1. Every criterion, in plist order: each raw or untranslatable one adds
     ///    `criteria[<index>]: <reason>` (the index is the criterion's position in
     ///    `mailbox.criteria`, which is what `list_smart_mailboxes` shows).
-    /// 2. The mailbox's shape, when step 1 found nothing: `editable` false with every
-    ///    criterion editable means the plist was not the shape Mail writes.
+    /// 2. The mailbox's shape, named next to the criteria of step 1: `standardShape` false,
+    ///    or `editable` false with every criterion translatable.
     /// 3. The exclusion mailboxes: nil is `.exclusionsUnresolved`.
     public static func plan(for mailbox: SmartMailbox,
                             exclusions: SmartMailboxExclusionMailboxes?) -> SmartMailboxEvaluationPlan {
@@ -88,7 +88,7 @@ public enum SmartMailboxQuery {
         for (index, listed) in mailbox.criteria.enumerated() {
             if let reason = untranslatableReason(listed) { reasons.append("criteria[\(index)]: \(reason)") }
         }
-        if reasons.isEmpty, !mailbox.editable { reasons.append(nonStandardReason) }
+        if !mailbox.standardShape || (reasons.isEmpty && !mailbox.editable) { reasons.append(nonStandardReason) }
         guard reasons.isEmpty else { return .notEvaluable(reasons: reasons) }
         guard exclusions != nil else { return .exclusionsUnresolved }
         return .sqlite

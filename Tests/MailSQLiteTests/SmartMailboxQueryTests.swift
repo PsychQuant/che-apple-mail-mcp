@@ -254,6 +254,19 @@ final class SmartMailboxQueryTests: XCTestCase {
                        .notEvaluable(reasons: ["criteria[1]: entire_message (the Envelope Index has no message text)"]))
     }
 
+    /// Both problems are named: a criterion that cannot be translated and a shape that is not standard.
+    // spec-example: smart-mailboxes / criterion and shape both named
+    func testPlanNamesTheShapeNextToTheCriterion() throws {
+        let box = try XCTUnwrap(SmartMailbox.fromPlist([
+            "MailboxID": "X", "MailboxName": "n", "MailboxAllCriteriaMustBeSatisfied": true,
+            "MailboxCriteria": [["Header": "Compound", "Name": "user criteria", "AllCriteriaMustBeSatisfied": true,
+                                 "Criteria": [["Header": "from", "Expression": "x"], ["Header": "Body", "Expression": "y"]]]],
+        ]))
+        XCTAssertEqual(SmartMailboxQuery.plan(for: box, exclusions: Self.exclusions), .notEvaluable(reasons: [
+            "criteria[1]: entire_message (the Envelope Index has no message text)", SmartMailboxQuery.nonStandardReason,
+        ]))
+    }
+
     // spec-example: smart-mailboxes / evaluation outcome
     func testPlanRawHeaderIsNotEvaluableNamingTheHeader() {
         let box = SmartMailbox(id: "SM-1", name: "t", match: .all, includeSent: false, includeTrash: false,

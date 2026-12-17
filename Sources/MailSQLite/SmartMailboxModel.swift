@@ -127,6 +127,10 @@ public struct SmartMailbox: Equatable, Sendable {
     public var criteria: [SmartMailboxListedCriterion]
     /// True only when the plist has the shape Mail writes and every criterion is editable.
     public var editable: Bool
+    /// False when the outer structure of the plist entry is not the one Mail writes (a
+    /// missing junk exclusion, an exclusion or wrapper with a field Mail does not write, a
+    /// flag of the wrong type). Independent of whether each criterion is editable.
+    public var standardShape: Bool = true
 
     /// The definition, when every criterion is editable; nil otherwise.
     public var definition: SmartMailboxDefinition? {
@@ -161,8 +165,7 @@ extension SmartMailboxCriterion {
             guard let textQualifier = SmartMailboxTextQualifier(rawValue: rawQualifier) else {
                 throw SmartMailboxError.unsupportedCriterion("qualifier \"\(rawQualifier)\" is not supported for \(rawField)")
             }
-            guard let text = value as? String,
-                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard let text = value as? String, !SmartMailboxDefinition.isBlank(text) else {
                 throw SmartMailboxError.invalidDefinition("\(rawField) needs a non-empty string value")
             }
             guard !SmartMailboxDefinition.containsControlCharacter(text) else {
@@ -266,6 +269,12 @@ extension SmartMailboxDefinition {
 
     /// Mail's editor text fields cannot hold a control character (Unicode general category
     /// Cc, which includes newline and tab), so a name or text value with one is refused.
+    /// Empty, or whitespace only. A text value like that is refused on input and is not an
+    /// editable criterion when stored: what Mail's editor does with it was never observed.
+    static func isBlank(_ text: String) -> Bool {
+        text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     static func containsControlCharacter(_ text: String) -> Bool {
         text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
@@ -280,6 +289,32 @@ extension SmartMailboxDefinition {
 }
 
 // MARK: - plist → model
+
+/// Reads plist scalars by their plist type. Numbers and booleans both arrive as `NSNumber`,
+/// and `as? Int` / `as? Bool` each accept the other, so a boolean would pass for the number 1.
+enum SmartMailboxPlistScalar {
+    static func isBoolean(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
+    }
+
+    /// The value when it is a plist boolean; nil for a number and anything else.
+    static func bool(_ value: Any?) -> Bool? {
+        guard isBoolean(value), let number = value as? NSNumber else { return nil }
+        return number.boolValue
+    }
+
+    /// The value when it is a plist integer; nil for a boolean, a real and anything else.
+    static func int(_ value: Any?) -> Int? {
+        guard let number = value as? NSNumber, !isBoolean(value), !CFNumberIsFloatType(number) else { return nil }
+        return number.intValue
+    }
+
+    /// True when every key of `item` is in `strings` and holds a string, or is in `others`.
+    static func hasOnly(_ item: [String: Any], strings: Set<String>, others: Set<String> = []) -> Bool {
+        item.allSatisfy { key, value in strings.contains(key) ? value is String : others.contains(key) }
+    }
+}
 
 extension SmartMailboxCriterion {
     private static let textHeaders: [String: SmartMailboxField] = [
@@ -301,15 +336,18 @@ extension SmartMailboxCriterion {
     /// `contains` and widen the definition.
     public static func fromPlist(_ dict: [String: Any]) -> SmartMailboxCriterion? {
         guard let header = dict["Header"] as? String else { return nil }
-        if let present = dict["Qualifier"], !(present is String) { return nil }
-        if let present = dict["Expression"], !(present is String) { return nil }
+        // Only the fields Mail writes for the criterion kind, each of its plist type: a
+        // field outside that set is something this capability has not calibrated.
+        let dateFields: Set<String> = dateHeaders[header] == nil ? [] : ["DateIsRelative", "DateUnitType"]
+        guard SmartMailboxPlistScalar.hasOnly(dict, strings: ["Header", "Qualifier", "Expression", "CriterionUniqueId", "Name"],
+                                              others: dateFields) else { return nil }
         let qualifier = dict["Qualifier"] as? String
         let expression = dict["Expression"] as? String
 
         if let field = textHeaders[header] {
             // A control character (NUL included) is a value Mail's editor cannot hold, and a
             // NUL would also cut the SQLite binding short.
-            guard let expression, !expression.isEmpty,
+            guard let expression, !SmartMailboxDefinition.isBlank(expression),
                   !SmartMailboxDefinition.containsControlCharacter(expression) else { return nil }
             guard let qualifier else { return .text(field, .contains, expression) }
             guard let textQualifier = textQualifiers[qualifier] else { return nil }
@@ -317,8 +355,8 @@ extension SmartMailboxCriterion {
         }
         if let field = dateHeaders[header] {
             guard qualifier == "IsLessThan",
-                  dict["DateIsRelative"] as? Bool == true,
-                  let unitType = dict["DateUnitType"] as? Int, let unit = dateUnits[unitType],
+                  SmartMailboxPlistScalar.bool(dict["DateIsRelative"]) == true,
+                  let unitType = SmartMailboxPlistScalar.int(dict["DateUnitType"]), let unit = dateUnits[unitType],
                   let expression, let amount = Int(expression), amountRange.contains(amount) else { return nil }
             return .inLast(field, amount: amount, unit: unit)
         }
@@ -351,7 +389,13 @@ extension SmartMailbox {
     public static func fromPlist(_ dict: [String: Any]) -> SmartMailbox? {
         guard let id = dict["MailboxID"] as? String, !id.isEmpty,
               let name = dict["MailboxName"] as? String, !name.isEmpty else { return nil }
-        let outerAll = dict["MailboxAllCriteriaMustBeSatisfied"] as? Bool
+        let outerAll = SmartMailboxPlistScalar.bool(dict["MailboxAllCriteriaMustBeSatisfied"])
+        // The fields Mail writes on an exclusion and on the wrapper. An entry with any other
+        // field, or one of another type, is not consumed as an exclusion: it is listed.
+        let labels: Set<String> = ["Header", "CriterionUniqueId", "Name"]
+        func plain(_ item: [String: Any], _ others: Set<String> = []) -> Bool {
+            SmartMailboxPlistScalar.hasOnly(item, strings: labels, others: others)
+        }
         let outerAny = dict["MailboxCriteria"] as? [Any] ?? []
         // An entry that is not a dictionary is kept (listed raw) rather than dropped: dropping
         // it would make the remaining definition look complete.
@@ -365,13 +409,15 @@ extension SmartMailbox {
         var sawJunkExclusion = false
         for item in outer {
             switch item["Header"] as? String {
-            case "NotInJunkMailbox":
+            case "NotInJunkMailbox" where plain(item):
                 sawJunkExclusion = true
-            case "NotInTrashMailbox":
+            case "NotInTrashMailbox" where plain(item):
                 includeTrash = false
-            case "NotInASpecialMailbox" where item["SpecialMailboxType"] as? Int == sentSpecialMailboxType:
+            case "NotInASpecialMailbox" where plain(item, ["SpecialMailboxType"])
+                && SmartMailboxPlistScalar.int(item["SpecialMailboxType"]) == sentSpecialMailboxType:
                 includeSent = false
-            case "Compound" where item["Name"] as? String == userCriteriaName:
+            case "Compound" where item["Name"] as? String == userCriteriaName
+                && plain(item, ["AllCriteriaMustBeSatisfied", "Criteria"]) && item["Criteria"] is [Any]:
                 wrappers.append(item)
             default:
                 others.append(item)
@@ -383,12 +429,12 @@ extension SmartMailbox {
         let standardShape: Bool
         let malformed: [Any] = Array(repeating: NSNull(), count: malformedOuter)
         if wrappers.count == 1, let wrapper = wrappers.first {
-            match = (wrapper["AllCriteriaMustBeSatisfied"] as? Bool == false) ? .any : .all
+            match = (SmartMailboxPlistScalar.bool(wrapper["AllCriteriaMustBeSatisfied"]) == false) ? .any : .all
             // Outer entries that are neither an exclusion nor the wrapper are listed after the
             // user criteria, so the listing shows everything that limits membership.
             userItems = (wrapper["Criteria"] as? [Any] ?? []) + others + malformed
             standardShape = outerAll == true && others.isEmpty && malformedOuter == 0 && sawJunkExclusion
-                && wrapper["AllCriteriaMustBeSatisfied"] is Bool
+                && SmartMailboxPlistScalar.isBoolean(wrapper["AllCriteriaMustBeSatisfied"])
         } else {
             // Not the shape Mail writes: list what is there, read-only.
             match = (outerAll == false) ? .any : .all
@@ -406,6 +452,7 @@ extension SmartMailbox {
         }
         let allEditable = criteria.allSatisfy { if case .editable = $0 { return true } else { return false } }
         return SmartMailbox(id: id, name: name, match: match, includeSent: includeSent, includeTrash: includeTrash,
-                            criteria: criteria, editable: standardShape && allEditable && !criteria.isEmpty)
+                            criteria: criteria, editable: standardShape && allEditable && !criteria.isEmpty,
+                            standardShape: standardShape)
     }
 }
