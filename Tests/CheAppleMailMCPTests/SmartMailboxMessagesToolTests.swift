@@ -229,11 +229,11 @@ final class SmartMailboxMessagesToolTests: XCTestCase {
     // spec-example: smart-mailboxes / Entire-message criterion is refused
     func testAnEntireMessageCriterionIsNotEvaluableAndNothingIsAskedOfMail() async throws {
         let mail = await installMail()
-        let server = try await makeServer([mailbox("A", "Body hello", criteria: [bodyHello])])
+        let server = try await makeServer([mailbox("A", "Body hello", criteria: [fromAlice, bodyHello])])
         let message = await callError(server, ["id": .string("A"), "limit": .int(1)])
         XCTAssertEqual(message,
                        "SMART_MAILBOX_NOT_EVALUABLE: smart mailbox A cannot be evaluated against the Envelope Index: "
-                       + "criteria[0]: entire_message (the Envelope Index has no message text). "
+                       + "criteria[1]: entire_message (the Envelope Index has no message text). "
                        + "The messages of this smart mailbox cannot be listed by this version; Mail shows them in its window.")
         XCTAssertEqual(mail.total, 0)
     }

@@ -25,6 +25,9 @@ struct SmartMailboxEditorPlan: Equatable, Sendable {
         var probes: [[String]]
         /// Per item, the names it can have, in the order the plan's indices refer to.
         var items: [[String]]
+        /// How many items this capability uses (the section title included) the language has
+        /// no name for. Such a language is offered so that it can be recognised, never used.
+        var missing = 0
     }
 
     /// Selecting the existing smart mailbox to edit; nil for a create.

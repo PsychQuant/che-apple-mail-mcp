@@ -230,7 +230,7 @@ struct SmartMailboxEditor {
 
         let localization = try SmartMailboxLocalization(mailAppPath: mailAppPath)
         let languages = localization.editorLanguages()
-        guard !languages.isEmpty else {
+        guard languages.contains(where: { $0.missing == 0 }) else {
             throw SmartMailboxLocalizationError(
                 detail: "no interface language in Mail's tables names every item of the smart mailbox editor; nothing was opened")
         }

@@ -184,25 +184,22 @@ extension SmartMailboxUIString {
 
 extension SmartMailboxLocalization {
     /// The interface languages the editor driver can recognise: one entry per distinct way
-    /// of naming the editor. A language missing any item is left out (Mail in that language
-    /// then matches nothing and the driver stops); languages that name every item
-    /// identically collapse into one entry.
+    /// of naming the editor. Languages that name every item identically collapse into one
+    /// entry. A language that names the four probe items but lacks another item is offered
+    /// with `missing` set, so that the driver sees it when the field menu matches it and
+    /// stops; a language without a probe name can never match and is left out.
     func editorLanguages() -> [SmartMailboxEditorPlan.Language] {
         var seen: Set<[[String]]> = []
         var result: [SmartMailboxEditorPlan.Language] = []
         for language in languageCodes.sorted() {
-            var all: [[String]] = []
-            var complete = true
-            for item in SmartMailboxUIString.allCases {
-                guard let found = try? names(item, language: language) else { complete = false; break }
-                all.append(found.sorted())
-            }
-            guard complete, seen.insert(all).inserted else { continue }
             func sorted(_ item: SmartMailboxUIString) -> [String] {
                 ((try? names(item, language: language)) ?? []).sorted()
             }
-            result.append(.init(probes: SmartMailboxUIString.languageProbes.map(sorted),
-                                items: SmartMailboxUIString.editorItems.map(sorted)))
+            let all = SmartMailboxUIString.allCases.map(sorted)
+            let probes = SmartMailboxUIString.languageProbes.map(sorted)
+            guard !probes.contains(where: \.isEmpty), seen.insert(all).inserted else { continue }
+            result.append(.init(probes: probes, items: SmartMailboxUIString.editorItems.map(sorted),
+                                missing: all.filter(\.isEmpty).count))
         }
         return result
     }

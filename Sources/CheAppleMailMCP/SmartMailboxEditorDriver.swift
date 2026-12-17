@@ -413,6 +413,10 @@ final class SmartMailboxEditorDriver<Node: MailUINode> {
             throw SmartMailboxLocalizationError(
                 detail: "the field menu matches \(qualifying.count) of the \(plan.languages.count) interface languages in Mail's tables")
         }
+        guard qualifying[0].missing == 0 else {
+            throw SmartMailboxLocalizationError(
+                detail: "the interface language the field menu matches has no name for \(qualifying[0].missing) item(s) in Mail's tables")
+        }
         names = qualifying[0].items
     }
 

@@ -20,11 +20,12 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
     ])
 
     private func run(_ mail: FakeMailUI, target: String? = nil, name: String = "測試", rows: [Row]? = nil,
-                     timeout: TimeInterval = 90, beforeConfirm: @escaping () -> String? = { nil }) -> SmartMailboxEditorReport {
+                     timeout: TimeInterval = 90, languages: [SmartMailboxEditorPlan.Language]? = nil,
+                     beforeConfirm: @escaping () -> String? = { nil }) -> SmartMailboxEditorReport {
         let plan = SmartMailboxEditorPlan(
             name: name, matchItem: S.matchAny.editorIndex, includeSentItem: S.includeSent.editorIndex,
             includeTrashItem: S.includeTrash.editorIndex, includeSent: false, includeTrash: true, rows: rows ?? self.rows,
-            languages: SmartMailboxFixtures.languages(["L", "M"]),
+            languages: languages ?? SmartMailboxFixtures.languages(["L", "M"]),
             target: target.map { .init(name: $0, sectionTitles: ["L-sectionTitle", "M-sectionTitle"]) })
         return SmartMailboxEditorDriver(app: mail.app, plan: plan, timeout: timeout, now: mail.now, sleep: mail.sleep,
                                         beforeConfirm: beforeConfirm).run()
@@ -285,6 +286,29 @@ final class SmartMailboxEditorDriverTests: XCTestCase {
         let mail = FakeMailUI(); mail.language = "Z"
         assertRefused(run(mail), mail, "LOCALIZATION_UNRESOLVED", "0 of the 2")
         XCTAssertTrue(mail.log.contains("cancel menu"))
+    }
+
+    /// The field menu matches a complete language and one that lacks an item: not resolved.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testAnIncompleteLanguageWithTheSameProbeNamesCancels() {
+        var twin = SmartMailboxFixtures.languages(["L"])[0]
+        twin.items[S.unitWeeks.editorIndex - 1] = []
+        twin.missing = 1
+        let mail = FakeMailUI()
+        assertRefused(run(mail, languages: SmartMailboxFixtures.languages(["L", "M"]) + [twin]), mail,
+                      "LOCALIZATION_UNRESOLVED", "2 of the 3")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
+    }
+
+    /// The one language the field menu matches lacks a name: nothing is chosen from it.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testTheOnlyMatchingLanguageBeingIncompleteCancels() {
+        var only = SmartMailboxFixtures.languages(["L"])[0]
+        only.missing = 1   // the section title, which no plan row uses
+        let mail = FakeMailUI()
+        assertRefused(run(mail, languages: [only]), mail, "LOCALIZATION_UNRESOLVED", "has no name for 1 item")
+        XCTAssertFalse(mail.log.contains { $0.hasPrefix("choose ") }, "\(mail.log)")
+        XCTAssertTrue(mail.log.contains("cancel"), "\(mail.log)")
     }
 
     func testTheTargetHasToBeOneRowInTheSection() {

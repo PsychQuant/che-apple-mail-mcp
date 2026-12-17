@@ -113,15 +113,37 @@ final class SmartMailboxLocalizationTests: XCTestCase {
         XCTAssertEqual(Set(languages.map { $0.probes.first ?? [] }), [["E-fieldFrom"], ["F-fieldFrom"]])
     }
 
-    func testEditorLanguagesLeaveOutALanguageMissingAnItem() throws {
+    /// A language that names the four probe items can be the one Mail runs in, so it is
+    /// offered even when another item has no name, with the count of what it lacks.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testEditorLanguagesKeepAnIncompleteLanguageThatHasTheProbeNames() throws {
         try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "fr": "F", "de": "D"],
                                                 omitting: ["fr": [.qualifierEndsWith], "de": [.sectionTitle]])
         let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
-        XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["E-fieldFrom"]],
-                       "a language without an editor item, or without the section title, is not offered")
+        XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["D-fieldFrom"], ["E-fieldFrom"], ["F-fieldFrom"]])
+        XCTAssertEqual(languages.map(\.missing), [1, 0, 1], "de lacks the section title, fr a qualifier")
+        let ends = try XCTUnwrap(SmartMailboxUIString.editorItems.firstIndex(of: .qualifierEndsWith))
+        XCTAssertEqual(languages[2].items[ends], [], "the item fr does not name has no names")
+        XCTAssertEqual(languages[2].items.count, SmartMailboxUIString.editorItems.count)
+    }
 
-        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["fr": "F"], omitting: ["fr": [.unitWeeks]])
-        XCTAssertTrue(try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages().isEmpty)
+    /// Without a probe name a language can never be chosen, so it is not offered.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testEditorLanguagesLeaveOutALanguageWithoutAProbeName() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "fr": "F"],
+                                                omitting: ["fr": [.fieldSubject]])
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        XCTAssertEqual(languages.map { $0.probes.first ?? [] }, [["E-fieldFrom"]])
+    }
+
+    /// Two languages that agree on every name one of them has are still two entries.
+    // spec-example: smart-mailboxes / incomplete interface languages
+    func testAnIncompleteTwinOfACompleteLanguageIsItsOwnEntry() throws {
+        try SmartMailboxFixtures.writeLoctables(app: app, languages: ["en": "E", "en_XX": "E"],
+                                                omitting: ["en_XX": [.unitWeeks]])
+        let languages = try SmartMailboxLocalization(mailAppPath: app.path).editorLanguages()
+        XCTAssertEqual(languages.map(\.missing), [0, 1])
+        XCTAssertEqual(languages[0].probes, languages[1].probes)
     }
 
     func testEditorLanguageItemsFollowEditorItemsOrder() throws {
