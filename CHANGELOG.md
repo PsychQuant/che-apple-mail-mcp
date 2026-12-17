@@ -87,6 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     it is enabled, reads menu titles once, and treats a third value in a
     popup like one in a text field. The spec now names, as a closed list, the
     limits this version accepts.
+  - Fourth round. The exclusion roles are established on one read of the
+    index, the one whose URLs are checked again; the editor driver acts on its
+    last look at Mail's windows, reads the sidebar once, presses a popup entry
+    only when it says it is enabled, and checks its time limit after the last
+    read before the default button.
   - Mail evaluates a smart mailbox as soon as it is saved. Criteria that match
     most of a large mail store can keep Mail busy for minutes when such a smart
     mailbox is changed repeatedly (seen at about 100,000 messages).
