@@ -23,6 +23,7 @@ struct SmartMailboxToolError: Error, LocalizedError, Equatable {
     static let mailBusy = "MAIL_BUSY"
     static let uiNotFound = "UI_NOT_FOUND"
     static let uiMismatch = "UI_MISMATCH"
+    static let writeUnconfirmed = "SMART_MAILBOX_WRITE_UNCONFIRMED"
 
     let code: String
     let detail: String

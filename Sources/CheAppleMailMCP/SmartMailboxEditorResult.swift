@@ -17,18 +17,12 @@ struct SmartMailboxEditorReport {
     /// whether Mail saved is for the plist to say.
     var defaultPressed = false
 
-    /// What the run left behind, as plain statements after the failure's own message.
-    var aftermath: String {
-        var parts = ["(stage: \(stage))."]
-        if panelLeftOpen {
-            parts.append("Mail's smart mailbox editor is still open; cancel it in Mail.")
-        }
-        if defaultPressed {
-            parts.append("The editor's default button had been pressed, but Mail's store did not show the change; check "
-                + "list_smart_mailboxes before trying again.")
-        } else if !panelLeftOpen {
-            parts.append("No smart mailbox was created or changed.")
-        }
+    private static let panelOpenNote = "Mail's smart mailbox editor is still open; cancel it in Mail."
+
+    /// What is still different in Mail's windows, whatever the store says.
+    var leftBehind: [String] {
+        var parts: [String] = []
+        if panelLeftOpen { parts.append(Self.panelOpenNote) }
         if !selectionRestored {
             parts.append("The sidebar selection was not restored (selection_restored: false).")
         }
@@ -36,6 +30,20 @@ struct SmartMailboxEditorReport {
             parts.append("Mail's window was not fully restored: a Smart Mailboxes section this tool expanded "
                 + "or a viewer window it opened may be left as it is (ui_restored: false).")
         }
+        return parts
+    }
+
+    /// What the run left behind, as plain statements after the failure's own message.
+    var aftermath: String {
+        var parts = ["(stage: \(stage))."]
+        if panelLeftOpen { parts.append(Self.panelOpenNote) }
+        if defaultPressed {
+            parts.append("The editor's default button had been pressed, but Mail's store did not show the change; check "
+                + "list_smart_mailboxes before trying again.")
+        } else if !panelLeftOpen {
+            parts.append("No smart mailbox was created or changed.")
+        }
+        parts += leftBehind.filter { $0 != Self.panelOpenNote }
         return parts.joined(separator: " ")
     }
 

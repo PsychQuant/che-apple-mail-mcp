@@ -46,7 +46,7 @@ enum SmartMailboxEditorArguments {
     /// mailbox the caller did not ask for and then report it as verified.
     static func definition(from arguments: [String: Value]) throws -> SmartMailboxDefinition {
         var members = object(arguments)
-        // `id` is checked by the caller; create accepts an explicit null for it.
+        // `id` is checked by the caller: required for an update, refused for a create.
         members["id"] = nil
         if let unknown = Set(members.keys).subtracting(definitionKeys).sorted().first {
             throw SmartMailboxError.invalidDefinition(
@@ -74,6 +74,8 @@ struct SmartMailboxEditor {
     var mailAppPath: String = SmartMailboxLocalization.defaultMailAppPath
     var now: @Sendable () -> Date = { Date() }
     var sleep: @Sendable (TimeInterval) -> Void = { Thread.sleep(forTimeInterval: $0) }
+    /// One per process in the server; a test gives each case its own.
+    var gate: SmartMailboxWriteGate = .shared
 
     /// The script's deadline grows with the number of criterion rows: each row is several
     /// menu round-trips with deliberate delays.
@@ -158,13 +160,13 @@ struct SmartMailboxEditor {
     func run(update: Bool, arguments: [String: Value]) async throws -> [String: Any] {
         // Snapshot, editor and read-back run as one, one call at a time in this process: two
         // calls interleaving could each take the other's new smart mailbox for their own.
-        await SmartMailboxWriteGate.shared.acquire()
+        await gate.acquire()
         do {
             let result = try await runAlone(update: update, arguments: arguments)
-            await SmartMailboxWriteGate.shared.release()
+            await gate.release()
             return result
         } catch {
-            await SmartMailboxWriteGate.shared.release()
+            await gate.release()
             throw error
         }
     }
@@ -177,7 +179,7 @@ struct SmartMailboxEditor {
             }
             targetId = id
         } else {
-            guard arguments["id"] == nil || arguments["id"] == .null else {
+            guard arguments["id"] == nil else {
                 throw SmartMailboxError.invalidDefinition(
                     "create_smart_mailbox takes no id; update_smart_mailbox changes an existing smart mailbox")
             }
@@ -187,6 +189,22 @@ struct SmartMailboxEditor {
         // Mail writes the plist with the first smart mailbox: before a create, no file is no
         // smart mailboxes. An update needs its target, so a missing file fails as unreadable.
         let listed = update ? try store.list() : try store.listOrEmptyIfAbsent()
+
+        // A create of this name that ended without its entry showing in the store: when that
+        // entry lands during this call it would be the one new entry with the name, and pass
+        // for this call's. Until the store shows it, another create of the name is refused.
+        if !update, let known = await gate.unconfirmedCreate(named: definition.name) {
+            if listed.contains(where: { $0.mailbox.name == definition.name && !known.contains($0.mailbox.id) }) {
+                await gate.settleCreate(named: definition.name)
+            } else {
+                throw SmartMailboxToolError(
+                    code: SmartMailboxToolError.writeUnconfirmed,
+                    detail: "an earlier create_smart_mailbox for \"\(definition.name)\" in this server ended without the new smart "
+                        + "mailbox showing in Mail's store, and it still does not. Creating it again now could report that earlier "
+                        + "smart mailbox as this call's. Check list_smart_mailboxes: if it is there, it was created; if Mail never "
+                        + "saved it, restart the server before creating it again. Nothing was opened.")
+            }
+        }
 
         var before: SmartMailbox?
         if let targetId {
@@ -271,6 +289,9 @@ struct SmartMailboxEditor {
                 return Self.locateUpdated(before: before, requested: definition, in: fresh)
             },
             now: now, sleep: sleep)
+        if !update, case .pending = outcome {
+            await gate.noteUnconfirmedCreate(named: definition.name, knownIds: idsBefore)
+        }
         if !report.confirmed {
             switch outcome {
             case .pending:
@@ -283,7 +304,7 @@ struct SmartMailboxEditor {
                     detail: (error?.detail ?? "the editor was not seen to close after its default button was pressed")
                         + "; smart mailbox \(id) holds a definition that differs from the request ("
                         + diff.joined(separator: "; ") + "). Check list_smart_mailboxes before trying again. "
-                        + "Nothing was deleted or reverted.")
+                        + (["Nothing was deleted or reverted."] + report.leftBehind).joined(separator: " "))
             case .verified:
                 break
             }
@@ -358,6 +379,13 @@ actor SmartMailboxWriteGate {
     static let shared = SmartMailboxWriteGate()
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
+    /// Creates that ended without their entry showing in the store, by name, with the ids
+    /// the store held before each. Kept for the life of the process.
+    private var unconfirmedCreates: [String: Set<String>] = [:]
+
+    func unconfirmedCreate(named name: String) -> Set<String>? { unconfirmedCreates[name] }
+    func noteUnconfirmedCreate(named name: String, knownIds: Set<String>) { unconfirmedCreates[name] = knownIds }
+    func settleCreate(named name: String) { unconfirmedCreates[name] = nil }
 
     func acquire() async {
         guard busy else { busy = true; return }

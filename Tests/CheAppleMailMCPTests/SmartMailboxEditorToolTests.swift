@@ -106,9 +106,10 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private func editor(_ control: Control, clock: Clock = Clock(), appPath: String? = nil) -> SmartMailboxEditor {
+    private func editor(_ control: Control, clock: Clock = Clock(), appPath: String? = nil,
+                        gate: SmartMailboxWriteGate = SmartMailboxWriteGate()) -> SmartMailboxEditor {
         SmartMailboxEditor(store: SmartMailboxStore(directory: mailData.path), control: control,
-                           mailAppPath: appPath ?? app.path, now: { clock.now() }, sleep: { clock.sleep($0) })
+                           mailAppPath: appPath ?? app.path, now: { clock.now() }, sleep: { clock.sleep($0) }, gate: gate)
     }
 
     private func makeServer(_ control: Control) async throws -> CheAppleMailMCPServer {
@@ -585,6 +586,64 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         XCTAssertTrue(differed.contains("Nothing was deleted or reverted"), differed)
     }
 
+    /// A create that ended without its entry showing blocks the next create of that name, so
+    /// the late entry is not taken for the next call's.
+    // spec-example: smart-mailboxes / create after an unconfirmed create
+    func testACreateAfterAnUnconfirmedCreateOfTheSameNameIsRefused() async throws {
+        try writeStore([existing])
+        let gate = SmartMailboxWriteGate()
+        let input = arguments(criteria: threeCriteria)
+
+        let first = Control()
+        first.reply = { _ in Self.report() }                       // confirmed, but Mail has not written yet
+        let pending = try await editor(first, gate: gate).run(update: false, arguments: input)
+        XCTAssertEqual(pending["verified"] as? String, "pending")
+
+        // The first call's entry lands only while the second call is in the editor.
+        let second = Control()
+        second.reply = { _ in try self.writeStore([self.existing, self.createdEntry]); return Self.report() }
+        let refused = await message { try await self.editor(second, gate: gate).run(update: false, arguments: input) }
+        XCTAssertTrue(refused.hasPrefix("SMART_MAILBOX_WRITE_UNCONFIRMED: "), refused)
+        XCTAssertTrue(refused.contains("list_smart_mailboxes"), refused)
+        XCTAssertEqual(second.runs.count, 0, "the editor is not opened")
+
+        // Another name is not held up.
+        let other = Control()
+        other.reply = { _ in Self.report(.init(code: "UI_NOT_FOUND", detail: "stand-in"), confirmed: false) }
+        var otherInput = input; otherInput["name"] = .string("another")
+        _ = await message { try await self.editor(other, gate: gate).run(update: false, arguments: otherInput) }
+        XCTAssertEqual(other.runs.count, 1)
+
+        // Once the store shows the earlier call's entry, the name is free again.
+        try writeStore([existing, createdEntry])
+        let third = Control()
+        third.reply = { _ in Self.report(.init(code: "UI_NOT_FOUND", detail: "stand-in"), confirmed: false) }
+        _ = await message { try await self.editor(third, gate: gate).run(update: false, arguments: input) }
+        XCTAssertEqual(third.runs.count, 1)
+    }
+
+    /// The error for an unconfirmed save that differs still says what was left behind.
+    // spec-example: smart-mailboxes / unconfirmed save that differs
+    func testAnUnconfirmedDifferingSaveStillReportsWhatWasLeftBehind() async throws {
+        try writeStore([existing])
+        let late = SmartMailboxToolError(code: "UI_MISMATCH", detail: "the editor stayed open after its default button was pressed")
+        let control = Control()
+        control.reply = { _ in
+            try self.writeStore([self.existing, SmartMailboxFixtures.plistEntry(
+                id: "NEW-1", name: "測試-763-a", criteria: Array(self.threePlistCriteria.prefix(2)))])
+            var report = Self.report(late, confirmed: false, defaultPressed: true, selectionRestored: false, uiRestored: false)
+            report.panelLeftOpen = true
+            return report
+        }
+        let outcome = await message {
+            try await self.editor(control).run(update: false, arguments: self.arguments(criteria: self.threeCriteria))
+        }
+        XCTAssertTrue(outcome.contains("smart mailbox NEW-1 holds a definition that differs from the request"), outcome)
+        XCTAssertTrue(outcome.contains("Mail's smart mailbox editor is still open; cancel it in Mail."), outcome)
+        XCTAssertTrue(outcome.contains("selection_restored: false"), outcome)
+        XCTAssertTrue(outcome.contains("ui_restored: false"), outcome)
+    }
+
     /// A verified save with the editor left open says so.
     // spec-example: smart-mailboxes / editor left open
     func testAVerifiedSaveReportsAnEditorLeftOpen() async throws {
@@ -610,6 +669,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         let cases: [([String: Value], String)] = [
             (arguments(criteria: [attachment], extra: ["include_trash": .null]), "INVALID_DEFINITION: include_trash"),
             (arguments(criteria: [attachment], extra: ["include_trashed": .null]), "INVALID_DEFINITION: unknown argument \"include_trashed\""),
+            (arguments(criteria: [attachment], extra: ["id": .null]), "INVALID_DEFINITION: create_smart_mailbox takes no id"),
             (arguments(criteria: [.object(["field": .string("flagged"), "qualifier": .null, "value": .bool(true)])]),
              "INVALID_DEFINITION: criteria[0]: flagged takes no qualifier"),
             (arguments(criteria: [.object(["field": .string("has_attachment"), "value": .null])]),
@@ -681,7 +741,8 @@ final class SmartMailboxEditorToolTests: XCTestCase {
             try self.writeStore(entries)
             return Self.report()
         }
-        let first = editor(control), second = editor(control)
+        let gate = SmartMailboxWriteGate()
+        let first = editor(control, gate: gate), second = editor(control, gate: gate)
         let input = arguments(criteria: threeCriteria)
         async let a = first.run(update: false, arguments: input)
         async let b = second.run(update: false, arguments: input)
