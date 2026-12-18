@@ -48,7 +48,7 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     /// Runs one `create_draft` through the same entry the server uses, with a timing CSV, and
     /// returns the result and the `direct` rows (label, outcome). `onGUI` runs inside the GUI path.
-    private func run(_ path: DirectDraftPath, to: [String] = ["to@example.invalid"], cc: [String]? = nil,
+    private func run(_ path: DirectDraftPath, to: [String] = ["to@example.invalid"], cc: [String]? = nil, bcc: [String]? = nil,
                      onGUI: @escaping () throws -> Void = {}) async throws
         -> (text: String, gui: Int, rows: [TimingRow]) {
         let csv = store.mailRoot.deletingLastPathComponent().appendingPathComponent("timing-\(UUID().uuidString).csv").path
@@ -57,7 +57,7 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
             csvPath: csv, directEnabled: true,
             direct: {
                 await path.attempt(to: to, subject: "Fixture subject", body: "Fixture body",
-                                   cc: cc, bcc: nil, attachments: nil, format: .plain,
+                                   cc: cc, bcc: bcc, attachments: nil, format: .plain,
                                    fromAddress: FixtureDraftStore.sender)
             },
             gui: { guiCalls += 1; try onGUI(); return "GUI" })
@@ -104,6 +104,35 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
         XCTAssertTrue(source.contains("\nTo: Ann Lee <ann@example.invalid>, bob@example.invalid\n"), source)
         XCTAssertTrue(source.contains("\nCc: =?utf-8?B?"), source)
+    }
+
+    // spec-example: message-composition / named To and Cc rows are gone when the GUI path starts
+    func testNamedToAndCcRowsAreGoneWhenTheGuiPathStarts() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
+        let (text, gui, _) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>"],
+                                           cc: ["王小明 <ming@example.invalid>"], onGUI: {
+            // Inside the GUI path: the committed draft, its To and Cc rows and its file are already gone.
+            // The addresses rows the write created stay: the reversal does not own them (#628).
+            XCTAssertEqual(try self.store.rowCounts(), before)
+            XCTAssertEqual(try self.store.count("recipients"), 0)
+            XCTAssertEqual(self.store.emlxFiles(), [])
+        })
+        XCTAssertEqual(mail.triggers, 1, "the write committed and the upload was requested")
+        XCTAssertEqual(gui, 1)
+        XCTAssertTrue(text.contains("the write was rolled back"), text)
+    }
+
+    // spec-example: message-composition / a Bcc call ends with the Bcc fallback note
+    func testABccCallEndsWithTheBccFallbackNote() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested for a Bcc call") }
+        let (text, gui, _) = try await run(path(mail), bcc: ["c@example.invalid"])
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(store.emlxFiles(), [])
+        XCTAssertTrue(text.hasSuffix(" [experimental direct-write not used: bcc is not written directly — GUI path]"), text)
     }
 
     func testNoConfirmationWithinTheDeadlineReportsPendingAndDoesNotFallBack() async throws {

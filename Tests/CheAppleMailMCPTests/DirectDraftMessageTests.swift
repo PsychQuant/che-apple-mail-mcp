@@ -171,6 +171,63 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(headerValue(m, "To").map(decodeWords), "\(longName) <x@example.invalid>")
     }
 
+    /// The header lines of `field`, from its own line to the last continuation line.
+    private func fieldLines(_ m: DirectDraft.Message, _ field: String) -> [String] {
+        let lines = headerBlock(m).components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.hasPrefix(field + ": ") }) else { return [] }
+        var out = [lines[start]]
+        for line in lines[(start + 1)...] {
+            guard line.hasPrefix(" ") || line.hasPrefix("\t") else { break }
+            out.append(line)
+        }
+        return out
+    }
+
+    /// Unfolds a one-mailbox `To:` header and decodes it the way a reader does: the phrase
+    /// before the last `<` is unquoted (quoted string) or RFC 2047-decoded with the repository's
+    /// own decoder; the address is what the angle brackets hold.
+    private func decodedMailbox(_ m: DirectDraft.Message) -> (name: String, address: String)? {
+        guard let value = headerValue(m, "To"), let lt = value.lastIndex(of: "<"), value.hasSuffix(">") else { return nil }
+        let phrase = value[..<lt].trimmingCharacters(in: .whitespaces)
+        let address = String(value[value.index(after: lt)..<value.index(before: value.endIndex)])
+        if phrase.hasPrefix("\"") {
+            return parseRecipient("\(phrase) <x@example.invalid>").name.map { ($0, address) }
+        }
+        return (RFC822Parser.decodeRFC2047(phrase), address)
+    }
+
+    // spec-example: message-composition / hostile display names round-trip within the line limits
+    func testHostileDisplayNamesRoundTripWithinTheLineLimits() throws {
+        let names = [
+            "Ann Lee", "Doe, Jane", "He said \"hi\" \\ ok", "=?utf-8?B?QW5u?=", "王小明",
+            String(repeating: "a", count: 300),
+            String(repeating: "b", count: 490) + "=?utf-8?" + String(repeating: "c", count: 502),
+            "e" + String(repeating: "\u{301}", count: 60),
+        ]
+        for name in names {
+            let entry = name.contains("\"") || name.contains(",") || name.contains("\\")
+                ? "\"" + name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\" <x@example.invalid>"
+                : "\(name) <x@example.invalid>"
+            XCTAssertNil(check(to: [entry]), "eligible: \(name.prefix(40))")
+            let m = build(to: [entry])
+            for line in headerBlock(m).components(separatedBy: "\n") {
+                XCTAssertLessThanOrEqual(line.utf8.count, 998, "998 octets: \(name.prefix(40))")
+                if line.contains("=?utf-8?B?") && line.contains("?=") && !line.contains("\"") {
+                    XCTAssertLessThanOrEqual(line.count, 76, "76 characters with an encoded word: \(line.prefix(80))")
+                }
+            }
+            let decoded = try XCTUnwrap(decodedMailbox(m), "no mailbox for \(name.prefix(40))")
+            XCTAssertEqual(decoded.name, name, "the reader gets the stored name back")
+            XCTAssertEqual(decoded.address, "x@example.invalid")
+        }
+    }
+
+    // spec-example: message-composition / a short encoded name and a bare address go on separate lines
+    func testAShortEncodedNameAndABareAddressGoOnSeparateLines() {
+        let m = build(to: ["a@example.invalid"], cc: ["王小明 <ming@example.invalid>", "bob@example.invalid"])
+        XCTAssertEqual(fieldLines(m, "Cc"), ["Cc: =?utf-8?B?546L5bCP5piO?=", " <ming@example.invalid>,", " bob@example.invalid"])
+    }
+
     func testABareAngleAddressIsWrittenBare() {
         XCTAssertEqual(headerValue(build(to: ["<ann@example.invalid>"]), "To"), "ann@example.invalid")
     }

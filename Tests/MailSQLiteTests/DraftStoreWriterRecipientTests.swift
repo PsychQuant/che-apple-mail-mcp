@@ -154,13 +154,24 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
         ])
     }
 
+    struct HookFailure: Error, Equatable {}
+
     func testAFailedWriteLeavesNoNewAddressRow() throws {
-        try exec("DELETE FROM properties WHERE key = 'WriteTransactionGeneration'")
         let writer = try DraftStoreWriter(databasePath: databasePath)
+        var reachedPlacement = false
+        writer.placementHook = { step in
+            // `insert` writes the address rows before it places the file, in the same transaction,
+            // so failing here undoes an address row that was really inserted.
+            guard case .filePlaced = step else { return }
+            reachedPlacement = true
+            throw HookFailure()
+        }
         XCTAssertThrowsError(try writer.insert(draft([
             .init(address: "new@example.invalid", displayName: "New Person", kind: .to),
-        ]), emlx: Data("x".utf8)))
+        ]), emlx: Data("x".utf8))) { XCTAssertEqual($0 as? HookFailure, HookFailure()) }
+        XCTAssertTrue(reachedPlacement, "the failure came after the address insert")
         XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE address = 'new@example.invalid'"), [["0"]],
                        "the addresses row is inside the transaction that rolled back")
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]])
     }
 }

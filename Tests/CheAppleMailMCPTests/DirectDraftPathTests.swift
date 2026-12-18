@@ -182,6 +182,36 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertEqual(outcome, .notAttempted(.ineligible(.bcc)))
     }
 
+    // spec-example: message-composition / a control character in a Cc name outranks a bad To address
+    func testAControlCharacterInACcNameOutranksABadToAddress() async {
+        let outcome = await DirectDraftPath(controller: MailController.shared, reader: nil, enabled: true)
+            .attempt(to: ["Ann <not-an-address>"], subject: "S", body: "B", cc: ["Bob\u{7F} <bob@example.invalid>"], bcc: nil,
+                     attachments: nil, format: .plain, fromAddress: "me@example.org")
+        XCTAssertEqual(outcome, .notAttempted(.ineligible(.displayNameControlCharacter)))
+        XCTAssertEqual(outcome.timingCode, "not_attempted:displayNameControlCharacter")
+    }
+
+    // spec-example: message-composition / a padded bare To is stored without its spaces
+    func testAPaddedBareToIsStoredWithoutItsSpaces() {
+        XCTAssertEqual(DirectDraftPath.storeRecipients(to: ["  ann@example.invalid  "], cc: []),
+                       [DraftStoreWriter.Recipient(address: "ann@example.invalid", displayName: "", kind: .to)])
+        let m = DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: ["  ann@example.invalid  "],
+                                         subject: "S", body: "B", date: Date(), documentUUID: UUID(),
+                                         messageIdLocalPart: UUID(), boundary: UUID(), mailVersion: "16.0 (1)")
+        XCTAssertTrue(String(decoding: m.mime, as: UTF8.self).contains("\nTo: ann@example.invalid\n"))
+    }
+
+    // spec-example: message-composition / a quoted name with quoted-pairs is stored decoded
+    func testAQuotedNameWithQuotedPairsIsStoredDecoded() {
+        let entry = "\"He said \\\"hi\\\"\" <he@example.invalid>"
+        XCTAssertEqual(DirectDraftPath.storeRecipients(to: [entry], cc: []),
+                       [DraftStoreWriter.Recipient(address: "he@example.invalid", displayName: "He said \"hi\"", kind: .to)])
+        let m = DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: [entry],
+                                         subject: "S", body: "B", date: Date(), documentUUID: UUID(),
+                                         messageIdLocalPart: UUID(), boundary: UUID(), mailVersion: "16.0 (1)")
+        XCTAssertTrue(String(decoding: m.mime, as: UTF8.self).contains("\nTo: \"He said \\\"hi\\\"\" <he@example.invalid>\n"))
+    }
+
     // spec-example: message-composition / the create_draft description carries the #480 caveat
     func testTheCreateDraftDescriptionCarriesThe480Caveat() throws {
         let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "create_draft" })
