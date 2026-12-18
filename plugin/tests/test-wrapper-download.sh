@@ -1067,6 +1067,7 @@ echo "Case 47: an empty binary_version falls back to version with the legacy sem
 # the grep finds nothing, the `if [[ -z "$DESIRED_VERSION" ]]` fallback reads
 # `version`, and HAS_BINARY_VERSION stays false, so the runtime records the
 # shell version. The case also checks that the wrapper asked for that release.
+# The comparisons are literal (grep -F): the dots in 9.9.9 are not wildcards.
 reset_state
 seed_installed "OLD-RUN-EMPTY" "1.0.0"
 printf '{"name":"test","version":"9.9.9","binary_version":""}\n' \
@@ -1074,10 +1075,10 @@ printf '{"name":"test","version":"9.9.9","binary_version":""}\n' \
 printf '404\n' > "$SCEN/api_pinned.code"
 printf '404\n' > "$SCEN/api_latest.code"
 run_wrapper
-assert "empty binary_version: old binary runs" 'grep -q OLD-RUN-EMPTY "$TEST_DIR/out.txt"'
-assert "empty binary_version: pin is version (legacy semantics)" 'grep -q "\"version_at_spawn\":\"9.9.9\"" "$RUNTIME"'
+assert "empty binary_version: old binary runs" 'grep -Fq OLD-RUN-EMPTY "$TEST_DIR/out.txt"'
+assert "empty binary_version: pin is version (legacy semantics)" 'grep -Fq "\"version_at_spawn\":\"9.9.9\"" "$RUNTIME"'
 assert "empty binary_version: the wrapper asked for release v9.9.9" \
-    'grep -qx "https://api.github.com/repos/PsychQuant/che-apple-mail-mcp/releases/tags/v9.9.9" "$TEST_DIR/curl-urls.log"'
+    'grep -Fqx "https://api.github.com/repos/PsychQuant/che-apple-mail-mcp/releases/tags/v9.9.9" "$TEST_DIR/curl-urls.log"'
 
 # ============================================================
 echo "Case 48: snapshot of the pin read that plugin-update's pin reader reads (#818)"
@@ -1094,46 +1095,80 @@ echo "Case 48: snapshot of the pin read that plugin-update's pin reader reads (#
 # A plain heredoc into a file, not $(cat <<…): bash 3.2 (the suite runs under
 # /bin/bash) joins backslash-newline inside a heredoc in command substitution.
 cat > "$TEST_DIR/pin-block.expected" <<'PINEOF'
+DESIRED_VERSION=""
 HAS_BINARY_VERSION=false
-DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
-    | head -1 | cut -d'"' -f4 || true)
-if [[ -n "$DESIRED_VERSION" ]]; then
-    HAS_BINARY_VERSION=true
-fi
-if [[ -z "$DESIRED_VERSION" ]]; then
-    DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+if [[ -f "$PLUGIN_JSON" ]]; then
+    DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
         | head -1 | cut -d'"' -f4 || true)
+    if [[ -n "$DESIRED_VERSION" ]]; then
+        HAS_BINARY_VERSION=true
+    fi
+    if [[ -z "$DESIRED_VERSION" ]]; then
+        DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+            | head -1 | cut -d'"' -f4 || true)
+    fi
 fi
 PINEOF
-awk '$0 == "HAS_BINARY_VERSION=false" {on=1} on {print} on && $0 == "fi" && ++fis == 2 {exit}' "$REAL_WRAPPER" \
+awk '$0 == "DESIRED_VERSION=\"\"" {on=1} on {print} on && $0 == "fi" {exit}' "$REAL_WRAPPER" \
     > "$TEST_DIR/pin-block.actual"
 assert "pin-read block matches the snapshot" \
     'cmp -s "$TEST_DIR/pin-block.expected" "$TEST_DIR/pin-block.actual"'
-# Every DESIRED_VERSION assignment in the wrapper, counted at the boundaries the
-# reader uses (line start, whitespace, ; & | { ( before the name), comment lines
-# excluded: exactly the two in the snapshot. One more anywhere, a leading
-# DESIRED_VERSION="" included, would be read by the reader too.
+# Every assignment to DESIRED_VERSION in the wrapper, `=` and `+=` alike,
+# counted at the boundaries the reader uses (line start, whitespace, ; & | { (
+# before the name), comment lines excluded: exactly the three in the snapshot.
+# One more anywhere would change the pin bash uses, or be read by the reader.
 grep -vE '^[[:space:]]*#' "$REAL_WRAPPER" \
-    | grep -oE '(^|[[:space:];&|{(])(export[[:space:]]+|local[[:space:]]+)?DESIRED_VERSION=' \
+    | grep -oE '(^|[[:space:];&|{(])(export[[:space:]]+|local[[:space:]]+)?DESIRED_VERSION\+?=' \
     > "$TEST_DIR/pin-assignments.txt"
-assert "the wrapper assigns DESIRED_VERSION only in the snapshot (2 assignments)" \
-    '[ "$(wc -l < "$TEST_DIR/pin-assignments.txt" | tr -d " ")" = 2 ]'
+assert "the wrapper assigns DESIRED_VERSION (= or +=) only in the snapshot (3 assignments)" \
+    '[ "$(wc -l < "$TEST_DIR/pin-assignments.txt" | tr -d " ")" = 3 ]'
 
 # ============================================================
-echo "Case 49: no plugin.json — both pin reads come back empty (#818)"
+echo "Case 49: no plugin.json — the pin stays empty (#818)"
 # ============================================================
-# The pin read has no `if [[ -f "$PLUGIN_JSON" ]]` around it (#818): with the
-# manifest missing, grep fails silently and both reads are empty, as the guard
-# gave. Under `set -u` the wrapper must still run the installed binary.
+# With the manifest missing, `if [[ -f "$PLUGIN_JSON" ]]` skips both reads and
+# DESIRED_VERSION keeps its leading "" (#818). Under `set -u` the wrapper must
+# still run the installed binary.
 reset_state
 seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
 rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
 printf '404\n' > "$SCEN/api_latest.code"
 run_wrapper
-assert "no plugin.json: old binary runs" 'grep -q OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
-assert "no plugin.json: no unbound-variable error" '! grep -q "unbound variable" "$TEST_DIR/err.txt"'
-assert "no plugin.json: no pinned release requested" '! grep -q "/releases/tags/" "$TEST_DIR/curl-urls.log"'
-assert "no plugin.json: runtime pin is unknown" 'grep -q "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
+assert "no plugin.json: no unbound-variable error" '! grep -Fq "unbound variable" "$TEST_DIR/err.txt"'
+assert "no plugin.json: no pinned release requested" '! grep -Fq "/releases/tags/" "$TEST_DIR/curl-urls.log"'
+assert "no plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+
+# ============================================================
+echo "Case 50: a FIFO at plugin.json does not block startup (#818)"
+# ============================================================
+# `if [[ -f "$PLUGIN_JSON" ]]` skips a manifest path that is not a regular file.
+# Without it, grep opens the FIFO and waits for a writer, and the installed
+# binary never starts (#818 verify round 2). The wrapper runs in the background
+# with a 10 s bound; if it is still running then, every process whose command
+# line names this run's fake plugin (the wrapper and any grep blocked on the
+# FIFO) is killed, so neither the suite nor a stray process is left waiting.
+reset_state
+seed_installed "OLD-RUN-FIFO" "1.0.0"
+rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+mkfifo "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+printf '404\n' > "$SCEN/api_latest.code"
+run_wrapper &
+FIFO_PID=$!
+FIFO_HUNG=yes
+for _ in $(seq 1 100); do
+    kill -0 "$FIFO_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
+    sleep 0.1
+done
+if [ "$FIFO_HUNG" = yes ]; then
+    pkill -f "$FAKE_PLUGIN/" 2>/dev/null
+    kill "$FIFO_PID" 2>/dev/null
+fi
+wait "$FIFO_PID" 2>/dev/null
+rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+assert "FIFO plugin.json: the wrapper finished within 10 s" '[ "$FIFO_HUNG" = no ]'
+assert "FIFO plugin.json: old binary runs" 'grep -Fq OLD-RUN-FIFO "$TEST_DIR/out.txt"'
+assert "FIFO plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
 echo ""
