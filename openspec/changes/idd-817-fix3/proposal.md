@@ -11,7 +11,7 @@
 - 整段 locate-and-run 改成一支 Perl 程式，路徑與狀態不經過 shell。
 - 時限是硬上限：時限之後才結束的執行算逾時；kill 之後不阻塞等待；INT、TERM、HUP 會殺掉被監督的 process group。
 - `readdir` 的錯誤、無法搜尋的 extensions 資料夾或項目都算 `search-failed`；後綴檢查用列出的項目名稱。
-- `manifest.json` 以 non-blocking 開啟，必須是一般檔案，最多讀 64 KB。
+- `manifest.json` 以 non-blocking 開啟，必須是一般檔案，最多讀 1 MB。
 - 報告只看 stdout，每列授權要有狀態與代碼，每列路徑要有可用性。
 - 每次執行前比對二進位檔的 device、inode、大小與修改時間，變了就不執行報告。
 - 版本閘門也要求 stderr 是空的；通過的版本在執行報告前印出；說明文字分開「已知舊版」與「無法確認是否支援」。
