@@ -176,11 +176,13 @@ struct DirectDraftPath {
             var note = ""
             var reason: String?
             var reversed = false
+            var unrenderable = false
             if directEnabled {
                 switch await direct() {
                 case .created(let text, _): return text
                 case .notAttempted(let gate):
                     reason = gate?.reason
+                    unrenderable = gate == .ineligible(.format)
                     note = gate.map { fallbackNote($0.reason) } ?? ""
                 case .fellBack(let why):
                     reason = why
@@ -191,7 +193,7 @@ struct DirectDraftPath {
             // #477: Markdown and HTML are written only directly; the GUI path writes plain text only.
             guard format == .plain else {
                 throw MailError.invalidParameter(richFormatRefusal(format, reason: reason ?? Gate.ineligible(.disabled).reason,
-                                                                   writeReversed: reversed))
+                                                                   writeReversed: reversed, unrenderable: unrenderable))
             }
             do { return try await gui() + note }
             catch MailError.invalidParameter(let message) where !note.isEmpty {
@@ -217,15 +219,19 @@ struct DirectDraftPath {
     /// Why a Markdown or HTML call failed (#477): it names the format, the reason the direct
     /// write did not create the draft, and the alternatives. Only what was observed is said:
     /// a reversed write does not rule out an upload Mail had already begun (#475 verify R3).
-    static func richFormatRefusal(_ format: BodyFormat, reason: String, writeReversed: Bool = false) -> String {
+    static func richFormatRefusal(_ format: BodyFormat, reason: String, writeReversed: Bool = false,
+                                  unrenderable: Bool = false) -> String {
         let outcome = writeReversed
             ? "The local write was reversed; an upload Mail may already have begun is not ruled out (#475), "
                 + "so check the Drafts mailbox before retrying."
             : "Nothing was written."
         return "format \"\(format.rawValue)\" is written only by the experimental direct write "
             + "(\(DirectDraft.envKey)=1), which did not create this draft: \(reason). \(outcome) "
-            + "The GUI path was not tried because it writes plain text only. Remove that reason, "
-            + "use format: \"plain\", or use transport: \"imap\"."
+            + "The GUI path was not tried because it writes plain text only. "
+            + (unrenderable
+                ? "transport: \"imap\" uses the same renderer, so the body must be corrected to keep its format; "
+                    + "or use format: \"plain\"."
+                : "Remove that reason, use format: \"plain\", or use transport: \"imap\".")
     }
 
     static func fallbackNote(_ reason: String) -> String {
@@ -252,7 +258,11 @@ struct DirectDraftPath {
     private func attemptSteps(to: [String], subject: String, body: String, cc: [String]?, bcc: [String]?,
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
                               signature: ComposeSignatureSelection, timer: DirectDraftTimer) async -> Outcome {
-        if let no = DirectDraft.eligibility(enabled: enabled, format: format, body: body, to: to, cc: cc ?? [], bcc: bcc ?? [],
+        // #477: a rich body is rendered once, here; condition 1 is whether it rendered.
+        let richRendering = enabled && format != .plain ? try? DirectDraft.renderBody(body, format: format) : nil
+        if let no = DirectDraft.eligibility(enabled: enabled, format: format,
+                                            bodyRenders: format == .plain || richRendering != nil,
+                                            to: to, cc: cc ?? [], bcc: bcc ?? [],
                                             attachments: attachments ?? [], subject: subject, fromAddress: fromAddress,
                                             signature: signature) {
             return .notAttempted(no == .disabled ? nil : .ineligible(no))
@@ -325,8 +335,8 @@ struct DirectDraftPath {
         }
 
         let now = Date()
-        // Eligibility rendered it already; a body that cannot be rendered is condition 1 (#477).
-        guard let rendered = try? DirectDraft.renderBody(body, format: format) else {
+        // A rich body was rendered before eligibility (#477); a plain one renders here.
+        guard let rendered = format == .plain ? DirectDraft.plainRendering(body) : richRendering else {
             return .notAttempted(.ineligible(.format))
         }
         let message = DirectDraft.buildMessage(

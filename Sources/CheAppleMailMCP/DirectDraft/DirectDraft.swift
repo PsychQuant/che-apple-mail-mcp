@@ -45,10 +45,21 @@ enum DirectDraft {
     static func eligibility(enabled: Bool, format: BodyFormat, body: String = "", to: [String], cc: [String], bcc: [String],
                             attachments: [String], subject: String, fromAddress: String?,
                             signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
+        // A plain body always renders, so it is not rendered here.
+        eligibility(enabled: enabled, format: format,
+                    bodyRenders: format == .plain || (try? renderBody(body, format: format)) != nil,
+                    to: to, cc: cc, bcc: bcc, attachments: attachments, subject: subject,
+                    fromAddress: fromAddress, signature: signature)
+    }
+
+    /// The closed list with condition 1 already decided by the caller, who rendered the body
+    /// once and keeps the result for the message (#477 verify).
+    static func eligibility(enabled: Bool, format: BodyFormat, bodyRenders: Bool, to: [String], cc: [String], bcc: [String],
+                            attachments: [String], subject: String, fromAddress: String?,
+                            signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
         guard enabled else { return .disabled }
-        // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be
-        // rendered. A plain body always renders, so it is not rendered here.
-        if format != .plain, (try? renderBody(body, format: format)) == nil { return .format }
+        // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be rendered.
+        guard bodyRenders else { return .format }
         guard attachments.isEmpty else { return .attachments }
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
         guard bcc.isEmpty else { return .bcc }

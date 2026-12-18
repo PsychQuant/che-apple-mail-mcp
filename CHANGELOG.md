@@ -66,10 +66,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Markdown only (bold, italic, code, strikethrough, `http`/`https`/`mailto` links;
   no headings or lists), and for HTML the caller's markup with the reviewed plain
   alternative. The draft is `multipart/alternative` with the plain text and the
-  HTML; `format: "plain"` keeps its layout. Such a call is written only directly:
-  when the direct write does not create the draft the call fails with the reason
-  and the alternatives, and never takes the GUI path. Without the variable,
-  `markdown` and `html` are refused as before. The renderer is a default taken in
+  HTML; `format: "plain"` keeps its layout. On the Mail transport (`transport:
+  "mail"` or none) such a call is written only directly: when the direct write
+  does not create the draft the call fails with the reason and the alternatives,
+  and never takes the GUI path; without the variable, `markdown` and `html` are
+  refused there as before. `transport: "imap"` is unaffected by the variable.
+  The stricter `7bit` rule below also encodes a `plain` body holding a NUL or a
+  bare carriage return as quoted-printable. The renderer is a default taken in
   an unattended run, pending the maintainer's choice among three options on #477.
   Heading and list markers stay as literal text. A part is `7bit` only when it is
   ASCII with no NUL, no carriage return outside a CRLF pair and no line over 998
