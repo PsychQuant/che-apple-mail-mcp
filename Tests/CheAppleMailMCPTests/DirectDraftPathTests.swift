@@ -528,6 +528,27 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertEqual(guiCalls, 0)
     }
 
+    // spec-example: message-composition / Markdown whose rendered HTML exceeds the limit is ineligible
+    func testMarkdownWhoseRenderedHTMLExceedsTheLimitIsIneligible() {
+        let body = String(repeating: "&", count: AppendDraftTool.maxBodyOctets / 4 + 1)
+        XCTAssertLessThan(body.utf8.count, AppendDraftTool.maxBodyOctets)
+        XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .markdown, body: body, to: ["a@example.org"],
+                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                       .format)
+    }
+
+    // spec-example: message-composition / a body the renderer refuses is not sent to IMAP as a remedy
+    func testABodyTheRendererRefusesIsNotSentToIMAPAsARemedy() async throws {
+        do {
+            _ = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: .html,
+                direct: { .notAttempted(.ineligible(.format)) }, gui: { XCTFail("no GUI"); return "gui" })
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("transport: \"imap\" uses the same renderer"), message)
+            XCTAssertTrue(message.contains("corrected"), message)
+        }
+    }
+
     // spec-example: message-composition / a Markdown body over the limit is ineligible
     func testAMarkdownBodyOverTheLimitIsIneligible() {
         let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)

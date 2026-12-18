@@ -119,6 +119,26 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         XCTAssertTrue(source.contains("Content-Type: text/plain;\n\tcharset=us-ascii\n\nHi there\n--"), source)
     }
 
+    // spec-example: message-composition / a failed upload request reverses a rich write and fails
+    func testAFailedUploadRequestReversesARichWriteAndFails() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
+        do {
+            _ = try await run(path(mail), body: "<p>Hello</p>", format: .html, onGUI: { XCTFail("no GUI for a rich call") })
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("\"html\""), message)
+            XCTAssertTrue(message.contains("local write was reversed"), message)
+            XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
+            XCTAssertFalse(message.contains("Nothing was written"), message)
+            XCTAssertFalse(message.contains("Nothing was created"), message)
+        }
+        XCTAssertEqual(mail.triggers, 1, "the write committed and the upload was requested")
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(try store.count("recipients"), 0)
+        XCTAssertEqual(store.emlxFiles(), [])
+    }
+
     // spec-example: message-composition / named To and Cc rows are gone when the GUI path starts
     func testNamedToAndCcRowsAreGoneWhenTheGuiPathStarts() async throws {
         let before = try store.rowCounts()

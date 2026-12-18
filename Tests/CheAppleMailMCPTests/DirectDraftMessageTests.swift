@@ -522,6 +522,25 @@ final class DirectDraftMessageTests: XCTestCase {
         }
     }
 
+    // spec-example: message-composition / a plain body holding a NUL is quoted-printable
+    func testAPlainBodyHoldingANulIsQuotedPrintable() throws {
+        let s = text(build(body: "a\u{0}b"))
+        XCTAssertEqual(try partContent(s, "plain"), "")
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/plain;"), s)
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), s)
+        XCTAssertTrue(try partContent(s, "html").contains("=00"))
+    }
+
+    // spec-example: message-composition / heading and list markers stay literal
+    func testHeadingAndListMarkersStayLiteral() throws {
+        let s = try buildRich("# Title\n- item", .markdown)
+        let html = try partContent(s, "html")
+        XCTAssertTrue(html.contains("# Title"), html)
+        XCTAssertTrue(html.contains("- item"), html)
+        XCTAssertFalse(html.contains("<h1"), html)
+        XCTAssertFalse(html.contains("<li"), html)
+    }
+
     // spec-example: message-composition / a NUL in caller HTML makes the HTML part quoted-printable
     func testANulInCallerHTMLMakesTheHTMLPartQuotedPrintable() throws {
         let s = try buildRich("<p>a\u{0}b</p>", .html)
