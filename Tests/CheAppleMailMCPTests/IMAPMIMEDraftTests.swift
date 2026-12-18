@@ -210,6 +210,10 @@ final class IMAPMIMEDraftTests: XCTestCase {
             // A declaration is not a start tag: it does not begin the body.
             ("<head><!DOCTYPE html><meta charset=utf-8>head-only</head>Shown", "Shown"),
             ("<head><?xml version=1?>hidden</head>Shown", "Shown"),
+            // An end tag that never reaches `>` is not one: the content runs to the end.
+            ("<textarea>A </textarea unfinished", "A </textarea unfinished"),
+            // Names are compared by ASCII case only: KELVIN SIGN is not the letter k.
+            ("<head><lin\u{212A}>Shown</lin\u{212A}>", "Shown"),
         ]
         for row in rows {
             XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative(row.html), row.plain, row.html)

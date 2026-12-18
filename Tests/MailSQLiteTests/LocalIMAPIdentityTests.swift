@@ -78,6 +78,7 @@ final class LocalIMAPIdentityTests: XCTestCase {
             "INSERT INTO action_messages VALUES (42, NULL)", "INSERT INTO action_messages VALUES (NULL, 42)",
             "UPDATE mailboxes SET url='ews://\(id)/Work/Inbox'",
             "UPDATE mailboxes SET url='imap://\(id)/Work%2FInbox'",
+            "UPDATE mailboxes SET url='imap://\(id)/Work%2F%CC%81Inbox'",
             "UPDATE mailboxes SET url='imap://\(id)/Work/../Work/Inbox'"
         ] {
             let baseline = try read()

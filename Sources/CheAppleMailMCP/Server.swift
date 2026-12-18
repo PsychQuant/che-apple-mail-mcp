@@ -1355,9 +1355,12 @@ class CheAppleMailMCPServer {
                     // A directory that maps to no address is listed under its id: its display
                     // name is unknown locally, so a name that matches nothing may be that
                     // account's. That is "cannot tell", not "no such account".
-                    if accountId == nil, accounts.contains(where: { $0.name == $0.id }) {
-                        throw MailAccessPolicy.unavailable(invokedTool, "No local account directory carries this name, and at least "
-                            + "one directory maps to no address, so the name cannot be told from that account's. Pass its account_id.")
+                    // The local directories carry addresses, not Mail's display names: a name that
+                    // matches none of them may still be an account's. That is "cannot tell". An
+                    // explicit account_id that no directory carries is no account.
+                    if accountId == nil {
+                        throw MailAccessPolicy.unavailable(invokedTool, "No local account directory carries this name. The "
+                            + "directories hold addresses, not Mail's display names, so the name cannot be told locally. Pass the account_id.")
                     }
                     throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
                 }
@@ -2630,6 +2633,12 @@ class CheAppleMailMCPServer {
                     results.append(["error": "Missing required fields (id, mailbox, account_name)"])
                     continue
                 }
+                // The id is checked first, under either policy: it would otherwise reach a Mail
+                // script as an object reference.
+                guard Int(id) != nil else {
+                    results.append(["id": id, "error": "id must be a numeric message id"])
+                    continue
+                }
                 // #180: per-item account_id (UUID) threads into the AppleScript
                 // fallback so a Gmail / ambiguous display_name resolves via the
                 // `account id` selector. Empty/absent → resolveAccountRef falls
@@ -2675,6 +2684,12 @@ class CheAppleMailMCPServer {
                       let mailbox = obj["mailbox"]?.stringValue,
                       let accountName = obj["account_name"]?.stringValue else {
                     results.append(["error": "Missing required fields (id, mailbox, account_name)"])
+                    continue
+                }
+                // The id is checked first, under either policy: it would otherwise reach a Mail
+                // script as an object reference.
+                guard Int(id) != nil else {
+                    results.append(["id": id, "error": "id must be a numeric message id"])
                     continue
                 }
                 // #180: per-item account_id (UUID) threads into the AppleScript

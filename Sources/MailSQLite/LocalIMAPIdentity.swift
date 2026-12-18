@@ -109,7 +109,7 @@ extension EnvelopeIndexReader {
               UUID(uuidString: location.accountUUID) != nil,
               url.removingPercentEncoding != nil, !location.pathComponents.isEmpty,
               location.pathComponents.allSatisfy({ component in
-                  !component.isEmpty && component != "." && component != ".." && !component.contains("/")
+                  !component.isEmpty && component != "." && component != ".." && !component.utf8.contains(0x2F)
                       && !component.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
               }) else { throw Failure.mailbox }
         let generation = try LocalIMAPIdentity.generation(at: storage, account: location.accountUUID,

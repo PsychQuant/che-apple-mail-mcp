@@ -93,6 +93,20 @@ final class LocalReadPolicyTests: XCTestCase {
         try message("4.partial.emlx", multipart + "X-Apple-Content-Length: 3\r\n\r\n\r\n--BB--\r\n")
     }
 
+    /// The batch reads check each item's id before anything else, under `auto` as under `never`:
+    /// a malformed id is a parameter error and never reaches a Mail script.
+    func testABatchItemWithAMalformedIdIsAParameterErrorUnderEitherPolicy() async throws {
+        for mode in [MailAccessPolicy.auto, .never] {
+            let server = try await server(mode)
+            let before = scripts.value
+            for tool in ["get_emails_batch", "list_attachments_batch"] {
+                let raw = try await server.executeToolCall(name: tool, arguments: ["emails": .array([.object(address("not-a-row"))])])
+                XCTAssertTrue(raw.contains("numeric message id"), "\(tool) \(mode): \(raw)")
+            }
+            XCTAssertEqual(scripts.value, before, "\(mode): no script for a malformed id")
+        }
+    }
+
     private func address(_ id: String) -> [String: Value] {
         ["id": .string(id), "account_name": .string("owner@example.invalid"), "mailbox": .string("INBOX")]
     }

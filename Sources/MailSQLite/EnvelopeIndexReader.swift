@@ -672,7 +672,7 @@ public final class EnvelopeIndexReader {
         // Account filter
         let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            let scope = Self.accountCondition("mb.url", uuid)
+            let scope = Self.scopeCondition("mb.url", uuid, explicit: !(accountId ?? "").isEmpty)
             conditions.append(scope.sql)
             bindings.append(contentsOf: scope.bindings)
         }
@@ -748,12 +748,31 @@ public final class EnvelopeIndexReader {
     /// `LIKE` could not say this: it folds ASCII case and matches `UUID/Parent` against
     /// `scheme://UUID/Parent/Child`.
     static func accountCondition(_ column: String, _ uuid: String) -> (sql: String, bindings: [String]) {
-        guard !uuid.contains("/") else { return ("0", []) }
+        // By bytes: `contains("/")` compares graphemes, and a `/` followed by a combining mark
+        // is one grapheme that is not "/".
+        guard !uuid.utf8.contains(0x2F) else { return ("0", []) }
         // The URL has to have an account part at all (`instr` is 0 without `://`, and `substr`
         // would then read from the third character), and a `local` URL is an On My Mac mailbox
         // even when it carries this identifier.
-        return ("(instr(\(column), '://') > 0 AND substr(\(column), 1, 8) <> 'local://' AND "
+        return ("(instr(\(column), '://') > 0 AND lower(substr(\(column), 1, 8)) <> 'local://' AND "
                 + "substr(\(column), instr(\(column), '://') + 3, length(?) + 1) = (? || '/'))", [uuid, uuid])
+    }
+
+    /// The `url LIKE` pattern the name-only scope has always used: an account resolved from
+    /// `account_name` keeps that scope unchanged (#739 changes only an explicit `account_id`).
+    static func accountURLPattern(_ uuid: String) -> String {
+        var literal = ""
+        for character in uuid {
+            if character == "%" || character == "_" || character == "\\" { literal.append("\\") }
+            literal.append(character)
+        }
+        return "%://\(literal)/%"
+    }
+
+    /// The condition for the scope of a local read: exact for an explicit `account_id`, the
+    /// earlier `LIKE` for an account resolved from its name.
+    static func scopeCondition(_ column: String, _ uuid: String, explicit: Bool) -> (sql: String, bindings: [String]) {
+        explicit ? accountCondition(column, uuid) : ("\(column) LIKE ? ESCAPE '\\'", [accountURLPattern(uuid)])
     }
 
     /// Get unread count via SQLite mailboxes table.
@@ -769,7 +788,7 @@ public final class EnvelopeIndexReader {
 
         let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            let scope = Self.accountCondition("url", uuid)
+            let scope = Self.scopeCondition("url", uuid, explicit: !(accountId ?? "").isEmpty)
             conditions.append(scope.sql)
             bindings.append(contentsOf: scope.bindings)
         }

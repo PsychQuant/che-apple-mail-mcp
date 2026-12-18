@@ -1,3 +1,4 @@
+import Foundation
 import SQLite3
 import XCTest
 
@@ -28,7 +29,11 @@ final class LocalFlagUpdateReplayTests: XCTestCase {
             JOIN server_messages s ON s.message = m.ROWID AND s.mailbox = b.ROWID WHERE m.ROWID = 42
             """
         XCTAssertEqual(sqlite3_prepare_v2(db, sql, -1, &stmt, nil), SQLITE_OK)
-        guard sqlite3_step(stmt) == SQLITE_ROW else { throw XCTSkip("the synthetic row is missing") }
+        guard sqlite3_step(stmt) == SQLITE_ROW else {
+            // A replayed trigger that removed the row is a finding, not a reason to skip.
+            throw NSError(domain: "LocalFlagUpdateReplayTests", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "the synthetic row is missing"])
+        }
         return (0..<10).map { Int(sqlite3_column_int64(stmt, Int32($0))) }
     }
 

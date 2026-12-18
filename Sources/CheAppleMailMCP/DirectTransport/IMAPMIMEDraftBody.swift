@@ -126,7 +126,8 @@ enum IMAPMIMEDraftBody {
             // A name ends at an HTML space, `/` or `>`; any other byte, a
             // vertical tab included, is part of it.
             while i < bytes.count, !nameEnd.contains(bytes[i]) { i += 1 }
-            let tag = String(decoding: bytes[start..<i].prefix(16), as: UTF8.self).lowercased()
+            // ASCII case only: Unicode lowercasing would read KELVIN SIGN as `k`.
+            let tag = String(decoding: bytes[start..<i].prefix(16).map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
             i = endOfTag(in: bytes, from: i)
             // `/>` is not read as self-closing, in `svg` and `math` either:
             // telling needs the element's namespace, which this scan does not
@@ -220,7 +221,11 @@ enum IMAPMIMEDraftBody {
                 let after = i + 2 + name.count
                 // The name ends at an HTML space, `/` or `>`: `</scripts>` and
                 // `</style` followed by a vertical tab are not the end tag.
-                if nameEnd.contains(bytes[after]) { return (i, endOfTag(in: bytes, from: after)) }
+                // An end tag that never reaches its `>` is not one: the content runs on.
+                if nameEnd.contains(bytes[after]) {
+                    let end = endOfTag(in: bytes, from: after)
+                    if end <= bytes.count, end > after, bytes[end - 1] == 62 { return (i, end) }
+                }
             }
             i += 1
         }

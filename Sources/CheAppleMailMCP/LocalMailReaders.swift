@@ -210,22 +210,16 @@ struct LocalMailReaders: Sendable {
     static func signatureText(from html: String) throws -> String {
         let input = Array(html.utf8)
         var output: [UInt8] = []
+        // nil while text is visible; "head" or "template" while it is hidden. Hidden content is
+        // still markup, so its tags are read: an inner template is counted, and an element whose
+        // content is text is skipped whole.
         var hidden: String?
         // Templates nest: the hidden region ends at the end tag of the outermost one.
         var templates = 0
         var index = 0
         while index < input.count {
             let byte = input[index]
-            // Skip raw script/style text, including embedded comparisons
-            // such as "a < b". Only a closing tag can end this region.
-            if hidden == "template" {
-                // Its content is markup, so every tag in it is read: an inner template has to
-                // be counted.
-                if byte != 60 { index += 1; continue }
-            } else if hidden != nil && !input[index...].starts(with: [60, 47]) {
-                index += 1
-                continue
-            }
+            if hidden != nil && byte != 60 { index += 1; continue }
             if byte == 60 { // <
                 if input[index...].starts(with: [60, 33, 45, 45]) { // <!-- ... -->
                     index += 4
@@ -234,48 +228,37 @@ struct LocalMailReaders: Sendable {
                     index += 3
                     continue
                 }
-                var quote: UInt8?
                 let start = index + 1
-                index = start
-                while index < input.count {
-                    let c = input[index]
-                    if let q = quote {
-                        if c == q { quote = nil }
-                    } else if c == 34 || c == 39 { quote = c }
-                    else if c == 62 { break }
-                    index += 1
+                index = try endOfSignatureTag(input, from: start)
+                let inner = input[start..<(index - 1)]
+                let closing = inner.first == 47
+                // The name runs to a space, `/` or `>` and is compared by ASCII case only, so
+                // `<script/>` is a script and KELVIN SIGN is not the letter k.
+                let name = String(decoding: (closing ? inner.dropFirst() : inner)
+                    .prefix { $0 > 32 && $0 != 47 && $0 != 62 }
+                    .map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
+                // Text, not markup, up to the element's own end tag: script and style wherever
+                // they stand, textarea and title while hidden.
+                if !closing, ["script", "style"].contains(name)
+                    || (hidden != nil && ["textarea", "title"].contains(name)) {
+                    index = try endOfSignatureRawText(name, input, from: index)
+                    continue
                 }
-                guard index < input.count else { throw Failure.unavailable }
-                let tag = String(decoding: input[start..<index].prefix { $0 > 32 }, as: UTF8.self).lowercased()
-                index += 1
-                if hidden == "template", ["script", "style", "textarea", "title"].contains(tag) {
-                    // Its content is text, not markup: an end tag written in it ends nothing.
-                    // Read on from this element's own end tag.
-                    let name = Array(tag.utf8)
-                    var end: Int?
-                    var scan = index
-                    while scan + 2 + name.count < input.count {
-                        if input[scan] == 60, input[scan + 1] == 47,
-                           zip(input[(scan + 2)...], name).allSatisfy({ ($0 | 0x20) == $1 }),
-                           [9, 10, 12, 13, 32, 47, 62].contains(input[scan + 2 + name.count]) {
-                            end = scan; break
-                        }
-                        scan += 1
+                switch hidden {
+                case "template":
+                    if name == "template" {
+                        if !closing { templates += 1 } else if templates > 0 { templates -= 1 } else { hidden = nil }
                     }
-                    guard let found = end, let close = input[found...].firstIndex(of: 62) else { throw Failure.unavailable }
-                    index = close + 1
-                } else if hidden == "template" {
-                    if tag == "template" { templates += 1 }
-                    else if tag == "/template" {
-                        if templates > 0 { templates -= 1 } else { hidden = nil }
+                case "head":
+                    if closing, name == "head" { hidden = nil }
+                default:
+                    if !closing, name == "head" || name == "template" {
+                        hidden = name
+                    } else if (!closing && ["br", "div", "p", "li"].contains(name))
+                                || (closing && ["div", "p", "li", "tr"].contains(name)),
+                              !output.isEmpty, output.last != 10 {
+                        output.append(10)
                     }
-                } else if let current = hidden {
-                    if tag == "/" + current { hidden = nil }
-                } else if ["script", "style", "head", "template"].contains(tag) {
-                    hidden = tag
-                } else if ["br", "br/", "div", "/div", "p", "/p", "li", "/li", "/tr"].contains(tag),
-                          !output.isEmpty, output.last != 10 {
-                    output.append(10)
                 }
             } else if byte == 38, let end = input[index...].prefix(16).firstIndex(of: 59),
                       let value = entity(String(decoding: input[(index + 1)..<end], as: UTF8.self)) {
@@ -290,6 +273,36 @@ struct LocalMailReaders: Sendable {
         }
         guard hidden == nil else { throw Failure.unavailable }
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Just past the `>` of the tag whose content starts at `from`, where a `>` inside a quoted
+    /// value does not count. A tag without an end makes the signature unreadable.
+    private static func endOfSignatureTag(_ input: [UInt8], from: Int) throws -> Int {
+        var index = from
+        var quote: UInt8?
+        while index < input.count {
+            let c = input[index]
+            index += 1
+            if let q = quote { if c == q { quote = nil } }
+            else if c == 34 || c == 39 { quote = c }
+            else if c == 62 { return index }
+        }
+        throw Failure.unavailable
+    }
+
+    /// Just past the end tag of the element `name` whose text content starts at `from`.
+    private static func endOfSignatureRawText(_ name: String, _ input: [UInt8], from: Int) throws -> Int {
+        let bytes = Array(name.utf8)
+        var scan = from
+        while scan + 2 + bytes.count < input.count {
+            if input[scan] == 60, input[scan + 1] == 47,
+               zip(input[(scan + 2)...], bytes).allSatisfy({ ((65...90).contains($0) ? $0 | 0x20 : $0) == $1 }),
+               [9, 10, 12, 13, 32, 47, 62].contains(input[scan + 2 + bytes.count]) {
+                return try endOfSignatureTag(input, from: scan + 2 + bytes.count)
+            }
+            scan += 1
+        }
+        throw Failure.unavailable
     }
 
     private static func entity(_ token: String) -> String? {

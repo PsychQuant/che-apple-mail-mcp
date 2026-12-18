@@ -134,12 +134,13 @@ final class LocalAccountListingTests: XCTestCase {
             XCTFail("never cannot answer for that name")
         } catch { XCTAssertTrue(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), error.localizedDescription) }
         XCTAssertEqual(silent.value, 0)
-        // Every directory mapped: the name is no account, and that is a parameter error.
+        // Every directory mapped: an address is not a display name, so a name that matches no
+        // address still cannot be told from an account's display name.
         let (mapped, quiet) = try await makeServer(.never, directories: [id], mapping: [id: owner])
         do {
             _ = try await mapped.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
-            XCTFail("no account has that name")
-        } catch MailError.invalidParameter { }
+            XCTFail("never cannot answer for that name")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), error.localizedDescription) }
         XCTAssertEqual(quiet.value, 0)
     }
 

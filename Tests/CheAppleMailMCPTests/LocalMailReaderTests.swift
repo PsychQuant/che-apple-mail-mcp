@@ -239,7 +239,11 @@ final class LocalMailReaderTests: XCTestCase {
         // written in it ends nothing.
         for html in ["<template><script>const s = \"</template>\";</script>Draft-only</template>Shown",
                      "<template><textarea></template></textarea>Hidden</template>Shown",
-                     "<template><template><style>a{content:'</template>'}</style></template><p>Hidden</p></template><p>Shown</p>"] {
+                     "<template><template><style>a{content:'</template>'}</style></template><p>Hidden</p></template><p>Shown</p>",
+                     // In head as in template; with the slash form; and an end tag whose quoted value holds `>`.
+                     "<head><script>const s = \"</head>\"; const note = \"private\";</script></head><body>Shown</body>",
+                     "<template><script/>let s = \"</template>\";</script>Hidden</template>Shown",
+                     "<template><textarea>x</textarea data-note=\"> </template>\">private</template>Shown"] {
             XCTAssertEqual(try LocalMailReaders.signatureText(from: html), "Shown", html)
         }
     }

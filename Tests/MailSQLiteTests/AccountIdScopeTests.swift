@@ -92,6 +92,32 @@ final class AccountIdScopeTests: XCTestCase {
         XCTAssertEqual(try reader.listMailboxes(accountName: nil, accountId: "UUID-A").count, 1)
     }
 
+    /// A slash followed by a combining mark is still a slash: the identifier names no account.
+    /// A `local` scheme in capitals is still the On My Mac store.
+    func testASlashBeforeACombiningMarkAndAnUppercaseLocalSchemeAreRecognised() throws {
+        let reader = try makeReader()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(reader.databasePath, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "INSERT INTO mailboxes VALUES (3, 'imap://UUID-A/\u{301}Parent/Child', 1, 7), (4, 'LOCAL://UUID-A/Archive', 1, 11)", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-A/\u{301}Parent"), 0)
+        XCTAssertEqual(try reader.listMailboxes(accountName: nil, accountId: "UUID-A/\u{301}Parent").count, 0)
+        XCTAssertEqual(try reader.getUnreadCount(mailbox: nil, accountName: "Shared", accountId: "UUID-A"), 10, "3 + 7, not the LOCAL row")
+    }
+
+    /// With no `account_id` the scope stays as it was before #739: the account named resolves
+    /// to a UUID and the URL is matched as before, ASCII case folded.
+    func testANameOnlyScopeIsUnchanged() throws {
+        let reader = try makeReader()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(reader.databasePath, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, "DELETE FROM mailboxes WHERE ROWID = 2; INSERT INTO mailboxes VALUES (5, 'imap://uuid-a/Other', 1, 4)", nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+        let solo = try EnvelopeIndexReader(databasePath: reader.databasePath, accountMapping: ["UUID-A": "Solo"])
+        XCTAssertEqual(try solo.getUnreadCount(mailbox: nil, accountName: "Solo", accountId: nil), 7, "3 + the lower-case spelling's 4")
+        XCTAssertEqual(try solo.getUnreadCount(mailbox: nil, accountName: "Solo", accountId: "UUID-A"), 3, "an explicit id is exact")
+    }
+
     func testAnEmptyAccountIdLeavesTheScopeToTheName() throws {
         let reader = try makeReader()
         for id in [nil, ""] as [String?] {
