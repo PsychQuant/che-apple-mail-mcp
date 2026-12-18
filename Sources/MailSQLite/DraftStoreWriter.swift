@@ -31,7 +31,9 @@ public final class DraftStoreWriter {
         public let mailboxRowId: Int64
         public let mailboxURL: String
         public let senderAddressRowId: Int64
-        /// To entries first, then Cc entries; `position` is the index in this list (#476).
+        /// To entries first, then Cc entries; `position` is the index in this list (#476). The
+        /// initializer puts the To entries first whatever order it is given, keeping the order within
+        /// each kind (#831).
         public let recipients: [Recipient]
         public var toAddresses: [String] { recipients.filter { $0.kind == .to }.map(\.address) }
         public let subject: String
@@ -46,7 +48,8 @@ public final class DraftStoreWriter {
                     subject: String, messageIdHash: Int64, messageIdHeader: String, documentUUID: UUID,
                     size: Int, flags: Int64, date: Date) {
             self.mailboxRowId = mailboxRowId; self.mailboxURL = mailboxURL
-            self.senderAddressRowId = senderAddressRowId; self.recipients = recipients
+            self.senderAddressRowId = senderAddressRowId
+            self.recipients = recipients.filter { $0.kind == .to } + recipients.filter { $0.kind == .cc }
             self.subject = subject; self.messageIdHash = messageIdHash; self.messageIdHeader = messageIdHeader
             self.documentUUID = documentUUID; self.size = size; self.flags = flags; self.date = date
         }
@@ -233,6 +236,29 @@ public final class DraftStoreWriter {
 
     // MARK: - Write
 
+    /// Reads the draft's recipient rows back as the last statement before `COMMIT` (#476, #831): a
+    /// trigger can skip an insert without an error (RAISE(IGNORE)), set a value to NULL, remove a row
+    /// in a later write of the transaction, or rewrite the address row a recipient points at, and the
+    /// MIME would then name a recipient the store does not. Each expected row must be matched by
+    /// exactly one stored row with integer `type` and `position`, the expected address row, and that
+    /// row's address (under the column's collation) and name (byte for byte); the counts must agree.
+    private func verifyRecipients(message mid: Int64,
+                                  expected: [(id: Int64, type: Int64, address: String, name: String)]) throws {
+        let differ = WriteError.sql("recipient rows differ from the expected rows")
+        guard try scalarInt("SELECT count(*) FROM recipients WHERE message = ?", [.int(mid)]) == Int64(expected.count) else {
+            throw differ
+        }
+        for (position, r) in expected.enumerated() {
+            let matches = try scalarInt("""
+                SELECT count(*) FROM recipients rc JOIN addresses a ON a.ROWID = rc.address
+                WHERE rc.message = ? AND typeof(rc.type) = 'integer' AND typeof(rc.position) = 'integer'
+                  AND rc.type = ? AND rc.position = ? AND rc.address = ?
+                  AND a.address = ? AND a.comment = ? COLLATE BINARY
+                """, [.int(mid), .int(r.type), .int(Int64(position)), .int(r.id), .text(r.address), .text(r.name)])
+            guard matches == 1 else { throw differ }
+        }
+    }
+
     public func insert(_ d: Draft, emlx: Data) throws -> Inserted {
         let now = Int64(d.date.timeIntervalSince1970)
         try exec("BEGIN IMMEDIATE")
@@ -243,7 +269,7 @@ public final class DraftStoreWriter {
                   url == d.mailboxURL, url.hasPrefix("imap://") else { throw WriteError.unexpectedMailbox }
             // #476: Mail keys `addresses` on (address NOCASE, comment BINARY) and keeps the
             // decoded display name in `comment`; an existing row is reused, never changed.
-            var recipientIds: [(id: Int64, type: Int64)] = []
+            var recipientIds: [(id: Int64, type: Int64, address: String, name: String)] = []
             for r in d.recipients {
                 // An existing exact row is reused; a row is inserted only when none holds exactly this
                 // address and name, so a store without the unique key gets no duplicate (#476).
@@ -258,7 +284,7 @@ public final class DraftStoreWriter {
                     found = try scalarInt(lookup, key)
                 }
                 guard let id = found else { throw WriteError.sql("recipient address row missing") }
-                recipientIds.append((id, r.kind.rawValue))
+                recipientIds.append((id, r.kind.rawValue, r.address, r.displayName))
             }
             try run("INSERT INTO conversations(flags, sync_key) VALUES (0, NULL)")
             let cid = sqlite3_last_insert_rowid(db)
@@ -293,17 +319,6 @@ public final class DraftStoreWriter {
                 try run("INSERT OR ABORT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
                         [.int(mid), .int(r.id), .int(r.type), .int(Int64(position))])
             }
-            // Read the draft's recipient rows back (#476): a trigger can skip an insert without an
-            // error (RAISE(IGNORE)), and the MIME would then name a recipient the store does not.
-            var stored: [(Int64, Int64, Int64)] = []
-            try query("SELECT address, type, position FROM recipients WHERE message = ? ORDER BY position, type",
-                      [.int(mid)]) { st in
-                stored.append((sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2)))
-            }
-            let expected = recipientIds.enumerated().map { ($1.id, $1.type, Int64($0)) }
-            guard stored.count == expected.count, zip(stored, expected).allSatisfy({ $0 == $1 }) else {
-                throw WriteError.sql("recipient rows differ from the expected rows")
-            }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",
                     [.int(mid), .int(mid)])
             try run("INSERT INTO local_message_actions(mailbox, source_mailbox, destination_mailbox, action_type, user_initiated) VALUES (?, NULL, ?, 2, 1)",
@@ -315,6 +330,7 @@ public final class DraftStoreWriter {
                 throw WriteError.sql("no WriteTransactionGeneration")
             }
             try run("UPDATE properties SET value = ? WHERE key = 'WriteTransactionGeneration'", [.int(wtg + 1)])
+            try verifyRecipients(message: mid, expected: recipientIds)
             try exec("COMMIT")
             return Inserted(messageRowId: mid, conversationId: cid, globalDataRowId: gid, actionRowId: aid,
                             messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created)

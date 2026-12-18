@@ -88,6 +88,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
   is now `displayNameControlCharacter` (#476).
+- The direct write's recipient read-back now runs as the last statement before
+  `COMMIT`, after every other write of the transaction; it fails the write when a
+  `type` or `position` is not an integer (`NULL` included), or when the address
+  row a recipient points at no longer holds the requested address and name
+  (#831). `DraftStoreWriter.Draft` orders its recipients To first, then Cc,
+  keeping the order within each kind. The spec now states that stores with
+  triggers or conflict clauses Mail's schema does not have are outside the
+  direct write's protection, and names two known limits.
 
 ## [6.0.0] - 2026-12-18
 
