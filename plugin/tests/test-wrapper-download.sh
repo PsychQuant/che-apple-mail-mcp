@@ -1129,14 +1129,20 @@ echo "Case 49: no plugin.json — the pin stays empty (#818)"
 # ============================================================
 # With the manifest missing, `if [[ -f "$PLUGIN_JSON" ]]` skips both reads and
 # DESIRED_VERSION keeps its leading "" (#818). Under `set -u` the wrapper must
-# still run the installed binary.
+# still run the installed binary, and with no pin it looks nothing up: the
+# latest release offers a newer binary with a matching digest, so a lookup it
+# should not make would install and run that binary instead.
 reset_state
 seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
 rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
-printf '404\n' > "$SCEN/api_latest.code"
+write_api api_latest "3.0.0" yes
+write_mock_binary_content "NEW-RUN-UNEXPECTED"
+write_matching_sha
 run_wrapper
 assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
-assert "no plugin.json: no unbound-variable error" '! grep -Fq "unbound variable" "$TEST_DIR/err.txt"'
+assert "no plugin.json: no release was looked up (the newer binary did not run)" \
+    'grep -Fq NEW-RUN-UNEXPECTED "$TEST_DIR/out.txt"; [ $? -eq 1 ]'
+assert "no plugin.json: no unbound-variable error" 'grep -Fq "unbound variable" "$TEST_DIR/err.txt"; [ $? -eq 1 ]'
 assert "no plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
