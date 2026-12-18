@@ -31,8 +31,9 @@ struct PermissionReport {
         var judgedFor: String {
             switch self {
             case .fullDiskAccess, .accessibility:
-                return "the process macOS holds responsible for this run, usually the app that "
-                    + "started it (a terminal, Claude.app), not this binary"
+                return "the process macOS holds responsible for this run, often the app that "
+                    + "started it (a terminal, Claude.app), and this binary only when it is its own "
+                    + "responsible process"
             case .automation:
                 return "this binary's own grant"
             }
@@ -149,6 +150,34 @@ struct PermissionReport {
 
     // MARK: text
 
+    /// The probe's own result, so two results with the same state get their own
+    /// next step (#817 verify r1: an unexpected open error is not missing Mail data).
+    func code(_ grant: Grant) -> String {
+        switch grant {
+        case .fullDiskAccess:
+            switch fda {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .noMailData: return "no-mail-data"
+            case .undetermined: return "undetermined"
+            }
+        case .automation:
+            switch automation {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .notDetermined: return "not-determined"
+            case .targetNotRunning: return "mail-not-running"
+            case .unknown(let status): return "unknown \(status)"
+            }
+        case .accessibility:
+            switch accessibility {
+            case .granted: return "granted"
+            case .denied: return "denied"
+            case .unsupported: return "unsupported"
+            }
+        }
+    }
+
     func detail(_ grant: Grant) -> String {
         switch grant {
         case .fullDiskAccess:
@@ -212,7 +241,7 @@ struct PermissionReport {
         lines.append("")
         lines.append("Grants:")
         for grant in Grant.allCases {
-            lines.append("  \(grant.name): \(state(grant).word) — \(detail(grant)).")
+            lines.append("  \(grant.name): \(state(grant).word) [\(code(grant))] — \(detail(grant)).")
             lines.append("    Judged for: \(grant.judgedFor).")
         }
         lines.append("")

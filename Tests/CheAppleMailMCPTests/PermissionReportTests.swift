@@ -95,7 +95,42 @@ final class PermissionReportTests: XCTestCase {
         XCTAssertTrue(text.contains("never"), text)
     }
 
+    // MARK: probe result codes
+
+    // spec-example: permission-check / Unexpected open error is not missing Mail data
+    func testUnexpectedOpenErrorIsNotMissingMailData() {
+        let unexpected = line(report(fda: .undetermined).text, startingWith: "Full Disk Access:")
+        let missing = line(report(fda: .noMailData).text, startingWith: "Full Disk Access:")
+        XCTAssertTrue(unexpected.contains("cannot tell [undetermined]"), unexpected)
+        XCTAssertTrue(missing.contains("cannot tell [no-mail-data]"), missing)
+    }
+
+    // spec-example: permission-check / Mail not running has its own code
+    func testMailNotRunningHasItsOwnCode() {
+        let automation = line(report(automation: .targetNotRunning).text, startingWith: "Automation (Mail):")
+        XCTAssertTrue(automation.contains("cannot tell [mail-not-running]"), automation)
+    }
+
+    func testEveryProbeResultHasADistinctCode() {
+        let fda: [FDAStatus.Probe] = [.granted, .denied, .noMailData, .undetermined]
+        let automation: [AutomationStatus.State] = [.granted, .denied, .notDetermined, .targetNotRunning, .unknown(-50)]
+        let accessibility: [AccessibilityStatus.Probe] = [.granted, .denied, .unsupported]
+        XCTAssertEqual(Set(fda.map { report(fda: $0).code(.fullDiskAccess) }).count, fda.count)
+        XCTAssertEqual(Set(automation.map { report(automation: $0).code(.automation) }).count, automation.count)
+        XCTAssertEqual(Set(accessibility.map { report(accessibility: $0).code(.accessibility) }).count,
+                       accessibility.count)
+        XCTAssertEqual(report(automation: .unknown(-50)).code(.automation), "unknown -50")
+    }
+
     // MARK: whose states
+
+    // spec-example: permission-check / Responsible process is not ruled out
+    func testResponsibleProcessIsNotRuledOut() {
+        let text = report().text
+        XCTAssertFalse(text.contains("not this binary"), text)
+        XCTAssertEqual(text.components(separatedBy: "this binary only when it is its own responsible process").count - 1,
+                       2, text)
+    }
 
     // spec-example: permission-check / Report names the check tools
     func testReportNamesTheCheckTools() {

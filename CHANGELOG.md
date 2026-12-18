@@ -23,7 +23,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   non-prompting probes only: no prompt, no settings pane, Mail is not launched.
   The flag wins over `--setup`, `--check-fda` and `--version`; the
   direct-transport commands keep their exact-argument rule. Binaries up to
-  6.0.0 do not know the flag and start the stdio server instead.
+  6.0.0 do not know the flag and start the stdio server instead. Each grant
+  line carries the probe's result code in brackets (`[no-mail-data]`,
+  `[undetermined]`, `[mail-not-running]`, `[not-determined]`,
+  `[unknown <status>]`, …); Full Disk Access and Accessibility are described as
+  judged for the responsible process, often the app that started the run, and
+  the binary only when it is its own responsible process.
 
 ## [6.0.0] - 2026-12-18
 
