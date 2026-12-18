@@ -54,10 +54,12 @@ public enum MailLiveChecks {
     /// Every problem of a record: the shared checks, the header order, and this project's columns in every
     /// row that the shared checks could read by name.
     public static func recordProblems(_ text: String) -> [String] {
-        var problems = LiveCheckFormat.recordProblems(text, project: project)
         let split = LiveCheckCSV.split(text)
+        // A header out of the project's order names no column by name (#816 verify r2).
+        let ordered = split.rows.first.map { $0.map(ExactKey.init) == header.map(ExactKey.init) } ?? false
+        var problems = LiveCheckFormat.recordProblems(text, project: project, trustHeader: ordered)
         guard let names = split.rows.first, !text.unicodeScalars.starts(with: ["\u{feff}"]) else { return problems }
-        if names.map(ExactKey.init) != header.map(ExactKey.init) {
+        if !ordered {
             problems.append("the header row is not in the project's order")
             return problems
         }
@@ -70,6 +72,15 @@ public enum MailLiveChecks {
         }
         return problems
     }
+
+    /// The record decoded from its bytes as strict UTF-8; nil when they are not UTF-8. A byte order mark is kept as
+    /// U+FEFF, so the checker reports it (#816 verify r2: Foundation's UTF-8 readers drop it).
+    public static func read(_ data: Data) -> String? {
+        String(validating: data, as: UTF8.self)
+    }
+
+    /// The repository a bare `#N` issue refers to.
+    public static let repository = "PsychQuant/che-apple-mail-mcp"
 
     /// The rows that have exactly one cell per header name, with the line each starts on.
     public static func rows(_ text: String) -> [(line: Int, row: LiveCheckRow)] { rows(LiveCheckCSV.split(text)) }

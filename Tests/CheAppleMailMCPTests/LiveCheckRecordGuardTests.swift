@@ -14,8 +14,10 @@ final class LiveCheckRecordGuardTests: XCTestCase {
     static let repoRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
+    /// The record as read from its bytes (strict UTF-8; a byte order mark is kept and reported).
     static func recordText() throws -> String {
-        try String(contentsOf: repoRoot.appendingPathComponent(MailLiveChecks.recordPath), encoding: .utf8)
+        try XCTUnwrap(MailLiveChecks.read(Data(contentsOf: repoRoot.appendingPathComponent(MailLiveChecks.recordPath))),
+                      "\(MailLiveChecks.recordPath) is not UTF-8")
     }
 
     // spec-example: live-check-record / the expected subjects of three tools
@@ -96,6 +98,10 @@ extension LiveCheckRecordGuardTests {
         }
         XCTAssertEqual(LiveCheckCaveat.caveatedTools, notPassed,
                        "LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
+        // spec-example: live-check-record / the stored passed set is compared directly
+        let registered = Set(LiveCheckSubjects.expected.map(\.tool))
+        XCTAssertEqual(LiveCheckCaveat.toolsWithPassedLiveResult, registered.subtracting(notPassed),
+                       "LiveCheckCaveat.toolsWithPassedLiveResult must list exactly the tools whose subjects all passed")
         for tool in CheAppleMailMCPServer.defineTools() {
             let description = tool.description ?? ""
             if LiveCheckCaveat.caveatedTools.contains(tool.name) {

@@ -8,7 +8,7 @@ import LiveChecks
 //                                          deletes the subject's not run row and regenerates the page
 // scripts/release.sh runs open-issues before it creates the tag.
 
-let repository = "PsychQuant/che-apple-mail-mcp"
+let repository = MailLiveChecks.repository
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
     // fputs, not FileHandle.write: the non-throwing write aborts on a broken pipe (#346).
@@ -17,9 +17,10 @@ func fail(_ message: String, code: Int32 = 1) -> Never {
 }
 
 func readRecord() -> String {
-    guard let text = try? String(contentsOfFile: MailLiveChecks.recordPath, encoding: .utf8) else {
+    guard let data = FileManager.default.contents(atPath: MailLiveChecks.recordPath) else {
         fail("cannot read \(MailLiveChecks.recordPath); run from the repository root")
     }
+    guard let text = MailLiveChecks.read(data) else { fail("\(MailLiveChecks.recordPath) is not UTF-8") }
     return text
 }
 
@@ -73,16 +74,30 @@ func openIssues() {
     print("all \(issues.count) tracking issue(s) of latest non-passed rows are open")
 }
 
+/// An exclusive lock on the docs directory for the whole read-modify-write, so two recordings never lose a row
+/// (#816 verify r2). The lock goes when the process ends.
+func lockDocs() {
+    let directory = (MailLiveChecks.recordPath as NSString).deletingLastPathComponent
+    let fd = open(directory, O_RDONLY)
+    guard fd >= 0, flock(fd, LOCK_EX) == 0 else { fail("cannot lock \(directory): errno \(errno)") }
+}
+
 func record(_ arguments: [String]) {
+    lockDocs()
     switch LiveCheckRecorder.record(readRecord(), arguments: arguments) {
     case .refused(let problems):
         fail("nothing written:\n" + problems.joined(separator: "\n"))
     case .written(let text, let passedTools):
         do {
             try text.write(toFile: MailLiveChecks.recordPath, atomically: true, encoding: .utf8)
+        } catch {
+            fail("nothing written: cannot write \(MailLiveChecks.recordPath): \(error.localizedDescription)")
+        }
+        do {
             try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath, atomically: true, encoding: .utf8)
         } catch {
-            fail("cannot write the record or the page: \(error.localizedDescription)")
+            fail("the run is saved in \(MailLiveChecks.recordPath), but \(MailLiveChecks.pagePath) could not be written "
+                 + "(\(error.localizedDescription)); do not record the run again: run `\(MailLiveChecks.pageCommand)`")
         }
         print("wrote \(MailLiveChecks.recordPath) and \(MailLiveChecks.pagePath)")
         print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "

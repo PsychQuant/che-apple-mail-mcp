@@ -74,6 +74,9 @@ public enum LiveCheckPage {
             case ">": out += "&gt;"
             case "\"": out += "&quot;"
             case "\r", "\n": out += " "
+            // Another control character cannot be shown in HTML; it shows as its code point (#816 verify r2).
+            case _ where scalar.properties.generalCategory == .control:
+                out += String(format: "[U+%04X]", scalar.value)
             default: out.unicodeScalars.append(scalar)
             }
         }
@@ -84,14 +87,18 @@ public enum LiveCheckPage {
 /// The tracking issues the open-issue check asks about: the issue of every subject whose latest row is not
 /// `passed`, each once, in the order of the subjects (#816).
 public enum LiveCheckIssues {
-    public static func toAsk(_ text: String) -> [String] {
+    /// Each issue once, after `#N` is resolved to this repository (owner and repository compare case-insensitively,
+    /// as on GitHub) (#816 verify r2).
+    public static func toAsk(_ text: String, repository: String = MailLiveChecks.repository) -> [String] {
         var seen = Set<ExactKey>()
         var issues: [String] = []
         let latest = MailLiveChecks.latest(text)
             .sorted { $0.subject.map(ExactKey.init).lexicographicallyPrecedes($1.subject.map(ExactKey.init)) }
         for (_, row) in latest {
             let issue = row.value("issue")
-            guard row.value("result") != "passed", !issue.isEmpty, seen.insert(ExactKey(issue)).inserted else { continue }
+            let target = issue.hasPrefix("#") ? repository + issue : issue
+            guard row.value("result") != "passed", !issue.isEmpty,
+                  seen.insert(ExactKey(target.lowercased())).inserted else { continue }
             issues.append(issue)
         }
         return issues
@@ -107,3 +114,4 @@ public enum LiveCheckIssues {
         return ["issue", "view", number, "--repo", "github.com/" + repo, "--json", "state", "--jq", ".state"]
     }
 }
+

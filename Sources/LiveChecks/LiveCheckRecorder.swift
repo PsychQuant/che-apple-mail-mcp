@@ -37,12 +37,21 @@ public enum LiveCheckRecorder {
         func sameSubject(_ row: LiveCheckRow) -> Bool {
             MailLiveChecks.project.subjectColumns.map { ExactKey(row.value($0)) } == subject
         }
-        var rows = MailLiveChecks.rows(text).map(\.row)
+        let parsed = MailLiveChecks.rows(text)
+        var rows = parsed.map(\.row)
+        let held = parsed.filter { sameSubject($0.row) }.map(\.line)
         if new.value("result") == "not run" {
-            if rows.contains(where: sameSubject) {
-                return .refused(["the subject already has a row; a not run row is only for a subject with no row"])
+            if !held.isEmpty {
+                let lines = held.map(String.init).joined(separator: ", ")
+                return .refused(["the subject already has a row on line\(held.count > 1 ? "s" : "") \(lines); "
+                                 + "a not run row is only for a subject with no row"])
             }
         } else {
+            // Every registered subject has a row (the guard checks it), so a run of a subject the record does not
+            // hold is a mistyped or unregistered subject (#816 verify r2).
+            guard !held.isEmpty else {
+                return .refused(["the subject has no row in the record; every registered subject has one (the guard checks it)"])
+            }
             // A subject's first run replaces its `not run` row, whatever the run's result.
             rows.removeAll { sameSubject($0) && $0.value("result") == "not run" }
         }

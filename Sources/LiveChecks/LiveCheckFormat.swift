@@ -241,7 +241,9 @@ public enum LiveCheckFormat {
         return "line \(line): column \(column)\(rest)"
     }
 
-    public static func recordProblems(_ text: String, project: LiveCheckProject) -> [String] {
+    /// `trustHeader` false names every column by number even when the shared header checks pass (a project whose
+    /// own header rules fail, #816 verify r2).
+    public static func recordProblems(_ text: String, project: LiveCheckProject, trustHeader: Bool = true) -> [String] {
         let keys = project.subjectColumns
         let pathList = project.paths.contains { $0.contains(";") } ? ["the path list names a path holding ;"] : []
         if text.unicodeScalars.first == "\u{feff}" { return ["the file starts with a byte order mark"] + pathList }
@@ -252,7 +254,7 @@ public enum LiveCheckFormat {
         let quoting = split.problems
         let head = headerProblems(header, subjectColumns: keys)
         // A header name names cells only when the whole header row is free of problems, quoting included.
-        let namesOK = head.isEmpty && !quoting.contains { $0.row == 0 }
+        let namesOK = trustHeader && head.isEmpty && !quoting.contains { $0.row == 0 }
         func nameOf(_ column: Int) -> String {
             namesOK && column <= header.count ? header[column - 1] : "column \(column)"
         }
@@ -321,12 +323,20 @@ public enum LiveCheckFormat {
                 }
             }
             let result = byName.value("result")
+            let placed = Set(numberOf.values)   // the columns whose cell the row checks above
             for (column, name) in repeated {
                 if agreed.contains(column) || column > cells.count { continue }
-                if cells[column - 1].isEmpty {
-                    // A cell every row fills, or one a passed or failed row fills, may not be empty under either copy.
-                    // `issue` too: filled unless the row's result is `passed` (#816 verify r1).
-                    if name == "when" || (runFilled.contains(name) && ["passed", "failed"].contains(result))
+                let cell = cells[column - 1]
+                if !placed.contains(column) {
+                    // A copy whose value the row took from another copy: its own whitespace and `@` (#816 verify r2).
+                    if hasSurroundingWhitespace(cell) { problems.append("line \(number): column \(column): leading or trailing whitespace") }
+                    if name != "evidence" && cell.contains("@") { problems.append("line \(number): column \(column) contains @") }
+                }
+                if cell.isEmpty {
+                    // Every row fills `when` and `result`; `issue` unless the result is `passed`; the run cells unless
+                    // the result is `not run` or `unknown` (an invalid result is checked as a run) (#816 verify r1, r2).
+                    let runResult = byName.has("result") && result != "not run" && result != "unknown"
+                    if name == "when" || name == "result" || (runFilled.contains(name) && runResult)
                         || (name == "issue" && byName.has("result") && result != "passed") {
                         problems.append("line \(number): column \(column): \(name)")
                     }
@@ -334,7 +344,7 @@ public enum LiveCheckFormat {
                 }
                 if result == "not run" && notRunEmpty.contains(name) {
                     problems.append("line \(number): column \(column): \(name) is filled in a not run row")
-                } else if !formatOK(name, cells[column - 1], project: project) {
+                } else if !formatOK(name, cell, project: project) {
                     problems.append("line \(number): column \(column): \(name)")
                 }
             }

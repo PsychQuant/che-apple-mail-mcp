@@ -38,7 +38,7 @@ final class FixRoundOneTests: XCTestCase {
             ["result": "not run", "account_type": "", "duration_s": "", "environment": "", "evidence": "",
              "issue": "#900", "input_scale": "", "difficulty": "", "paths": "", "steps": ""]))
         guard case .refused(let problems) = refused else { return XCTFail("a second not run row was written") }
-        XCTAssertEqual(problems, ["the subject already has a row; a not run row is only for a subject with no row"])
+        XCTAssertEqual(problems, ["the subject already has a row on line 2; a not run row is only for a subject with no row"])
     }
 
     // spec-example: live-check-record / a malformed run writes nothing
