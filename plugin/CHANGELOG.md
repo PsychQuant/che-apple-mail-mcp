@@ -21,6 +21,9 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+## [6.0.0] - 2026-12-18
+
+- `binary_version` 5.0.0 → 6.0.0, so the plugin ships the binary that knows `transport: "imap"` and `CHE_MAIL_APP_ACCESS` ([#780](https://github.com/PsychQuant/che-apple-mail-mcp/issues/780)). The full list is the server CHANGELOG's [6.0.0].
 - 同步撰寫與簽名規則，說明如何確認執行檔支援 `transport: "imap"`，以及如何處理禁止操作 Mail 或伺服器結果不明的情形。
 
 ## [5.0.0] - 2026-11-23
