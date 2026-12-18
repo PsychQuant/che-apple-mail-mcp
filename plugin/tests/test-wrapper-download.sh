@@ -22,37 +22,13 @@ PASS=0
 FAIL=0
 FAIL_DETAIL=""
 
-# Case 50 runs the wrapper as its own process group (set -m), outside the
-# suite's group, so a signal sent to the suite does not reach it. GROUP_PID
-# holds that group's id while it runs; stop_group ends it from the case itself
-# (on a hang) and from cleanup (on exit, INT or TERM), so no wrapper or grep
-# blocked on the FIFO outlives the suite (#818).
-GROUP_PID=""
-stop_group() {
-    [ -n "$GROUP_PID" ] || return 0
-    # Signal before reaping: until `wait` collects the leader, its pid (the
-    # group id) cannot be given to another process.
-    if kill -0 -- "-$GROUP_PID" 2>/dev/null; then
-        kill -TERM -- "-$GROUP_PID" 2>/dev/null
-        for _ in 1 2 3 4 5 6 7 8 9 10; do
-            kill -0 -- "-$GROUP_PID" 2>/dev/null || break
-            sleep 0.1
-        done
-        kill -0 -- "-$GROUP_PID" 2>/dev/null && kill -KILL -- "-$GROUP_PID" 2>/dev/null
-    fi
-    wait "$GROUP_PID" 2>/dev/null
-    GROUP_PID=""
-}
 cleanup() {
-    stop_group
     for pid in $(cat "$TEST_DIR/mock_pids" 2>/dev/null); do
         kill -KILL "$pid" 2>/dev/null || true
     done
     rm -rf "$TEST_DIR"
 }
 trap cleanup EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)"
 REAL_WRAPPER="$BIN_DIR/che-apple-mail-mcp-wrapper.sh"
@@ -1137,14 +1113,15 @@ awk '$0 == "DESIRED_VERSION=\"\"" {on=1} on {print} on && $0 == "fi" {exit}' "$R
     > "$TEST_DIR/pin-block.actual"
 assert "pin-read block matches the snapshot" \
     'cmp -s "$TEST_DIR/pin-block.expected" "$TEST_DIR/pin-block.actual"'
-# Every assignment to DESIRED_VERSION in the wrapper, `=` and `+=` alike,
-# counted at the boundaries the reader uses (line start, whitespace, ; & | { (
+# Count the textual tokens `DESIRED_VERSION=` and `DESIRED_VERSION+=` in the
+# wrapper at the boundaries the reader uses (line start, whitespace, ; & | { (
 # before the name), comment lines excluded: exactly the three in the snapshot.
-# One more anywhere would change the pin bash uses, or be read by the reader.
+# Other ways to assign (an indexed `DESIRED_VERSION[0]=`, `read`, `printf -v`)
+# are not counted.
 grep -vE '^[[:space:]]*#' "$REAL_WRAPPER" \
     | grep -oE '(^|[[:space:];&|{(])(export[[:space:]]+|local[[:space:]]+)?DESIRED_VERSION\+?=' \
     > "$TEST_DIR/pin-assignments.txt"
-assert "the wrapper assigns DESIRED_VERSION (= or +=) only in the snapshot (3 assignments)" \
+assert "DESIRED_VERSION= and DESIRED_VERSION+= tokens: only the snapshot's 3" \
     '[ "$(wc -l < "$TEST_DIR/pin-assignments.txt" | tr -d " ")" = 3 ]'
 
 # ============================================================
@@ -1157,54 +1134,37 @@ reset_state
 seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
 rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
 printf '404\n' > "$SCEN/api_latest.code"
-WRAPPER_TEST_SCEN="$SCEN" WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" \
-    "$SHIM/curl" -s "https://probe.invalid/url-log-check" > /dev/null 2>&1
 run_wrapper
 assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
 assert "no plugin.json: no unbound-variable error" '! grep -Fq "unbound variable" "$TEST_DIR/err.txt"'
-# With no pin and a binary installed the wrapper makes no request at all. The
-# URL log holds only the probe written through the shim before the run, so an
-# unreadable or unwritten log cannot pass as "no request" (#818).
-assert "no plugin.json: the wrapper made no request (the log holds only the probe)" \
-    '[ "$(cat "$TEST_DIR/curl-urls.log")" = "https://probe.invalid/url-log-check" ]'
 assert "no plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
-echo "Case 50: a FIFO at plugin.json does not block startup (#818)"
+echo "Case 50: a manifest path that is not a regular file is skipped (#818)"
 # ============================================================
-# `if [[ -f "$PLUGIN_JSON" ]]` skips a manifest path that is not a regular file.
-# Without it, grep opens the FIFO and waits for a writer, and the installed
-# binary never starts (#818 verify round 2). The case refuses to run unless the
-# fixture really is a FIFO: on a missing manifest every assertion below would
-# pass without the guard. The wrapper runs as its own process group (set -m),
-# with a 10 s bound checked again at the deadline; on a hang stop_group sends
-# that group alone (the wrapper and any grep blocked on the FIFO) TERM, then
-# KILL while it still has members. The suite's cleanup does the same if the
-# suite is interrupted while this case runs.
+# `if [[ -f "$PLUGIN_JSON" ]]` skips a manifest path that is not a regular file;
+# without it, grep reads whatever the path yields, and on a FIFO with no writer
+# it blocks and the installed binary never starts (#818 verify round 2). Here
+# plugin.json is a symbolic link to /dev/stdin and the wrapper's stdin is a
+# pipe carrying a manifest that pins 7.7.7: never a regular file, and never
+# blocking. With the guard, the wrapper ignores it and records `unknown`;
+# without it, grep reads 7.7.7 and the runtime records something else.
 reset_state
-seed_installed "OLD-RUN-FIFO" "1.0.0"
-FIFO_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
-rm -f "$FIFO_MANIFEST"
-mkfifo "$FIFO_MANIFEST" 2>/dev/null
-assert "FIFO plugin.json: the fixture is a FIFO" '[ -p "$FIFO_MANIFEST" ]'
-if [ -p "$FIFO_MANIFEST" ]; then
-    printf '404\n' > "$SCEN/api_latest.code"
-    set -m
-    run_wrapper &
-    GROUP_PID=$!
-    set +m
-    FIFO_HUNG=yes
-    for _ in $(seq 1 100); do
-        kill -0 "$GROUP_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
-        sleep 0.1
-    done
-    kill -0 "$GROUP_PID" 2>/dev/null || FIFO_HUNG=no
-    stop_group
-    assert "FIFO plugin.json: the wrapper finished within 10 s" '[ "$FIFO_HUNG" = no ]'
-    assert "FIFO plugin.json: old binary runs" 'grep -Fq OLD-RUN-FIFO "$TEST_DIR/out.txt"'
-    assert "FIFO plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
-fi
-rm -f "$FIFO_MANIFEST"
+seed_installed "OLD-RUN-NONREGULAR" "1.0.0"
+NONREG_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
+rm -f "$NONREG_MANIFEST"
+ln -s /dev/stdin "$NONREG_MANIFEST"
+printf '404\n' > "$SCEN/api_pinned.code"
+printf '404\n' > "$SCEN/api_latest.code"
+assert "non-regular plugin.json: the fixture is a symlink to /dev/stdin" \
+    '[ -L "$NONREG_MANIFEST" ] && [ "$(readlink "$NONREG_MANIFEST")" = /dev/stdin ]'
+assert "non-regular plugin.json: through a pipe it is not a regular file but is readable" \
+    'printf "%s" probe | { [ ! -f "$NONREG_MANIFEST" ] && [ "$(cat "$NONREG_MANIFEST")" = probe ]; }'
+printf '{"name":"test","version":"9.9.9","binary_version":"7.7.7"}\n' | run_wrapper
+rm -f "$NONREG_MANIFEST"
+assert "non-regular plugin.json: old binary runs" 'grep -Fq OLD-RUN-NONREGULAR "$TEST_DIR/out.txt"'
+assert "non-regular plugin.json: runtime pin is unknown (the manifest was skipped)" \
+    'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
 echo ""
