@@ -511,6 +511,20 @@ final class ComposeRefusalTests: XCTestCase {
         XCTAssertThrowsError(try parseCreateDraftBodyFormat(.int(1), directEnabled: true))
     }
 
+    // spec-example: message-composition / an unknown format with the direct write names all three values
+    func testAnUnknownFormatWithTheDirectWriteNamesAllThreeValues() {
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: true)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            for value in ["\"plain\"", "\"markdown\"", "\"html\""] {
+                XCTAssertTrue(message.contains(value), message)
+            }
+        }
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: false)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertFalse(message.contains("\"markdown\""), "the disabled path keeps its message: \(message)")
+        }
+    }
+
     func testParseBodyFormat_plainAndOmittedStillWork() throws {
         XCTAssertEqual(try parseBodyFormat("plain"), .plain)
         XCTAssertEqual(try parseBodyFormat(nil), .plain)

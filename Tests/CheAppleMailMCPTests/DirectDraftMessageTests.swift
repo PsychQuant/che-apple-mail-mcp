@@ -541,6 +541,24 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertFalse(html.contains("<li"), html)
     }
 
+    // spec-example: message-composition / a too-large Markdown source is refused before parsing
+    func testATooLargeMarkdownSourceIsRefusedBeforeParsing() {
+        let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)
+        XCTAssertThrowsError(try DirectDraft.renderBody(body, format: .markdown,
+                                                        markdownParser: { _ in XCTFail("the parser must not run"); return ("", "") }))
+        XCTAssertThrowsError(try DirectDraft.renderBody(body, format: .html))
+        XCTAssertNoThrow(try DirectDraft.renderBody(body, format: .plain), "plain has no limit")
+        var parsed = 0
+        XCTAssertNoThrow(try DirectDraft.renderBody("**hi**", format: .markdown,
+                                                    markdownParser: { _ in parsed += 1; return ("hi", "<strong>hi</strong>") }))
+        XCTAssertEqual(parsed, 1)
+    }
+
+    func testATrailingCRInAPlainBodyStaysSevenBit() {
+        let s = text(build(body: "a\r"))
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), s)
+    }
+
     // spec-example: message-composition / a NUL in caller HTML makes the HTML part quoted-printable
     func testANulInCallerHTMLMakesTheHTMLPartQuotedPrintable() throws {
         let s = try buildRich("<p>a\u{0}b</p>", .html)

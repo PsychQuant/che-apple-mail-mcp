@@ -1547,7 +1547,9 @@ final class ServerSchemaTests: XCTestCase {
         guard case .object(let format)? = props["format"], case .string(let text)? = format["description"] else {
             return XCTFail("create_draft format description missing")
         }
-        for part in ["transport=imap", "CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT", "NOT YET RUN AGAINST A REAL MAIL STORE", "#480"] {
+        for part in ["transport=imap whatever CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT holds", "transport=mail (explicit or default)",
+                     "With transport=mail and without that variable they are refused", "never takes the GUI path",
+                     "NOT YET RUN AGAINST A REAL MAIL STORE", "#480"] {
             XCTAssertTrue(text.contains(part), "missing \(part): \(text)")
         }
     }
