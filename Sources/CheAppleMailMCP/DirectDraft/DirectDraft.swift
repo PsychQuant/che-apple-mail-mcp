@@ -21,7 +21,7 @@ enum DirectDraft {
     // MARK: - Eligibility (closed list — anything else takes the GUI path)
 
     enum Ineligible: Equatable {
-        case disabled, format, attachments, ccOrBcc, noRecipient, displayName, unsupportedAddress,
+        case disabled, format, attachments, bcc, noRecipient, displayNameControlCharacter, unsupportedAddress,
              emptySubject, missingFromAddress, fromNotBare, signature
 
         var reason: String {
@@ -29,10 +29,11 @@ enum DirectDraft {
             case .disabled: return "\(DirectDraft.envKey) is not set"
             case .format: return "only plain text is written directly"
             case .attachments: return "attachments are not written directly"
-            case .ccOrBcc: return "cc/bcc are not written directly"
+            case .bcc: return "bcc is not written directly"
             case .noRecipient: return "no To recipient"
-            case .displayName: return "display-name recipients are not written directly"
-            case .unsupportedAddress: return "a recipient is not a plain addr-spec of at most 254 octets"
+            case .displayNameControlCharacter: return "a recipient display name contains a control character"
+            case .unsupportedAddress:
+                return "a recipient is not a plain addr-spec of at most 254 octets, with an optional display name that has no unquoted comma and is not an empty quoted name"
             case .emptySubject: return "empty subject"
             case .missingFromAddress: return "from_address is required to pick the account"
             case .fromNotBare: return "from_address must be a bare address"
@@ -47,17 +48,16 @@ enum DirectDraft {
         guard enabled else { return .disabled }
         guard format == .plain else { return .format }
         guard attachments.isEmpty else { return .attachments }
-        guard cc.isEmpty, bcc.isEmpty else { return .ccOrBcc }
+        // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
+        guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
-        for raw in to {
-            let parsed = parseRecipient(raw)
-            if parsed.name != nil || raw.trimmingCharacters(in: .whitespaces) != parsed.address {
-                return .displayName
-            }
-            // Folding cannot split an address, so its length is bounded here (#622).
-            if !isSimpleAddrSpec(parsed.address) || parsed.address.utf8.count > maxAddressOctets {
-                return .unsupportedAddress
-            }
+        // Condition 5 across every entry, then condition 6: the first condition that holds is reported.
+        let entries = to + cc
+        if entries.contains(where: { parseRecipient($0).name?.unicodeScalars.contains(where: isControl) == true }) {
+            return .displayNameControlCharacter
+        }
+        for raw in entries {
+            if let problem = recipientProblem(raw) { return problem }
         }
         guard !subject.isEmpty else { return .emptySubject }
         guard let from = fromAddress, !from.isEmpty else { return .missingFromAddress }
@@ -70,6 +70,33 @@ enum DirectDraft {
         guard signature.mode != .named else { return .signature }
         return nil
     }
+
+    /// Conditions 5 and 6 of the closed eligibility list for one To or Cc entry (#476).
+    /// Any form the parser does not take apart cleanly is condition 6, and the GUI path,
+    /// which validates recipients itself, decides about it.
+    static func recipientProblem(_ raw: String) -> Ineligible? {
+        let parsed = parseRecipient(raw)
+        if let name = parsed.name, name.unicodeScalars.contains(where: isControl) {
+            return .displayNameControlCharacter
+        }
+        // Folding cannot split an address, so its length is bounded here (#622).
+        guard !parsed.address.unicodeScalars.contains(where: isControl), isSimpleAddrSpec(parsed.address),
+              parsed.address.utf8.count <= maxAddressOctets else { return .unsupportedAddress }
+        if parsed.name == nil {
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            // Whitespace inside the angle brackets is not part of the address (#476).
+            let inner = trimmed.hasPrefix("<") && trimmed.hasSuffix(">")
+                ? String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces) : nil
+            guard trimmed == parsed.address || inner == parsed.address else { return .unsupportedAddress }
+        } else if hasUnquotedDisplayNameComma(raw) {
+            // #411: the GUI path refuses an unquoted comma in a name; the direct write must not accept it.
+            return .unsupportedAddress
+        }
+        return nil
+    }
+
+    /// A C0 control character or DEL. In a header they would end the line or be rejected.
+    static func isControl(_ scalar: Unicode.Scalar) -> Bool { scalar.value < 0x20 || scalar.value == 0x7F }
 
     /// Whether the direct write, which inserts no signature, gives what the
     /// selection asks for: always for none; for mail_default only when Mail
@@ -102,7 +129,8 @@ enum DirectDraft {
     /// Non-ASCII goes out as UTF-8: RFC 2047 encoded words in headers,
     /// quoted-printable in the body. An ASCII body with a line over
     /// `maxLineOctets` goes out as quoted-printable too (#588).
-    static func buildMessage(fromName: String?, fromAddress: String, to: [String], subject: String, body: String,
+    static func buildMessage(fromName: String?, fromAddress: String, to: [String], cc: [String] = [],
+                             subject: String, body: String,
                              date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
                              mailVersion: String, timeZone: TimeZone = .current) -> Message {
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "localhost"
@@ -124,8 +152,8 @@ enum DirectDraft {
             "X-Apple-Mail-Signature: ",
             "Message-Id: <\(messageId)>",
             "X-Uniform-Type-Identifier: com.apple.mail-draft",
-            foldedHeaderLine("To: \(to.map { $0.trimmingCharacters(in: .whitespaces) }.joined(separator: ", "))"),
-        ]
+            addressHeader("To", to),
+        ] + (cc.isEmpty ? [] : [addressHeader("Cc", cc)])
 
         let html = "<html><head></head><body dir=\"auto\" style=\"overflow-wrap: break-word; "
             + "-webkit-nbsp-mode: space; line-break: after-white-space;\">\n"
@@ -233,20 +261,74 @@ enum DirectDraft {
     }
 
     /// RFC 2047 `B` encoded words of at most 45 UTF-8 bytes each (60 base64
-    /// characters), split on character boundaries and folded with LF + space.
+    /// characters), split on character boundaries (between scalars only inside a character
+    /// longer than 45 bytes) and folded with LF + space.
     static func encodedWords(_ text: String) -> String {
         var words: [String] = []
         var chunk = Data()
-        for character in text {
-            let bytes = Data(String(character).utf8)
+        // A character longer than one word holds is split between its scalars (#476), so no
+        // word passes 45 bytes; any other character stays whole, as before.
+        func add(_ bytes: Data) {
             if chunk.count + bytes.count > 45, !chunk.isEmpty {
                 words.append("=?utf-8?B?\(chunk.base64EncodedString())?=")
                 chunk = Data()
             }
             chunk.append(bytes)
         }
+        for character in text {
+            let bytes = Data(String(character).utf8)
+            if bytes.count > 45 {
+                for scalar in character.unicodeScalars { add(Data(String(scalar).utf8)) }
+            } else {
+                add(bytes)
+            }
+        }
         if !chunk.isEmpty { words.append("=?utf-8?B?\(chunk.base64EncodedString())?=") }
         return words.joined(separator: "\n ")
+    }
+
+    /// The longest display name, in octets, written as given; a longer one goes out as
+    /// encoded words, which fold themselves (#476).
+    static let maxPlainNameOctets = 200
+
+    /// One mailbox of a `To:` or `Cc:` header, and whether its name went out as encoded words.
+    struct RenderedMailbox: Equatable {
+        let text: String
+        let encoded: Bool
+    }
+
+    /// #476: how a recipient goes into a header is decided from the name alone. Printable ASCII
+    /// without `=?` and at most `maxPlainNameOctets` is written as given (quoted when it holds an
+    /// RFC 5322 special); any other name is written as encoded words, so a reader decodes exactly
+    /// the stored name, and its angle address goes on its own line so that no line holding an
+    /// encoded word passes 76 characters (RFC 2047 section 2).
+    static func renderMailbox(name: String?, address: String) -> RenderedMailbox {
+        guard let name, !name.isEmpty else { return RenderedMailbox(text: address, encoded: false) }
+        let printable = name.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0x7F }
+        if printable, !name.contains("=?"), name.utf8.count <= maxPlainNameOctets {
+            // A reader collapses the whitespace between unquoted words and drops it at their
+            // edges, so two spaces in a row, or a space at the start or end, need a quoted
+            // string to survive (RFC 5322 section 3.2.2).
+            guard name.contains("  ") || name.hasPrefix(" ") || name.hasSuffix(" ") else {
+                return RenderedMailbox(text: formatMailbox(name: name, address: address), encoded: false)
+            }
+            let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            return RenderedMailbox(text: "\"\(escaped)\" <\(address)>", encoded: false)
+        }
+        return RenderedMailbox(text: "\(encodedWords(name))\n <\(address)>", encoded: true)
+    }
+
+    /// A `To:` or `Cc:` line (#476). It folds only between mailboxes, between the encoded words
+    /// of one name, and before an encoded name's angle address. A list of bare addresses folds as
+    /// before (#622, so a bare To keeps its bytes); a list with display names that does not fit one
+    /// line, or that holds an encoded name, goes one mailbox per line.
+    static func addressHeader(_ field: String, _ entries: [String]) -> String {
+        let parsed = entries.map { parseRecipient($0) }
+        let mailboxes = parsed.map { renderMailbox(name: $0.name, address: $0.address) }
+        let line = "\(field): \(mailboxes.map(\.text).joined(separator: ", "))"
+        if parsed.allSatisfy({ $0.name == nil }) { return foldedHeaderLine(line) }
+        if !mailboxes.contains(where: \.encoded), line.utf8.count <= maxLineOctets { return line }
+        return "\(field): \(mailboxes.map(\.text).joined(separator: ",\n "))"
     }
 
     static func formatMailbox(name: String?, address: String) -> String {

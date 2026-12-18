@@ -190,6 +190,18 @@ struct DirectDraftPath {
         }
     }
 
+    /// #476 — the To and Cc entries as the store records them, To first: the
+    /// address and the decoded display name ('' for none) of each entry.
+    static func storeRecipients(to: [String], cc: [String]) -> [DraftStoreWriter.Recipient] {
+        func rows(_ entries: [String], _ kind: DraftStoreWriter.Recipient.Kind) -> [DraftStoreWriter.Recipient] {
+            entries.map { raw in
+                let parsed = parseRecipient(raw)
+                return DraftStoreWriter.Recipient(address: parsed.address, displayName: parsed.name ?? "", kind: kind)
+            }
+        }
+        return rows(to, .to) + rows(cc, .cc)
+    }
+
     static func fallbackNote(_ reason: String) -> String {
         " [experimental direct-write not used: \(reason) — GUI path]"
     }
@@ -288,12 +300,12 @@ struct DirectDraftPath {
 
         let now = Date()
         let message = DirectDraft.buildMessage(
-            fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to,
+            fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
             subject: subject, body: body, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
         let draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
-            toAddresses: to, subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
+            recipients: Self.storeRecipients(to: to, cc: cc ?? []), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: DirectDraft.draftFlags, date: now)
         let inserted: DraftStoreWriter.Inserted

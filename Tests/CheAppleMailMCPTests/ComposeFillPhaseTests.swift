@@ -56,6 +56,7 @@ final class ComposeFillPhaseTests: XCTestCase {
         XCTAssertTrue(s.contains("is not 2"), "expected token count is the recipient count")
     }
 
+    // spec-example: message-composition / read-back expectations per recipient form
     func testReadback_bareAddressIsNotNameCompared_quotedNameIsUnquoted() {
         // R1 #6: Mail renders a bare address that has a Contacts card as the
         // card's NAME, so a bare address's token value is not an invariant —

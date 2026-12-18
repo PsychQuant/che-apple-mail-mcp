@@ -27,9 +27,8 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(check(enabled: false), .disabled)
         XCTAssertEqual(check(format: .html), .format)
         XCTAssertEqual(check(attachments: ["/tmp/x.pdf"]), .attachments)
-        XCTAssertEqual(check(cc: ["c@example.org"]), .ccOrBcc)
-        XCTAssertEqual(check(bcc: ["c@example.org"]), .ccOrBcc)
-        XCTAssertEqual(check(to: ["Ann <a@example.org>"]), .displayName)
+        XCTAssertEqual(check(bcc: ["c@example.org"]), .bcc)
+        XCTAssertEqual(check(to: ["Ann\u{7F} <a@example.org>"]), .displayNameControlCharacter)
         XCTAssertEqual(check(to: []), .noRecipient)
         XCTAssertEqual(check(subject: ""), .emptySubject)
         XCTAssertEqual(check(from: nil), .missingFromAddress)
@@ -39,6 +38,27 @@ final class DirectDraftMessageTests: XCTestCase {
         // none; a named one takes the GUI path (#587). mail_default is a gate.
         XCTAssertNil(check(signature: ComposeSignatureSelection(mode: .none)))
         XCTAssertEqual(check(signature: ComposeSignatureSelection(mode: .named, name: "Work")), .signature)
+    }
+
+    // spec-example: message-composition / recipient forms and their eligibility
+    func testRecipientFormsAndTheirEligibility() {
+        XCTAssertNil(check(cc: ["c@example.invalid"]))
+        XCTAssertNil(check(to: ["Ann Lee <ann@example.invalid>"]))
+        XCTAssertNil(check(to: ["<ann@example.invalid>"]))
+        XCTAssertNil(check(cc: ["\"Doe, Jane\" <jane@example.invalid>"]))
+        XCTAssertEqual(check(cc: ["Doe, Jane <jane@example.invalid>"]), .unsupportedAddress)
+        XCTAssertEqual(check(to: ["Ann\nBcc: x@example.invalid <ann@example.invalid>"]), .displayNameControlCharacter)
+        XCTAssertEqual(check(bcc: ["b@example.invalid"]), .bcc)
+    }
+
+    func testMalformedRecipientFormsTakeTheGuiPath() {
+        XCTAssertEqual(check(to: ["A <a@example.invalid> <b@example.invalid>"]), .unsupportedAddress)
+        XCTAssertEqual(check(cc: ["Ann <not-an-address>"]), .unsupportedAddress)
+        XCTAssertEqual(check(cc: ["Ann <a\u{01}b@example.invalid>"]), .unsupportedAddress)
+        XCTAssertEqual(check(to: ["Ann <" + String(repeating: "a", count: 250) + "@example.invalid>"]), .unsupportedAddress)
+        XCTAssertEqual(check(cc: ["\"Doe\" <jane@example.invalid> extra"]), .unsupportedAddress)
+        XCTAssertEqual(check(to: ["a@example.invalid"], cc: ["\"\" <jane@example.invalid>"]), .unsupportedAddress,
+                       "an empty quoted name is not a name the store can hold")
     }
 
     func testTheFlagIsOffByDefault() {
@@ -54,8 +74,8 @@ final class DirectDraftMessageTests: XCTestCase {
     private let boundary = UUID(uuidString: "9685C001-8FB1-45DF-BCD1-AD7AB5F8542C")!
 
     private func build(subject: String = "Hello", body: String = "Line one", name: String? = "Me Example",
-                       to: [String] = ["a@example.org", "b@example.org"]) -> DirectDraft.Message {
-        DirectDraft.buildMessage(fromName: name, fromAddress: "me@example.org", to: to,
+                       to: [String] = ["a@example.org", "b@example.org"], cc: [String] = []) -> DirectDraft.Message {
+        DirectDraft.buildMessage(fromName: name, fromAddress: "me@example.org", to: to, cc: cc,
                                  subject: subject, body: body, date: date, documentUUID: doc,
                                  messageIdLocalPart: local, boundary: boundary,
                                  mailVersion: "16.0 (3901.200.41)",
@@ -81,6 +101,173 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertTrue(header.contains("From: Me Example <me@example.org>"))
         XCTAssertTrue(header.contains("To: a@example.org, b@example.org"))
         XCTAssertFalse(s.contains("\r"), ".emlx stores LF line endings")
+    }
+
+    // MARK: - To and Cc headers (#476)
+
+    private func headerBlock(_ m: DirectDraft.Message) -> String {
+        let s = text(m)
+        return String(s[..<s.range(of: "\n\n")!.lowerBound])
+    }
+
+    /// The unfolded value of one header field, or nil when the message has none.
+    private func headerValue(_ m: DirectDraft.Message, _ field: String) -> String? {
+        var fields: [String] = []
+        for line in headerBlock(m).components(separatedBy: "\n") {
+            if line.hasPrefix(" ") || line.hasPrefix("\t"), !fields.isEmpty { fields[fields.count - 1] += line }
+            else { fields.append(line) }
+        }
+        return fields.first { $0.hasPrefix(field + ": ") }.map { String($0.dropFirst(field.count + 2)) }
+    }
+
+    /// RFC 2047 `B` words joined by folding whitespace, decoded; other text kept.
+    private func decodeWords(_ value: String) -> String {
+        let pattern = try! NSRegularExpression(pattern: "=\\?utf-8\\?B\\?([A-Za-z0-9+/=]*)\\?=(?:\\s+(?==\\?utf-8\\?))?")
+        var out = value
+        while let m = pattern.firstMatch(in: out, range: NSRange(out.startIndex..., in: out)),
+              let whole = Range(m.range, in: out), let b64 = Range(m.range(at: 1), in: out),
+              let data = Data(base64Encoded: String(out[b64])) {
+            out.replaceSubrange(whole, with: String(decoding: data, as: UTF8.self))
+        }
+        return out
+    }
+
+    // spec-example: message-composition / headers for a named To and a non-ASCII Cc
+    func testHeadersForANamedToAndANonAsciiCc() {
+        let m = build(to: ["Ann Lee <ann@example.invalid>", "bob@example.invalid"], cc: ["王小明 <ming@example.invalid>"])
+        let header = headerBlock(m)
+        XCTAssertTrue(header.contains("\nTo: Ann Lee <ann@example.invalid>, bob@example.invalid"), header)
+        let cc = try? XCTUnwrap(headerValue(m, "Cc"))
+        XCTAssertEqual(cc.map(decodeWords), "王小明 <ming@example.invalid>")
+        XCTAssertFalse(header.contains("王小明"), "non-ASCII names go out as encoded words")
+        let names = header.split(separator: "\n").filter { !$0.hasPrefix("\t") && !$0.hasPrefix(" ") }
+            .map { String($0.split(separator: ":", maxSplits: 1)[0]) }
+        XCTAssertEqual(names.suffix(2), ["To", "Cc"], "Cc follows To")
+    }
+
+    // spec-example: message-composition / a bare To with no Cc keeps its header
+    func testABareToWithNoCcKeepsItsHeader() {
+        let header = headerBlock(build(to: ["a@example.invalid", "b@example.invalid"]))
+        XCTAssertTrue(header.hasSuffix("\nTo: a@example.invalid, b@example.invalid"), header)
+        XCTAssertFalse(header.contains("\nCc:"))
+    }
+
+    // spec-example: message-composition / a long Cc list folds one mailbox per line
+    func testALongCcListFoldsOneMailboxPerLine() {
+        let cc = (10..<50).map { "Person Number \($0) <person\($0)@example.invalid>" }
+        let m = build(to: ["a@example.invalid"], cc: cc)
+        XCTAssertLessThanOrEqual(headerBlock(m).components(separatedBy: "\n").map(\.utf8.count).max() ?? 0, 998)
+        XCTAssertEqual(headerValue(m, "Cc"), cc.joined(separator: ", "), "unfolding gives every mailbox in order")
+        let ccLines = headerBlock(m).components(separatedBy: "\n").drop { !$0.hasPrefix("Cc: ") }
+        XCTAssertEqual(ccLines.count, 40, "one mailbox per line")
+    }
+
+    func testQuotedNamesKeepTheirQuotesAndALongAsciiNameIsEncoded() {
+        let quoted = build(to: ["\"Doe, Jane\" <jane@example.invalid>"])
+        XCTAssertEqual(headerValue(quoted, "To"), "\"Doe, Jane\" <jane@example.invalid>")
+        let longName = Array(repeating: "Long Name", count: 120).joined(separator: " ")   // 1,199 ASCII octets
+        let m = build(to: ["\(longName) <x@example.invalid>"])
+        XCTAssertLessThanOrEqual(headerBlock(m).components(separatedBy: "\n").map(\.utf8.count).max() ?? 0, 998)
+        XCTAssertEqual(headerValue(m, "To").map(decodeWords), "\(longName) <x@example.invalid>")
+    }
+
+    /// The header lines of `field`, from its own line to the last continuation line.
+    private func fieldLines(_ m: DirectDraft.Message, _ field: String) -> [String] {
+        let lines = headerBlock(m).components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: { $0.hasPrefix(field + ": ") }) else { return [] }
+        var out = [lines[start]]
+        for line in lines[(start + 1)...] {
+            guard line.hasPrefix(" ") || line.hasPrefix("\t") else { break }
+            out.append(line)
+        }
+        return out
+    }
+
+    /// Unfolds a one-mailbox `To:` header and decodes it the way a reader does: the phrase
+    /// before the last `<` is unquoted (quoted string) or RFC 2047-decoded with the repository's
+    /// own decoder; the address is what the angle brackets hold.
+    private func decodedMailbox(_ m: DirectDraft.Message) -> (name: String, address: String)? {
+        guard let value = headerValue(m, "To"), let lt = value.lastIndex(of: "<"), value.hasSuffix(">") else { return nil }
+        let phrase = value[..<lt].trimmingCharacters(in: .whitespaces)
+        let address = String(value[value.index(after: lt)..<value.index(before: value.endIndex)])
+        if phrase.hasPrefix("\"") {
+            return parseRecipient("\(phrase) <x@example.invalid>").name.map { ($0, address) }
+        }
+        // RFC 5322 section 3.2.2: a reader collapses the whitespace between unquoted words.
+        if !phrase.contains("=?") {
+            return (phrase.split(whereSeparator: { $0 == " " }).joined(separator: " "), address)
+        }
+        return (RFC822Parser.decodeRFC2047(phrase), address)
+    }
+
+    // spec-example: message-composition / hostile display names round-trip within the line limits
+    func testHostileDisplayNamesRoundTripWithinTheLineLimits() throws {
+        let names = [
+            "Ann Lee", "Ann  Lee", "Doe, Jane", "He said \"hi\" \\ ok", "=?utf-8?B?QW5u?=", "王小明",
+            String(repeating: "a", count: 300),
+            String(repeating: "b", count: 490) + "=?utf-8?" + String(repeating: "c", count: 502),
+            "e" + String(repeating: "\u{301}", count: 60),
+        ]
+        for name in names {
+            let entry = name.contains("\"") || name.contains(",") || name.contains("\\")
+                ? "\"" + name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\" <x@example.invalid>"
+                : "\(name) <x@example.invalid>"
+            XCTAssertNil(check(to: [entry]), "eligible: \(name.prefix(40))")
+            let m = build(to: [entry])
+            for line in headerBlock(m).components(separatedBy: "\n") {
+                XCTAssertLessThanOrEqual(line.utf8.count, 998, "998 octets: \(name.prefix(40))")
+                if line.contains("=?utf-8?B?") && line.contains("?=") && !line.contains("\"") {
+                    XCTAssertLessThanOrEqual(line.count, 76, "76 characters with an encoded word: \(line.prefix(80))")
+                }
+            }
+            let decoded = try XCTUnwrap(decodedMailbox(m), "no mailbox for \(name.prefix(40))")
+            XCTAssertEqual(Array(decoded.name.utf8), Array(name.utf8), "the reader gets the stored name back, byte for byte")
+            XCTAssertEqual(decoded.address, "x@example.invalid")
+        }
+        // A name with quotes and a backslash goes out quoted, with quoted-pairs (wire form, not only round trip).
+        let escaped = build(to: ["\"He said \\\"hi\\\" \\\\ ok\" <x@example.invalid>"])
+        XCTAssertEqual(fieldLines(escaped, "To"), ["To: \"He said \\\"hi\\\" \\\\ ok\" <x@example.invalid>"])
+        // A name shaped like an encoded word goes out as an outer encoded word, not quoted.
+        let lookalike = build(to: ["=?utf-8?B?QW5u?= <x@example.invalid>"])
+        XCTAssertTrue(fieldLines(lookalike, "To").first?.hasPrefix("To: =?utf-8?B?") == true, headerBlock(lookalike))
+        XCTAssertFalse(headerBlock(lookalike).contains("\"=?utf-8?B?QW5u?=\""))
+    }
+
+    // spec-example: message-composition / a name with two spaces is quoted
+    func testANameWithTwoSpacesIsQuoted() throws {
+        let m = build(to: ["\"Ann  Lee\" <ann@example.invalid>"])
+        XCTAssertEqual(fieldLines(m, "To"), ["To: \"Ann  Lee\" <ann@example.invalid>"])
+        let decoded = try XCTUnwrap(decodedMailbox(m))
+        XCTAssertEqual(decoded.name, "Ann  Lee")
+    }
+
+    // spec-example: message-composition / a name with a trailing space is quoted
+    func testANameWithATrailingSpaceIsQuoted() throws {
+        let m = build(to: ["\"Ann \" <ann@example.invalid>"])
+        XCTAssertEqual(fieldLines(m, "To"), ["To: \"Ann \" <ann@example.invalid>"])
+        XCTAssertEqual(try XCTUnwrap(decodedMailbox(m)).name, "Ann ")
+        let leading = build(to: ["\" Ann\" <ann@example.invalid>"])
+        XCTAssertEqual(try XCTUnwrap(decodedMailbox(leading)).name, " Ann")
+    }
+
+    // spec-example: message-composition / names of 200 and 201 octets
+    func testNamesOf200And201Octets() {
+        let at200 = String(repeating: "a", count: 200), at201 = String(repeating: "a", count: 201)
+        let plain = headerBlock(build(to: ["\(at200) <x@example.invalid>"]))
+        XCTAssertTrue(plain.contains("To: \(at200) <x@example.invalid>"), plain)
+        let encoded = headerBlock(build(to: ["\(at201) <x@example.invalid>"]))
+        XCTAssertTrue(encoded.contains("To: =?utf-8?B?"), encoded)
+        XCTAssertFalse(encoded.contains(at200), "the letters are not written as given")
+    }
+
+    // spec-example: message-composition / a short encoded name and a bare address go on separate lines
+    func testAShortEncodedNameAndABareAddressGoOnSeparateLines() {
+        let m = build(to: ["a@example.invalid"], cc: ["王小明 <ming@example.invalid>", "bob@example.invalid"])
+        XCTAssertEqual(fieldLines(m, "Cc"), ["Cc: =?utf-8?B?546L5bCP5piO?=", " <ming@example.invalid>,", " bob@example.invalid"])
+    }
+
+    func testABareAngleAddressIsWrittenBare() {
+        XCTAssertEqual(headerValue(build(to: ["<ann@example.invalid>"]), "To"), "ann@example.invalid")
     }
 
     // spectra-scenario: message-composition / Plain body written directly is escaped
