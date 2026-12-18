@@ -265,4 +265,92 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
                        "the addresses row is inside the transaction that rolled back")
         XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]])
     }
+
+    // MARK: - #831: the read-back checks value types, the final state and the joined rows
+
+    private func assertNothingOfTheDraftRemains(_ placed: String?, file: StaticString = #filePath, line: UInt = #line) {
+        XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]], file: file, line: line)
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]], file: file, line: line)
+        if let placed { XCTAssertFalse(FileManager.default.fileExists(atPath: placed), file: file, line: line) }
+    }
+
+    // spec-example: message-composition / a NULL type on the first To row fails the write
+    func testANullTypeOnTheFirstToRowFailsTheWrite() throws {
+        try exec("""
+            CREATE TRIGGER null_type AFTER INSERT ON recipients WHEN NEW.type = 0
+            BEGIN UPDATE recipients SET type = NULL WHERE ROWID = NEW.ROWID; END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed: String?
+        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "", kind: .to),
+        ]), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"))
+        }
+        assertNothingOfTheDraftRemains(placed)
+    }
+
+    // spec-example: message-composition / a recipient removed by a later insert fails the write
+    func testARecipientRemovedByALaterInsertFailsTheWrite() throws {
+        try exec("""
+            CREATE TRIGGER drop_cc AFTER INSERT ON searchable_messages
+            BEGIN DELETE FROM recipients WHERE message = NEW.message AND type = 1; END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed: String?
+        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "", kind: .to),
+            .init(address: "bob@example.invalid", displayName: "", kind: .cc),
+        ]), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"))
+        }
+        assertNothingOfTheDraftRemains(placed)
+        XCTAssertEqual(rows("SELECT count(*) FROM searchable_messages"), [["0"]])
+    }
+
+    // spec-example: message-composition / a rewritten address row fails the write
+    func testARewrittenAddressRowFailsTheWrite() throws {
+        try exec("""
+            CREATE TRIGGER rename_address AFTER INSERT ON recipients
+            BEGIN UPDATE addresses SET comment = 'Someone Else' WHERE ROWID = NEW.address; END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed: String?
+        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
+        ]), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"))
+        }
+        assertNothingOfTheDraftRemains(placed)
+        XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE comment = 'Someone Else'"), [["0"]])
+    }
+
+    // spec-example: message-composition / Cc passed first still gets the later position
+    func testCcPassedFirstStillGetsTheLaterPosition() throws {
+        let d = draft([
+            .init(address: "bob@example.invalid", displayName: "", kind: .cc),
+            .init(address: "ann@example.invalid", displayName: "", kind: .to),
+        ])
+        XCTAssertEqual(d.recipients.map(\.address), ["ann@example.invalid", "bob@example.invalid"])
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(d, emlx: Data("x".utf8))
+        XCTAssertEqual(recipientRows(inserted.messageRowId), [
+            ["0", "0", "ann@example.invalid", ""],
+            ["1", "1", "bob@example.invalid", ""],
+        ])
+    }
+
+    func testTheOrderWithinEachKindIsKept() {
+        let d = draft([
+            .init(address: "c1@example.invalid", displayName: "", kind: .cc),
+            .init(address: "t1@example.invalid", displayName: "", kind: .to),
+            .init(address: "c2@example.invalid", displayName: "", kind: .cc),
+            .init(address: "t2@example.invalid", displayName: "", kind: .to),
+        ])
+        XCTAssertEqual(d.recipients.map(\.address),
+                       ["t1@example.invalid", "t2@example.invalid", "c1@example.invalid", "c2@example.invalid"])
+    }
 }
