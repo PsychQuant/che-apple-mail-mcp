@@ -35,6 +35,9 @@ final class LiveCheckRecordGuardTests: XCTestCase {
         XCTAssertEqual(Set(expected.map(\.tool)), registered)
         XCTAssertEqual(Set(expected).count, expected.count, "a subject is listed twice")
         XCTAssertTrue(expected.allSatisfy { MailLiveChecks.variants.contains($0.variant) })
+        // The library's list, which LiveChecksTool record reads, is the route-derived list (#816 verify r3).
+        XCTAssertEqual(Set(MailLiveChecks.expectedSubjects.map { LiveCheckSubject(tool: $0[0], variant: $0[1]) }), Set(expected))
+        XCTAssertEqual(MailLiveChecks.expectedSubjects.count, expected.count)
     }
 }
 

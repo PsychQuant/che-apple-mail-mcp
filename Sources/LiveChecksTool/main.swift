@@ -25,6 +25,7 @@ func readRecord() -> String {
 }
 
 func page() {
+    lockDocs()   // the same lock as record, so a page is never written from a record record has replaced (#816 verify r3)
     let text = readRecord()
     let problems = MailLiveChecks.recordProblems(text)
     guard problems.isEmpty else {

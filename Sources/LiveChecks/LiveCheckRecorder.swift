@@ -34,6 +34,10 @@ public enum LiveCheckRecorder {
         guard before.isEmpty else { return .refused(["the record has problems before this run:"] + before) }
         let new = LiveCheckRow(pairs: header.map { ($0, cells[ExactKey($0)]!) })
         let subject = MailLiveChecks.project.subjectColumns.map { ExactKey(new.value($0)) }
+        // Only an expected subject is recorded, a run or a not run row alike (#816 verify r3).
+        guard MailLiveChecks.expectedSubjects.contains(where: { $0.map(ExactKey.init) == subject }) else {
+            return .refused(["the subject is not one of MailLiveChecks.expectedSubjects"])
+        }
         func sameSubject(_ row: LiveCheckRow) -> Bool {
             MailLiveChecks.project.subjectColumns.map { ExactKey(row.value($0)) } == subject
         }
@@ -64,13 +68,18 @@ public enum LiveCheckRecorder {
         return .written(written, passedTools: passedTools(written))
     }
 
-    /// The tools every subject of which has a `passed` latest row.
+    /// The tools every expected subject of which has a `passed` latest row (#816 verify r3: over the expected
+    /// subjects, so a subject without a row keeps its tool out).
     public static func passedTools(_ text: String) -> [String] {
-        var passed: [ExactKey: Bool] = [:]
-        for (subject, row) in MailLiveChecks.latest(text) {
-            let tool = ExactKey(subject[0])
-            passed[tool] = (passed[tool] ?? true) && row.value("result") == "passed"
+        let latest = MailLiveChecks.latest(text)
+        func passed(_ subject: [String]) -> Bool {
+            latest.contains { $0.subject.map(ExactKey.init) == subject.map(ExactKey.init) && $0.row.value("result") == "passed" }
         }
-        return passed.filter(\.value).keys.sorted().map(\.string)
+        var byTool: [ExactKey: Bool] = [:]
+        for subject in MailLiveChecks.expectedSubjects {
+            let tool = ExactKey(subject[0])
+            byTool[tool] = (byTool[tool] ?? true) && passed(subject)
+        }
+        return byTool.filter(\.value).keys.sorted().map(\.string)
     }
 }

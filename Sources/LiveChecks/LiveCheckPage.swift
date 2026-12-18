@@ -67,7 +67,11 @@ public enum LiveCheckPage {
     /// HTML-escaped cell text; a line break becomes a space, so a cell never ends the HTML block.
     static func escape(_ value: String) -> String {
         var out = ""
+        var previous: Unicode.Scalar?
         for scalar in value.unicodeScalars {
+            defer { previous = scalar }
+            // A CRLF is one line break and becomes one space (#816 verify r3).
+            if scalar == "\n" && previous == "\r" { continue }
             switch scalar {
             case "&": out += "&amp;"
             case "<": out += "&lt;"

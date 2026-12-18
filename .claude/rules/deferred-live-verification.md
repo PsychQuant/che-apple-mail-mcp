@@ -19,7 +19,7 @@
 所以 (b) 的「保持 issue OPEN」與「description 加 caveat」，由紀錄裡那一列的 issue 欄與 caveat 集合承擔。記一次檢查時：
 
 1. 用 `swift run LiveChecksTool record column=value …`（十三個欄位各一個參數）寫列。它在同一次寫入裡刪掉該 subject 的 `not run` 列（每個 subject 的**第一次**檢查就取代它，不論結果是 `passed`、`failed` 還是 `unknown`），紀錄有問題就什麼都不寫，寫入後重新產生頁面。手改 CSV 時也一樣：每次改紀錄都要 `swift run LiveChecksTool page`。
-2. 它印出「每個 subject 最新一列都是 `passed` 的工具」。`LiveCheckCaveat.toolsWithPassedLiveResult` 要等於這份清單，兩個方向都要改：工具的最後一個 subject 通過時加進去；之後有一列不是 `passed` 成了最新一列時拿掉。guard 會擋下不一致。
+2. 它印出「每個 subject 最新一列都是 `passed` 的工具」。`LiveCheckCaveat.toolsWithPassedLiveResult` 要等於這份清單，兩個方向都要改：工具的最後一個 subject 通過時加進去；之後有一列不是 `passed` 成了最新一列時拿掉。guard 會擋下不一致。改了這個集合，工具的 description 就跟著變，要用 `REGENERATE_MCPB_MANIFEST=1 swift test --filter ManifestToolsSetEqualityTests` 重新產生 `mcpb/manifest.json`（`ManifestToolsSetEqualityTests` 會擋下沒重新產生的）。
 3. 共用格式不含 backfill（claude-code-logos#58），舊 issue 上的結果留在 issue 上。
 
 ## 為什麼（#318 稽核的兩個決定性發現）

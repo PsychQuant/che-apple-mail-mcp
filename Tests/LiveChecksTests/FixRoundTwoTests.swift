@@ -11,7 +11,7 @@ final class FixRoundTwoTests: XCTestCase {
         let text = Self.header + "\n" + FixRoundOneTests.notRun("list_accounts") + "\n"
         guard case .refused(let unheld) = LiveCheckRecorder.record(
             text, arguments: FixRoundOneTests.arguments(["variant": "imap"])) else { return XCTFail("written") }
-        XCTAssertEqual(unheld, ["the subject has no row in the record; every registered subject has one (the guard checks it)"])
+        XCTAssertEqual(unheld, ["the subject is not one of MailLiveChecks.expectedSubjects"])
         guard case .refused(let again) = LiveCheckRecorder.record(text, arguments: FixRoundOneTests.arguments(
             ["result": "not run", "account_type": "", "duration_s": "", "environment": "", "evidence": "",
              "issue": "#900", "input_scale": "", "difficulty": "", "paths": "", "steps": ""])) else {
