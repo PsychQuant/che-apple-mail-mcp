@@ -49,9 +49,11 @@ struct FileIdentity: Equatable {
     }
 }
 
-/// #817 — `realpath(3)`, or the errno it failed with.
+/// #817 — `realpath(3)`, or the errno it failed with. A result that is not valid UTF-8 is `EILSEQ`: decoding
+/// it with replacement characters would name a different file.
 func resolvedPath(_ path: String) -> Result<String, FileIdentity.ReadError> {
     guard let pointer = realpath(path, nil) else { return .failure(.failed(errno: errno)) }
     defer { free(pointer) }
-    return .success(String(cString: pointer))
+    guard let resolved = String(validatingCString: pointer) else { return .failure(.failed(errno: EILSEQ)) }
+    return .success(resolved)
 }

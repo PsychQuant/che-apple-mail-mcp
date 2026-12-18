@@ -18,25 +18,14 @@ struct SupervisedRun: Equatable {
     let stderr: Data
 }
 
-/// Signal state, shared with the handler. Globals touched (initialised) by `installSignalHandlers` before
-/// any handler is installed, so the handler only loads and stores plain integers.
-/// - `installCheckGroup`: the process group being supervised, or 0. It is published only while the leader
-///   is unreaped (so the number cannot be reused) and cleared before the leader is reaped.
-/// - `installCheckSpawning`: 1 between the start of `posix_spawn` and the publication of the group.
-/// - `installCheckCancelled`: set by a signal that arrived while `installCheckSpawning` was 1.
-nonisolated(unsafe) var installCheckGroup: pid_t = 0
-nonisolated(unsafe) var installCheckSpawning: Int32 = 0
-nonisolated(unsafe) var installCheckCancelled: Int32 = 0
-
-private func installCheckSignalHandler(_ signal: Int32) {
-    let group = installCheckGroup
-    if group > 0 {
-        _ = kill(-group, SIGKILL)
-        _exit(130)
-    }
-    if installCheckSpawning == 0 { _exit(130) }
-    installCheckCancelled = 1
-}
+/// Signal handling has one owner. The handled signals are ignored at the process level and delivered to
+/// dispatch sources on one serial queue; their handler takes `supervisorLock`, kills the published group (if
+/// any) and exits with status 130. The supervisor holds the same lock while it creates the capture files,
+/// while it spawns and publishes the group, and while it kills the group and takes the number back, so a
+/// handler can never act on a group number that is being published or that was already taken back.
+private let supervisorLock = NSLock()
+nonisolated(unsafe) private var supervisedGroup: pid_t = 0
+nonisolated(unsafe) private var signalSources: [DispatchSourceSignal] = []
 
 /// #817 — runs one other install with `posix_spawn` in a new process group (the kernel creates it, so
 /// there is no window in which the group does not exist), standard input from `/dev/null`, standard
@@ -44,22 +33,36 @@ private func installCheckSignalHandler(_ signal: Int32) {
 /// disk and nothing is reopened by path), a soft file-size limit of 64 KiB inherited by the child, and a
 /// deadline on the monotonic clock computed before the spawn.
 ///
-/// The group is killed when the leader's exit is observed, at the deadline, and on INT/TERM/HUP/ALRM/QUIT.
-/// Those five signals end the check at once when no child is running, and as soon as the group is known
-/// when one is being started; other signals keep their default action.
+/// The group is killed when the leader's exit is observed, at the deadline, and on INT/TERM/HUP/ALRM/QUIT,
+/// which end the check with status 130 (after the group is killed when one is running); other signals keep
+/// their default action.
 enum InstallSupervisor {
     static let handledSignals = [SIGINT, SIGTERM, SIGHUP, SIGALRM, SIGQUIT]
     /// How many children this process has started; tests use it to show that nothing was started.
     nonisolated(unsafe) static var spawnCount = 0
 
     static func installSignalHandlers() {
-        installCheckGroup = 0
-        installCheckSpawning = 0
-        installCheckCancelled = 0
-        for signalNumber in handledSignals { signal(signalNumber, installCheckSignalHandler) }
         // An ignored SIGCHLD inherited from the caller would let children be reaped automatically, and the
         // leader would no longer pin the group number.
         signal(SIGCHLD, SIG_DFL)
+        let queue = DispatchQueue(label: "che-apple-mail-mcp.install-check.signals")
+        for signalNumber in handledSignals {
+            // Ignored at the process level so the dispatch source receives it; children get every signal
+            // back at its default (POSIX_SPAWN_SETSIGDEF).
+            signal(signalNumber, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: queue)
+            source.setEventHandler { cancel() }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    /// Kills the published group, if any, and ends the process. The lock is never released.
+    private static func cancel() -> Never {
+        supervisorLock.lock()
+        let group = supervisedGroup
+        if group > 0 { _ = kill(-group, SIGKILL) }
+        _exit(130)
     }
 
     static func run(path: String, arguments: [String], timeout: TimeInterval, outputCap: Int = 65_536,
@@ -83,25 +86,32 @@ enum InstallSupervisor {
         var lost: String?
         while true {
             var info = siginfo_t()
+            var exited = false
             if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
-                if info.si_pid != 0 { break }
+                exited = info.si_pid != 0
             } else if errno != EINTR {
                 lost = "could not wait for the binary: \(errnoDescription(errno))"
                 break
             }
+            // The deadline comes first: an exit observed after it is a timeout.
             let now = DispatchTime.now().uptimeNanoseconds
             if now >= deadline { timedOut = true; break }
+            if exited { break }
             usleep(useconds_t(min(5_000, (deadline - now) / 1_000)))
         }
         if let lost {
             // The leader no longer pins the group number, so the group is not signalled.
-            installCheckGroup = 0
+            supervisorLock.lock()
+            supervisedGroup = 0
+            supervisorLock.unlock()
             return SupervisedRun(outcome: .lost(lost), stdout: readCapped(outFd, cap: outputCap),
                                  stderr: readCapped(errFd, cap: outputCap))
         }
-        // Leader still unreaped: the group number is ours. Kill the group, stop publishing it, then reap.
+        // Leader still unreaped: the group number is ours. Kill the group and take the number back, then reap.
+        supervisorLock.lock()
         _ = kill(-pid, SIGKILL)
-        installCheckGroup = 0
+        supervisedGroup = 0
+        supervisorLock.unlock()
         let status = reapWithoutBlocking(pid)
 
         let outcome: SupervisedRun.Outcome
@@ -161,15 +171,11 @@ enum InstallSupervisor {
             return .failure(SpawnError(message: "could not set the file-size limit: \(errnoDescription(errno))"))
         }
         var pid: pid_t = 0
-        installCheckSpawning = 1
+        supervisorLock.lock()
         let rc = posix_spawn(&pid, path, &fileActions, &attributes, argv, envp)
-        if rc == 0 { installCheckGroup = pid; spawnCount += 1 }
-        installCheckSpawning = 0
+        if rc == 0 { supervisedGroup = pid; spawnCount += 1 }
+        supervisorLock.unlock()
         _ = setrlimit(RLIMIT_FSIZE, &previous)
-        if installCheckCancelled != 0 {
-            if rc == 0 { _ = kill(-pid, SIGKILL) }
-            _exit(130)
-        }
         guard rc == 0 else { return .failure(SpawnError(message: String(cString: strerror(rc)))) }
         return .success(pid)
     }
@@ -190,15 +196,19 @@ enum InstallSupervisor {
 
     // MARK: Capture
 
-    /// Two new files in a private folder, opened for reading and writing, then unlinked with the folder.
+    /// Two new files in a private folder, opened for reading and writing on descriptors above 2 (a caller
+    /// that closed a standard descriptor must not let a capture file take its number), then unlinked with
+    /// the folder. Done under the lock, so a signal cannot end the process with the files still named.
     private static func makeCaptureFiles() -> (Int32, Int32)? {
+        supervisorLock.lock()
+        defer { supervisorLock.unlock() }
         guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return nil }
         var template = Array((base + "/check-installs.XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { return nil }
         let folder = String(cString: made)
         let flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
-        let outFd = open(folder + "/stdout", flags, 0o600)
-        let errFd = open(folder + "/stderr", flags, 0o600)
+        let outFd = aboveStandard(open(folder + "/stdout", flags, 0o600))
+        let errFd = aboveStandard(open(folder + "/stderr", flags, 0o600))
         unlink(folder + "/stdout")
         unlink(folder + "/stderr")
         rmdir(folder)
@@ -208,6 +218,14 @@ enum InstallSupervisor {
             return nil
         }
         return (outFd, errFd)
+    }
+
+    /// The descriptor moved to a number above 2 (close-on-exec kept); -1 stays -1.
+    private static func aboveStandard(_ fd: Int32) -> Int32 {
+        guard fd >= 0, fd <= 2 else { return fd }
+        let moved = fcntl(fd, F_DUPFD_CLOEXEC, 3)
+        close(fd)
+        return moved
     }
 
     private static func readCapped(_ fd: Int32, cap: Int) -> Data {

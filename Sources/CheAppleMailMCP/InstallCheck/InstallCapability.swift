@@ -13,6 +13,8 @@ enum InstallCapability {
     static let marker = "che-apple-mail-mcp/check-installs/1"
     /// The largest executable scanned; a larger file is not run.
     static let scanLimit = 512 * 1_048_576
+    /// The size of one read; the marker can straddle two reads.
+    static let chunkSize = 1_048_576
 
     enum Evidence: Equatable {
         case supported
@@ -33,7 +35,8 @@ enum InstallCapability {
         guard info.st_size <= scanLimit else { return .unreadable("the file is larger than \(scanLimit) bytes") }
         let needle = Array(marker.utf8)
         var carry: [UInt8] = []
-        var buffer = [UInt8](repeating: 0, count: 1_048_576)
+        var buffer = [UInt8](repeating: 0, count: chunkSize)
+        var total = 0
         while true {
             let count = Darwin.read(fd, &buffer, buffer.count)
             if count < 0 {
@@ -41,6 +44,8 @@ enum InstallCapability {
                 return .unreadable(errnoDescription(errno))
             }
             if count == 0 { return .notSupported }
+            total += count
+            guard total <= scanLimit else { return .unreadable("the file grew past \(scanLimit) bytes while it was read") }
             let window = carry + buffer[0..<count]
             if contains(window, needle) { return .supported }
             carry = Array(window.suffix(needle.count - 1))
@@ -72,7 +77,7 @@ enum DeclaredVersion {
     /// The wrapper's sidecar: leading and trailing ASCII whitespace trimmed, then one leading `v` dropped.
     static func sidecar(_ text: String?) -> String? {
         guard let text else { return nil }
-        let ascii: Set<Character> = [" ", "\t", "\n", "\r", "\r\n"]
+        let ascii: Set<Character> = [" ", "\t", "\n", "\r", "\r\n", "\u{0B}", "\u{0C}"]
         var value = Substring(text)
         while let first = value.first, ascii.contains(first) { value = value.dropFirst() }
         while let last = value.last, ascii.contains(last) { value = value.dropLast() }

@@ -98,14 +98,15 @@ enum InstallCheck {
                           binary: candidate.path, status: status, reason: reason, version: version,
                           ranInProcess: inProcess, grants: grants, paths: paths)
         }
-        if candidate.path == selfPath {
+        if Array(candidate.path.utf8) == Array(selfPath.utf8) {
             // The running image is the file this check started from only when the identity read then is
-            // the one found now; otherwise the file was replaced, and the image's readings are not its.
-            guard let selfIdentity, selfIdentity == candidate.identity else {
-                return make("changed", reason: "the file at this path is not the one this check started from; "
-                            + "run the check again", version: candidate.declaredVersion)
-            }
+            // the one found, and the file is still that one after the readings were taken (another install
+            // may have run in between); otherwise the image's readings are not the file's.
+            let changed = make("changed", reason: "the file at this path is not the one this check started from; "
+                               + "run the check again", version: candidate.declaredVersion)
+            guard let selfIdentity, selfIdentity == candidate.identity else { return changed }
             let report = selfReport()
+            guard locator.stillTheSame(candidate) else { return changed }
             return make("checked", version: AppVersion.current, inProcess: true,
                         grants: grants(of: report), paths: paths(of: report))
         }
@@ -210,11 +211,15 @@ enum InstallCheck {
         let grantNames = PermissionReport.Grant.allCases.map(\.name)
         let pathNames = PermissionReport.ComposePath.allCases.map(\.label)
         var section = ""
+        var seenSections: Set<String> = []
         var grants: [String: (state: String, code: String)] = [:]
         var paths: [String: String] = [:]
         for line in lines.dropFirst() {
-            if line == "Grants:" { section = "grants"; continue }
-            if line == "Compose paths:" { section = "paths"; continue }
+            if line == "Grants:" || line == "Compose paths:" {
+                section = line == "Grants:" ? "grants" : "paths"
+                guard seenSections.insert(section).inserted else { return nil }
+                continue
+            }
             for name in grantNames where line.hasPrefix("  \(name): ") {
                 guard section == "grants", grants[name] == nil else { return nil }
                 let rest = String(line.dropFirst("  \(name): ".count))

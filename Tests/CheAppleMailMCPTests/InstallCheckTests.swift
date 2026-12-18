@@ -44,7 +44,7 @@ final class InstallCheckTests: XCTestCase {
         let script = """
         #!/bin/sh
         \(marker)
-        printf '%s\\n' "$*" >> '\(log)'
+        { printf '[%s]' "$@"; echo; } >> '\(log)'
         cat <<'REPORT'
         \(report)
         REPORT
@@ -245,7 +245,7 @@ final class InstallCheckTests: XCTestCase {
         let folder = extensionFolder()
         let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
         let result = check()
-        XCTAssertEqual(calls(log), ["--version --print-tcc-path"])
+        XCTAssertEqual(calls(log), ["[--version][--print-tcc-path]"])
         XCTAssertEqual(result.installs.first?.status, "checked")
         XCTAssertEqual(result.installs.first?.grants?.count, 3)
     }
@@ -265,7 +265,7 @@ final class InstallCheckTests: XCTestCase {
         let folder = extensionFolder(version: nil)
         let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
         let result = check()
-        XCTAssertEqual(calls(log), ["--version --print-tcc-path"])
+        XCTAssertEqual(calls(log), ["[--version][--print-tcc-path]"])
         XCTAssertEqual(result.installs.first?.status, "checked")
         XCTAssertEqual(result.installs.first?.version, "6.1.0")
     }
@@ -274,6 +274,79 @@ final class InstallCheckTests: XCTestCase {
         let needle = Array(InstallCapability.marker.utf8)
         XCTAssertTrue(InstallCapability.contains(Array("xx".utf8) + needle + Array("yy".utf8), needle))
         XCTAssertFalse(InstallCapability.contains(Array(needle.dropLast()), needle))
+    }
+
+    // spec-example: permission-check / Paths are compared as bytes
+    func testPathsAreComparedAsBytes() {
+        let composed = "/x/\u{E9}"            // é as one scalar
+        let decomposed = "/x/e\u{301}"        // e and a combining acute
+        XCTAssertTrue(decomposed + "/server/b" == composed + "/server/b", "Swift strings compare canonically")
+        XCTAssertFalse(InstallLocator.isInside(decomposed + "/server/b", folder: composed))
+        XCTAssertTrue(InstallLocator.isInside(composed + "/server/b", folder: composed))
+        XCTAssertFalse(InstallLocator.isInside(composed, folder: composed))
+        XCTAssertEqual(InstallLocator.parentBytes(of: "/root/\u{301}x"), Array("/root".utf8))
+    }
+
+    // spec-example: permission-check / A name that is not UTF-8 is not decoded
+    func testANameThatIsNotUTF8IsNotDecoded() {
+        XCTAssertNil(InstallLocator.decodedName([0x61, 0xFF, 0x62]))
+        XCTAssertEqual(InstallLocator.decodedName(Array("e\u{301}".utf8)), "e\u{301}")
+    }
+
+    // spec-example: permission-check / A dangling search root is a search failure
+    func testADanglingSearchRootIsASearchFailure() {
+        XCTAssertEqual(symlink(home + "/nowhere-bin", home + "/bin"), 0)
+        makeFolder(home + "/Library/Application Support/Claude")
+        XCTAssertEqual(symlink(home + "/nowhere-ext", extensions), 0)
+        let result = check()
+        XCTAssertEqual(Set(result.searchFailures.map(\.place)), ["~/bin", "the Claude Desktop extensions folder"])
+        XCTAssertTrue(result.installs.isEmpty)
+    }
+
+    // spec-example: permission-check / A repeated section header is a failed run
+    func testARepeatedSectionHeaderIsAFailedRun() {
+        let split = report { text in
+            text.replacingOccurrences(of: "  Accessibility:", with: "Grants:\n  Accessibility:")
+        }
+        guard case .failed = split else { return XCTFail("accepted a report with two Grants: sections") }
+    }
+
+    // spec-example: permission-check / The marker is found across a read boundary
+    func testTheMarkerIsFoundAcrossAReadBoundaryInAFile() throws {
+        let path = home + "/split"
+        let marker = Array(InstallCapability.marker.utf8)
+        var bytes = [UInt8](repeating: 0x2E, count: InstallCapability.chunkSize - 5)
+        bytes += marker
+        bytes += [UInt8](repeating: 0x2E, count: 100)
+        try Data(bytes).write(to: URL(fileURLWithPath: path))
+        let identity = try FileIdentity.read(path).get()
+        XCTAssertEqual(InstallCapability.evidence(at: path, expected: identity), .supported)
+    }
+
+    func testVerticalTabAndFormFeedAreTrimmedFromTheSidecar() {
+        XCTAssertEqual(DeclaredVersion.sidecar("\u{0B}6.0.1\u{0C}"), "6.0.1")
+    }
+
+    // spec-example: permission-check / A running binary replaced while another install runs is reported as changed
+    func testARunningBinaryReplacedWhileAnotherInstallRunsIsReportedAsChanged() throws {
+        let path = home + "/bin/CheAppleMailMCP"
+        recorder(at: path, name: "old")
+        let started = try FileIdentity.read(path).get()
+        let folder = extensionFolder()
+        recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
+        let replacementLog = recorder(at: home + "/new", name: "new")
+        let text = PermissionReport(binaryPath: "/x", version: "6.1.0", fda: .granted, automation: .granted,
+                                    accessibility: .granted).text
+        let result = InstallCheck.check(home: home, selfPath: path, selfIdentity: started, selfReport: {
+            PermissionReport(binaryPath: path, version: "x", fda: .granted, automation: .granted, accessibility: .granted)
+        }, runOther: { _, _ in
+            XCTAssertEqual(rename(self.home + "/new", path), 0)
+            return SupervisedRun(outcome: .exited(0), stdout: Data(text.utf8), stderr: Data())
+        })
+        XCTAssertEqual(calls(replacementLog), [])
+        let code = try XCTUnwrap(result.installs.first { $0.install == "claude-code" })
+        XCTAssertEqual(code.status, "changed")
+        XCTAssertFalse(code.ranInProcess)
     }
 
     // MARK: identity
@@ -324,6 +397,7 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(run.outcome, .timedOut)
         guard let text = waitForFile(pidFile), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
         else { return XCTFail("no helper pid") }
+        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(200_000)
         XCTAssertFalse(processExists(pid))
     }
@@ -336,6 +410,7 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(run.outcome, .exited(3))
         guard let text = waitForFile(pidFile), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
         else { return XCTFail("no helper pid") }
+        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(200_000)
         XCTAssertFalse(processExists(pid))
     }
@@ -423,7 +498,7 @@ final class InstallCheckTests: XCTestCase {
         let result = check()
         XCTAssertEqual(result.searchFailures.count, 1, "\(result)")
         XCTAssertEqual(result.installs.map(\.install), ["claude-code"])
-        XCTAssertEqual(calls(codeLog), ["--version --print-tcc-path"])
+        XCTAssertEqual(calls(codeLog), ["[--version][--print-tcc-path]"])
     }
 
     func testADanglingEntryDoesNotHideAValidExtension() {
@@ -432,7 +507,7 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(symlink(home + "/nowhere", extensions + "/a.che-apple-mail-mcp"), 0)
         let result = check()
         XCTAssertEqual(result.searchFailures.count, 1)
-        XCTAssertEqual(calls(log), ["--version --print-tcc-path"])
+        XCTAssertEqual(calls(log), ["[--version][--print-tcc-path]"])
     }
 
     func testAnUnsearchableBinFolderIsASearchFailure() {
@@ -539,7 +614,45 @@ final class InstallCheckSignalTests: XCTestCase {
         XCTAssertEqual(process.terminationStatus, 130, "the handler did not end the check")
         let text = try String(contentsOfFile: pidFile, encoding: .utf8)
         let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(300_000)
         XCTAssertNotEqual(kill(pid, 0), 0, "the helper of the supervised install outlived the alarm")
+    }
+
+    // spec-example: permission-check / A closed standard input does not take the capture
+    func testAClosedStandardInputDoesNotTakeTheCapture() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let server = products.appendingPathComponent("CheAppleMailMCP")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
+                          "server executable not built next to the test bundle")
+        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+        var template = Array((base + "/install-check-stdin.XXXXXX").utf8CString)
+        guard let made = mkdtemp(&template) else { return XCTFail("mkdtemp failed") }
+        let home = String(cString: made)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+        let folder = home + "/Library/Application Support/Claude/Claude Extensions/local.mcpb.test.che-apple-mail-mcp"
+        try FileManager.default.createDirectory(atPath: folder + "/server", withIntermediateDirectories: true)
+        try Data(#"{"name":"che-apple-mail-mcp","version":"6.0.1"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/manifest.json"))
+        let report = PermissionReport(binaryPath: "/x", version: "6.1.0", fda: .granted, automation: .granted,
+                                      accessibility: .granted).text
+        let stub = folder + "/server/CheAppleMailMCP"
+        try Data("#!/bin/sh\n# \(InstallCapability.marker)\ncat <<'REPORT'\n\(report)\nREPORT\n".utf8)
+            .write(to: URL(fileURLWithPath: stub))
+        chmod(stub, 0o755)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = ["-e", "close STDIN; exec { $ARGV[0] } @ARGV or exit 127", server.path, "--version", "--check-installs"]
+        process.environment = ["CFFIXED_USER_HOME": home, "HOME": home, "PATH": "/usr/bin:/bin"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = Pipe()
+        try process.run()
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let installs = try XCTUnwrap(json["installs"] as? [[String: Any]])
+        let desktop = try XCTUnwrap(installs.first { $0["install"] as? String == "claude-desktop" })
+        XCTAssertEqual(desktop["status"] as? String, "checked", "\(desktop)")
     }
 }

@@ -49,7 +49,7 @@ class CheckTccCallTests(unittest.TestCase):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text("#!/bin/sh\n"
                           + (f"# {MARKER}\n" if capable else "# no marker\n")
-                          + f"printf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          + f"{{ printf '[%s]' \"$@\"; echo; }} >> \"{log}\"\n"
                           f"if read line; then echo \"stdin: $line\" >> \"{log}\"; fi\n"
                           "echo '{\"installs\": []}'\n", encoding="utf-8")
         target.chmod(0o755)
@@ -59,7 +59,7 @@ class CheckTccCallTests(unittest.TestCase):
     def test_the_command_passes_both_flags_with_stdin_closed(self):
         log = self.stub(self.home / "bin" / "CheAppleMailMCP")
         out = self.run_call()
-        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["--version --check-installs"])
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["[--version][--check-installs]"])
         self.assertIn('{"installs": []}', out)
 
     # spec-example: permission-check / The command does not run a binary without the marker

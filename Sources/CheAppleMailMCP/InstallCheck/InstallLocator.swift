@@ -1,6 +1,10 @@
 import Darwin
 import Foundation
 
+extension Array where Element == UInt8 {
+    func ends(with suffix: [UInt8]) -> Bool { count >= suffix.count && Array(self[(count - suffix.count)...]) == suffix }
+}
+
 /// #817 — which install a finding is about.
 enum InstallKind: String, Codable, Equatable {
     case claudeCode = "claude-code"
@@ -55,7 +59,8 @@ struct InstallLocator {
         switch resolvedPath(binFolder) {
         case .success(let path): binReal = path
         case .failure(.failed(let code)):
-            return code == ENOENT ? [] : [.searchFailure(place: "~/bin", reason: errnoDescription(code))]
+            if code == ENOENT, !Self.exists(binFolder) { return [] }
+            return [.searchFailure(place: "~/bin", reason: "cannot be resolved: \(errnoDescription(code))")]
         }
         let path = binReal + "/" + Self.binaryName
         switch FileIdentity.read(path) {
@@ -83,17 +88,24 @@ struct InstallLocator {
         switch resolvedPath(extensionsFolder) {
         case .success(let path): rootReal = path
         case .failure(.failed(let code)):
-            return code == ENOENT ? [] : [.searchFailure(place: "the Claude Desktop extensions folder", reason: errnoDescription(code))]
+            if code == ENOENT, !Self.exists(extensionsFolder) { return [] }
+            return [.searchFailure(place: "the Claude Desktop extensions folder", reason: "cannot be resolved: \(errnoDescription(code))")]
         }
-        let names: [String]
+        let listing: (names: [String], undecodable: Int)
         switch listFolder(rootReal) {
-        case .success(let entries): names = entries
+        case .success(let entries): listing = entries
         case .failure(.failed(let code)):
             return [.searchFailure(place: "the Claude Desktop extensions folder", reason: errnoDescription(code))]
         }
-        return names.filter { $0.hasSuffix(Self.extensionSuffix) }.sorted().compactMap {
-            desktopEntry($0, rootReal: rootReal)
+        let suffix = Array(Self.extensionSuffix.utf8)
+        var findings: [LocatorFinding] = listing.names.filter { Array($0.utf8).ends(with: suffix) }
+            .sorted { Array($0.utf8).lexicographicallyPrecedes(Array($1.utf8)) }
+            .compactMap { desktopEntry($0, rootReal: rootReal) }
+        if listing.undecodable > 0 {
+            findings.append(.searchFailure(place: "the Claude Desktop extensions folder",
+                                           reason: "\(listing.undecodable) entry name(s) ending in \(Self.extensionSuffix) are not valid UTF-8"))
         }
+        return findings
     }
 
     /// The finding for one entry of the extensions folder, or nil when it is not this extension or is gone.
@@ -118,7 +130,7 @@ struct InstallLocator {
             return .searchFailure(place: "the extension entry \(name)", reason: "cannot be read: \(errnoDescription(code))")
         }
         guard folderInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
-        guard parent(of: folder) == root else {
+        guard Self.parentBytes(of: folder) == Array(root.utf8) else {
             return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
                             reason: "the extension folder resolves outside the extensions folder")
         }
@@ -142,7 +154,7 @@ struct InstallLocator {
             }
             return .searchFailure(place: "the extension entry \(name)", reason: "server/\(Self.binaryName) cannot be resolved: \(errnoDescription(code))")
         }
-        guard binary.hasPrefix(folder + "/") else {
+        guard Self.isInside(binary, folder: folder) else {
             return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
                             reason: "server/\(Self.binaryName) resolves outside the extension")
         }
@@ -167,29 +179,58 @@ struct InstallLocator {
         case .claudeDesktop: again = candidate.extensionName.flatMap { desktopEntry($0) }
         }
         guard case .candidate(let now)? = again else { return false }
-        return now.path == candidate.path && now.identity == candidate.identity
+        return Array(now.path.utf8) == Array(candidate.path.utf8) && now.identity == candidate.identity
     }
 
     // MARK: Helpers
 
-    private func parent(of path: String) -> String {
-        guard let slash = path.lastIndex(of: "/") else { return "" }
-        return String(path[..<slash])
+    // Paths are compared as bytes, never as Swift strings: `String` equality and `hasPrefix` treat
+    // canonically equivalent spellings as equal, and a "/" followed by a combining mark is one `Character`.
+
+    /// The bytes of a path up to its last "/" (empty when it has none).
+    static func parentBytes(of path: String) -> [UInt8] {
+        let bytes = Array(path.utf8)
+        guard let slash = bytes.lastIndex(of: 0x2F) else { return [] }
+        return Array(bytes[..<slash])
     }
 
-    /// Entry names of a folder, with `readdir` errors reported instead of read as the end of the folder.
-    private func listFolder(_ path: String) -> Result<[String], FileIdentity.ReadError> {
+    /// True when `path` is strictly inside `folder`, comparing bytes.
+    static func isInside(_ path: String, folder: String) -> Bool {
+        let prefix = Array(folder.utf8) + [0x2F]
+        let bytes = Array(path.utf8)
+        return bytes.count > prefix.count && bytes.starts(with: prefix)
+    }
+
+    /// A file name's bytes as a string, or nil when they are not valid UTF-8 (never decoded with replacement).
+    static func decodedName(_ bytes: [UInt8]) -> String? {
+        String(validating: bytes, as: UTF8.self)
+    }
+
+    /// True when something (a file, folder or symbolic link) is at `path` itself.
+    static func exists(_ path: String) -> Bool {
+        if case .success = FileIdentity.read(path) { return true }
+        return false
+    }
+
+    /// The entry names of a folder that are valid UTF-8, and how many names ending in the extension suffix
+    /// are not (those cannot be named exactly, so they are reported, not decoded with replacement).
+    /// `readdir` errors are reported instead of read as the end of the folder.
+    private func listFolder(_ path: String) -> Result<(names: [String], undecodable: Int), FileIdentity.ReadError> {
         guard let folder = opendir(path) else { return .failure(.failed(errno: errno)) }
         var names: [String] = []
+        var undecodable = 0
+        let suffix = Array(Self.extensionSuffix.utf8)
         while true {
             errno = 0
             guard let entry = readdir(folder) else {
                 let code = errno
                 closedir(folder)
-                return code == 0 ? .success(names) : .failure(.failed(errno: code))
+                return code == 0 ? .success((names, undecodable)) : .failure(.failed(errno: code))
             }
-            let name = withUnsafeBytes(of: entry.pointee.d_name) { bytes in
-                String(decoding: bytes.prefix(Int(entry.pointee.d_namlen)), as: UTF8.self)
+            let bytes = withUnsafeBytes(of: entry.pointee.d_name) { Array($0.prefix(Int(entry.pointee.d_namlen))) }
+            guard let name = Self.decodedName(bytes) else {
+                if bytes.ends(with: suffix) { undecodable += 1 }
+                continue
             }
             if name != "." && name != ".." { names.append(name) }
         }

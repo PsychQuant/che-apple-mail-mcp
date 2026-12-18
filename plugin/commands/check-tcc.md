@@ -23,15 +23,16 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 B="$HOME/bin/CheAppleMailMCP"
 if [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
   echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
-elif ! /usr/bin/grep -q -a -F 'che-apple-mail-mcp/check-installs/1' "$B" 2>/dev/null; then
-  echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read), so it is not run"
+elif [ "$(/usr/bin/stat -f %z "$B" 2>/dev/null || echo x)" -gt 536870912 ] 2>/dev/null \
+  || ! /usr/bin/perl -e 'alarm 30; exec { $ARGV[0] } @ARGV or exit 127' /usr/bin/grep -q -a -F 'che-apple-mail-mcp/check-installs/1' "$B" 2>/dev/null; then
+  echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read within 30 s and 512 MB), so it is not run"
 else
   /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
 fi
 ```
 <!-- check-tcc-call:end -->
 
-這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
+這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它；找的時候限 512 MB 與 30 秒），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
 
 這一段對 `~/bin/CheAppleMailMCP` 的檢查只看最後一段路徑：`~/bin` 本身若是 symlink 不會被擋下，檢查與執行之間檔案被換掉也擋不住。二進位檔對另一個安裝做的是同一類檢查再加一步：執行前重新解析路徑、比對檔案身分並確認標記，縮小但沒有消除這段空窗；它同樣接受 symlink 的 `~/bin` 資料夾（解析後的檔案本身不能是 symlink）。
 
