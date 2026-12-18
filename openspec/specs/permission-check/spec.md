@@ -129,11 +129,13 @@ The Claude Code install is `CheAppleMailMCP` in the resolved `~/bin` folder; it 
 
 For each install the identity (device, inode, size, and modification and change times as seconds and nanoseconds) SHALL be read with `lstat` when it is resolved; a failed read SHALL make the install an error, never a match. Immediately before running an install the binary SHALL resolve it again and SHALL run it only when the path and identity are the ones first read; otherwise it SHALL report that the binary changed. The window between that check and the spawn is not closed: macOS cannot start an open file descriptor.
 
-Each install's declared version SHALL be read without running it: the Claude Desktop manifest's `version`, and for Claude Code the wrapper's `.CheAppleMailMCP.version` file beside the binary (whitespace trimmed, one leading `v` dropped), read without blocking and without following a final symbolic link. The declared version SHALL be part of what is compared immediately before the run. An install that declares no plain version `x.y.z` SHALL NOT be run and SHALL be reported as not run; an install that declares a version not greater than `6.0.0` SHALL NOT be run and SHALL be reported as needing an update with that version, because a release that old may treat an unknown flag as a request to start the server.
+Whether another install is run SHALL depend only on evidence read from its executable: the binary SHALL open the file without following a final symbolic link and without blocking, check with `fstat` that it is the file whose identity was read, and run it only when the file, at most 512 MB, contains the capability marker `che-apple-mail-mcp/check-installs/1`, which every binary that has `--check-installs` compiles in and prints in its JSON. A file without the marker SHALL NOT be run and SHALL be reported as needing an update; a file that cannot be read or is not the one resolved SHALL NOT be run and SHALL be reported as not run. A declared version (the Claude Desktop manifest's `version`, or the wrapper's `.CheAppleMailMCP.version`) is not evidence, because the wrapper replaces the binary and that file separately; it SHALL only be shown, and only when it is a plain version `x.y.z`: the manifest's value exactly, the sidecar's after trimming leading and trailing ASCII whitespace and dropping one leading `v`, the whole sidecar read (at most 64 bytes).
 
-The running binary SHALL report itself in process. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in new files capped at 64 KiB while written, and a deadline of 20 seconds on the monotonic clock computed before the spawn. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal; a signal that arrives before the group exists SHALL be acted on as soon as the group is known, and the binary SHALL then exit with status 130. An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
+The running binary SHALL report itself in process only when the identity of its file, read when the check starts, is the identity found for the install at the same path; otherwise the install SHALL be reported as changed. The window between the exec of the running binary and that first read is not closed. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in files the binary created, unlinked and keeps open (read back through those descriptors, never reopened by path), a soft file-size limit of 64 KiB inherited by the child (a stricter inherited limit is kept, a limit that cannot be read or set means the install is not run, and a child can raise its own soft limit, so the read back is also bounded), and a deadline of 20 seconds on the monotonic clock computed before the identity check; an identity check that ends after the deadline SHALL start nothing. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal. The group number SHALL be given to the signal handler only while the leader is unreaped, and taken back before the leader is reaped; when the leader can no longer be waited for, the group SHALL NOT be signalled and the run SHALL be reported as failed. One of those five signals SHALL end the binary at once with status 130 when no child is being started; one that arrives while a child is being started SHALL be acted on as soon as the group is known. Other signals keep their default action. The binary SHALL reset `SIGCHLD` to its default action, so an ignored `SIGCHLD` inherited from the caller cannot make children be reaped automatically.
 
-An install whose run exits 0 with an empty standard error and one line holding a plain version `x.y.z` not greater than `6.0.0` SHALL be reported as needing an update with that version. An install whose run exits 0 with a report whose `Grants:` section holds each grant once with a state and code pair that `PermissionReport` can produce, and whose `Compose paths:` section holds each compose path once with an availability, SHALL be reported with those values. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
+No executable check: four sentences above have no test, because the state they cover cannot be produced reliably from a test: a signal that arrives while no child is being started (the check has no step that can be held open long enough), a leader that can no longer be waited for, a file-size limit that cannot be read or set, and a `stat` that fails after `realpath` succeeded. An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
+
+An install whose run exits 0 with a report whose first line names a plain version, whose `Grants:` section holds each grant once and whose `Compose paths:` section holds each compose path once SHALL be reported with that version and those values only when the codes are ones `PermissionReport` prints (an unknown Automation status in its canonical decimal form) and the states and path availabilities are exactly the ones `PermissionReport` prints for those codes. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
 
 #### Scenario: The flag selects the install check
 
@@ -148,26 +150,26 @@ An install whose run exits 0 with an empty standard error and one line holding a
 
 #### Scenario: Old and new installs
 
-- **WHEN** an install answers `--version --print-tcc-path` with a bare version or with a report
+- **WHEN** an install answers `--version --print-tcc-path`
 - **THEN** the install is classified from that one run
 
-##### Example: An old binary is reported as needing an update
+##### Example: A newer declaration beside a binary without the marker is not run
 
-- **GIVEN** an install that prints `6.0.0` and exits 0
-- **WHEN** its run is classified
-- **THEN** it needs an update, with version `6.0.0`
-
-##### Example: An install declaring 6.0.0 is not run
-
-- **GIVEN** a Claude Code install whose version file holds `6.0.0`
+- **GIVEN** a Claude Desktop install whose manifest declares `6.0.1` and whose binary does not contain the marker
 - **WHEN** the installs are checked
-- **THEN** it is not run, and it is reported as needing an update with version `6.0.0`
+- **THEN** the binary was never run, and the install needs an update with version `6.0.1`
 
-##### Example: An install without a declared version is not run
+##### Example: A binary with the marker is run whatever it declares
 
-- **GIVEN** a Claude Desktop install whose manifest has no `version`
+- **GIVEN** a Claude Desktop install whose manifest has no `version` and whose binary contains the marker and prints a report for `6.1.0`
 - **WHEN** the installs are checked
-- **THEN** it is not run, and it is reported as not run
+- **THEN** it was run once with `--version --print-tcc-path` and is reported as checked with version `6.1.0`
+
+##### Example: A declared version is parsed strictly
+
+- **GIVEN** the manifest values `v6.0.1`, `6.0.1` followed by a newline and `6.0. 1`, and the sidecar texts `6.0. 1` and `  v6.0.1` followed by CR LF
+- **WHEN** they are parsed
+- **THEN** the manifest values and the first sidecar give no version, and the second sidecar gives `6.0.1`
 
 ##### Example: A new binary's report is read
 
@@ -180,6 +182,12 @@ An install whose run exits 0 with an empty standard error and one line holding a
 - **GIVEN** an install whose report reads `Accessibility: granted [denied] — x.`
 - **WHEN** its run is classified
 - **THEN** it is a failed run
+
+##### Example: A path that the grants cannot give is a failed run
+
+- **GIVEN** a report with Accessibility denied whose `GUI compose` line reads `available`, and one whose `open_mailto` line reads `not available`
+- **WHEN** each run is classified
+- **THEN** both are failed runs
 
 #### Scenario: Only the real installs are run
 
@@ -254,7 +262,25 @@ An install whose run exits 0 with an empty standard error and one line holding a
 
 - **GIVEN** a binary that writes 80 KiB to standard output
 - **WHEN** it is supervised
-- **THEN** its captured output is at most 64 KiB and the run did not end with exit status 0
+- **THEN** its captured output is exactly 64 KiB, the binary was started, and the run did not end with exit status 0
+
+##### Example: A stricter inherited limit is kept
+
+- **GIVEN** a soft file-size limit of 1024 bytes in the checking process, and a binary that writes 8 KiB
+- **WHEN** it is supervised
+- **THEN** its captured output is 1024 bytes and the checking process's limit is unchanged afterwards
+
+##### Example: A precheck that outlives the deadline starts nothing
+
+- **GIVEN** a deadline of 0.2 seconds and an identity check that takes 0.4 seconds
+- **WHEN** a binary that records its runs is supervised
+- **THEN** the outcome is a timeout and the binary never ran
+
+##### Example: The capture leaves nothing on disk
+
+- **GIVEN** a binary that writes one line to standard output and one to standard error
+- **WHEN** it is supervised
+- **THEN** both lines are captured and no capture folder is left in the temporary folder
 
 #### Scenario: Search failures are reported
 
@@ -290,6 +316,12 @@ An install whose run exits 0 with an empty standard error and one line holding a
 - **WHEN** it is encoded
 - **THEN** the JSON text holds none of those characters unescaped
 
+##### Example: A replaced running binary is reported as changed
+
+- **GIVEN** a Claude Code install whose file was replaced after the check read its identity
+- **WHEN** the installs are checked with that identity
+- **THEN** the install is reported as changed and is neither reported in process nor run
+
 ##### Example: The running binary reports itself in process
 
 - **GIVEN** a Claude Code install whose resolved path is the running binary
@@ -299,7 +331,7 @@ An install whose run exits 0 with an empty standard error and one line holding a
 ---
 ### Requirement: The plugin command renders the binary's install check
 
-The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the wrapper's version file `~/bin/.CheAppleMailMCP.version`, a regular file that is not a symbolic link, holds a plain version `x.y.z` (whitespace trimmed, one leading `v` dropped, at most 32 characters, no leading zeros) greater than `6.0.0`. Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed: a version not greater than `6.0.0` needs an update, and a missing or unreadable version is reported as such. The command SHALL render the table from the JSON fields only; any other output is a check that did not finish. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec; the command SHALL say so.
+The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the file contains the capability marker `che-apple-mail-mcp/check-installs/1` (found with `grep -F`). Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed; a binary without the marker, or one that cannot be read, needs an update. The wrapper's version file SHALL NOT be used as evidence. The command SHALL render the table from the JSON fields only, showing strings that come from the file system as they appear in the JSON (escapes kept) with a table delimiter escaped, so that no cell spans lines; any other output is a check that did not finish. It SHALL say that the Claude Desktop extension was not found only when there is no Claude Desktop row and no search failure. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec, and the binary's check of another install narrows that window without closing it; the command SHALL say so.
 
 #### Scenario: The command calls the flag
 
@@ -308,20 +340,14 @@ The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --chec
 
 #### Scenario: The command does not run an old binary
 
-- **WHEN** the version file is missing, not plain, or not greater than `6.0.0`
+- **WHEN** the binary does not contain the capability marker
 - **THEN** the binary is not run and the command prints a `check-tcc:` line
 
-##### Example: The command does not run a binary that declares 6.0.0
+##### Example: The command does not run a binary without the marker
 
-- **GIVEN** a home folder whose version file holds `6.0.0`
+- **GIVEN** a home folder whose `~/bin/CheAppleMailMCP` does not contain the marker, with a version file holding `6.0.1`
 - **WHEN** the command's call runs
-- **THEN** the binary is not run and the output holds `check-tcc: needs-update:` and `6.0.0`
-
-##### Example: The command does not run a binary without a version file
-
-- **GIVEN** a home folder with `~/bin/CheAppleMailMCP` and no version file
-- **WHEN** the command's call runs
-- **THEN** the binary is not run and the output holds `check-tcc: no-version:`
+- **THEN** the binary is not run and the output holds `check-tcc: needs-update:`
 
 ##### Example: The command passes both flags with stdin closed
 
