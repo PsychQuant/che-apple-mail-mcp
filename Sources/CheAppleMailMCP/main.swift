@@ -35,6 +35,16 @@ case .server:
         Diagnostics.emit(error.localizedDescription + "\n")
         exit(2)
     }
+case .checkInstalls:
+    // #817: the identity of this binary's file is read first, so a file replaced while the check runs is
+    // not reported with this image's readings. Other installs run under a supervisor whose signal
+    // handlers kill the supervised group (InstallSupervisor.handledSignals).
+    InstallSupervisor.installSignalHandlers()
+    let startIdentity = InstallCheck.runningFileIdentity()
+    print(InstallCheck.json(InstallCheck.live(selfIdentity: startIdentity)))
+case .printTCCPath:
+    // #817: status only — no prompt, no settings pane, Mail is not launched.
+    print(PermissionReport.live().text)
 case .checkFDA:
     exit(SetupCLI.runCheckFDA())
 case .checkFDAQuiet:
