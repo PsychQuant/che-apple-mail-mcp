@@ -175,6 +175,7 @@ struct DirectDraftPath {
         try await ComposeTiming.withRun(csvPath: csvPath) {
             var note = ""
             var reason: String?
+            var reversed = false
             if directEnabled {
                 switch await direct() {
                 case .created(let text, _): return text
@@ -183,12 +184,14 @@ struct DirectDraftPath {
                     note = gate.map { fallbackNote($0.reason) } ?? ""
                 case .fellBack(let why):
                     reason = why
+                    reversed = true
                     note = fallbackNote(why)
                 }
             }
             // #477: Markdown and HTML are written only directly; the GUI path writes plain text only.
             guard format == .plain else {
-                throw MailError.invalidParameter(richFormatRefusal(format, reason: reason ?? Gate.ineligible(.disabled).reason))
+                throw MailError.invalidParameter(richFormatRefusal(format, reason: reason ?? Gate.ineligible(.disabled).reason,
+                                                                   writeReversed: reversed))
             }
             do { return try await gui() + note }
             catch MailError.invalidParameter(let message) where !note.isEmpty {
@@ -212,11 +215,16 @@ struct DirectDraftPath {
     }
 
     /// Why a Markdown or HTML call failed (#477): it names the format, the reason the direct
-    /// write did not create the draft, and the alternatives.
-    static func richFormatRefusal(_ format: BodyFormat, reason: String) -> String {
-        "format \"\(format.rawValue)\" is written only by the experimental direct write "
-            + "(\(DirectDraft.envKey)=1), which did not create this draft: \(reason). Nothing was created, "
-            + "and the GUI path was not tried because it writes plain text only. Remove that reason, "
+    /// write did not create the draft, and the alternatives. Only what was observed is said:
+    /// a reversed write does not rule out an upload Mail had already begun (#475 verify R3).
+    static func richFormatRefusal(_ format: BodyFormat, reason: String, writeReversed: Bool = false) -> String {
+        let outcome = writeReversed
+            ? "The local write was reversed; an upload Mail may already have begun is not ruled out (#475), "
+                + "so check the Drafts mailbox before retrying."
+            : "Nothing was written."
+        return "format \"\(format.rawValue)\" is written only by the experimental direct write "
+            + "(\(DirectDraft.envKey)=1), which did not create this draft: \(reason). \(outcome) "
+            + "The GUI path was not tried because it writes plain text only. Remove that reason, "
             + "use format: \"plain\", or use transport: \"imap\"."
     }
 

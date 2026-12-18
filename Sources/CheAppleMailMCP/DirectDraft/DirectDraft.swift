@@ -46,8 +46,9 @@ enum DirectDraft {
                             attachments: [String], subject: String, fromAddress: String?,
                             signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
         guard enabled else { return .disabled }
-        // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be rendered.
-        guard (try? renderBody(body, format: format)) != nil else { return .format }
+        // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be
+        // rendered. A plain body always renders, so it is not rendered here.
+        if format != .plain, (try? renderBody(body, format: format)) == nil { return .format }
         guard attachments.isEmpty else { return .attachments }
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
         guard bcc.isEmpty else { return .bcc }
@@ -146,16 +147,26 @@ enum DirectDraft {
         RenderedBody(plain: "", html: htmlDocument(body.components(separatedBy: "\n").map(escapeHTML).joined(separator: "<br>\n")))
     }
 
-    /// One `text/<type>` part: `7bit` `us-ascii` when ASCII with no line over `maxLineOctets`,
-    /// `quoted-printable` `utf-8` otherwise (#588). An empty plain part is what Mail writes.
+    /// One `text/<type>` part: `7bit` `us-ascii` when `isSevenBitSafe`, `quoted-printable`
+    /// `utf-8` otherwise (#588, #477). An empty plain part is what Mail writes.
     static func textPart(_ content: String, type: String) -> String {
-        let sevenBitSafe = content.unicodeScalars.allSatisfy { $0.isASCII }
-            && !content.utf8.split(separator: 0x0A, omittingEmptySubsequences: false)
-                .contains { $0.count > maxLineOctets }
-        return sevenBitSafe
+        return isSevenBitSafe(content)
             ? "Content-Transfer-Encoding: 7bit\nContent-Type: text/\(type);\n\tcharset=us-ascii\n\n\(content)"
             : "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/\(type);\n\tcharset=utf-8\n\n"
                 + quotedPrintable(Data(content.utf8))
+    }
+
+    /// Whether a part can go out as `7bit` (RFC 2045 §2.7): ASCII, no NUL, no carriage return
+    /// outside a CRLF pair, and no line longer than `maxLineOctets` with its LF or CRLF ending
+    /// excluded (#477 verify).
+    static func isSevenBitSafe(_ content: String) -> Bool {
+        let bytes = Array(content.utf8)
+        for (i, b) in bytes.enumerated() {
+            if b >= 0x80 || b == 0x00 { return false }
+            if b == 0x0D, i + 1 >= bytes.count || bytes[i + 1] != 0x0A { return false }
+        }
+        return !bytes.split(separator: 0x0A, omittingEmptySubsequences: false)
+            .contains { line in (line.last == 0x0D ? line.count - 1 : line.count) > maxLineOctets }
     }
 
     struct Message {

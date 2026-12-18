@@ -71,7 +71,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the alternatives, and never takes the GUI path. Without the variable,
   `markdown` and `html` are refused as before. The renderer is a default taken in
   an unattended run, pending the maintainer's choice among three options on #477.
-  Not yet run against a real Mail store (#480).
+  Heading and list markers stay as literal text. A part is `7bit` only when it is
+  ASCII with no NUL, no carriage return outside a CRLF pair and no line over 998
+  octets; otherwise it is quoted-printable. When a rich call's write was reversed
+  after a failed upload request, the error says so and asks the caller to check
+  the Drafts mailbox before retrying. Not yet run against a real Mail store (#480).
 - The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
   now writes Cc recipients and display names on To and Cc (#476). The store rows
   follow what Mail records: `addresses.comment` holds the decoded name,

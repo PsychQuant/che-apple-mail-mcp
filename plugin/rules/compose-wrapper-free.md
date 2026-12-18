@@ -37,7 +37,7 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 | `compose_email` / `create_draft` | `mailto:` hand-off + GUI 鍵盤操作 |
 | `reply_email` / `forward_email` | Mail 原生 reply/forward verb + 游標處貼上 |
 | `forward_email`（不帶 body） | 原生 forward，**什麼都不寫入**（連 Accessibility 都不需要）|
-| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 的呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；`plain` 呼叫不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑，`markdown`／`html` 呼叫則回失敗並說明原因 |
+| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 的 `plain` 呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；`plain` 呼叫不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑，`markdown`／`html` 呼叫則回失敗並說明原因 |
 
 AppleScript 的 `set content` / `set html content` / outgoing-message 建構中的 `content:`
 **全部移除**，並由 `Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift` 整檔掃描把關——
