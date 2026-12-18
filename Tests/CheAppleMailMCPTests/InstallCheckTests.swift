@@ -286,10 +286,19 @@ final class InstallCheckTests: XCTestCase {
         let composed = "/x/\u{E9}"            // é as one scalar
         let decomposed = "/x/e\u{301}"        // e and a combining acute
         XCTAssertTrue(decomposed + "/server/b" == composed + "/server/b", "Swift strings compare canonically")
-        XCTAssertFalse(InstallLocator.isInside(decomposed + "/server/b", folder: composed))
-        XCTAssertTrue(InstallLocator.isInside(composed + "/server/b", folder: composed))
-        XCTAssertFalse(InstallLocator.isInside(composed, folder: composed))
-        XCTAssertEqual(InstallLocator.parentBytes(of: "/root/\u{301}x"), Array("/root".utf8))
+        // The predicate desktopEntry uses for "directly inside the extensions folder".
+        XCTAssertFalse(InstallLocator.isDirectlyInside(decomposed + "/ext", root: composed))
+        XCTAssertTrue(InstallLocator.isDirectlyInside(composed + "/ext", root: composed))
+        XCTAssertFalse(InstallLocator.isDirectlyInside(composed + "/a/ext", root: composed))
+        XCTAssertTrue(InstallLocator.isDirectlyInside("/root/\u{301}x", root: "/root"),
+                      "a separator followed by a combining mark is still a separator")
+    }
+
+    // spec-example: permission-check / The home is the one the wrapper uses
+    func testTheHomeIsTheOneTheWrapperUses() {
+        XCTAssertEqual(InstallCheck.homeFolder(environment: ["HOME": "/tmp/somewhere"]), "/tmp/somewhere")
+        XCTAssertEqual(InstallCheck.homeFolder(environment: ["HOME": "relative"]), NSHomeDirectory())
+        XCTAssertEqual(InstallCheck.homeFolder(environment: [:]), NSHomeDirectory())
     }
 
     // spec-example: permission-check / A name that is not UTF-8 is not decoded
@@ -439,7 +448,10 @@ final class InstallCheckTests: XCTestCase {
     }
 
     // spec-example: permission-check / Output past 64 KiB is cut
-    func testOutputPast64KiBIsCut() {
+    func testOutputPast64KiBIsCut() throws {
+        var limit = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &limit), 0)
+        try XCTSkipIf(limit.rlim_cur < 81_920, "the inherited file-size limit is below the test output")
         write("#!/bin/sh\n/usr/bin/head -c 81920 /dev/zero | /usr/bin/tr '\\000' x\n", to: home + "/loud")
         let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
         XCTAssertEqual(run.stdout.count, 65_536)
@@ -464,12 +476,13 @@ final class InstallCheckTests: XCTestCase {
     }
 
     // spec-example: permission-check / A looser limit is restored after the run
-    func testALooserLimitIsRestoredAfterTheRun() {
+    func testALooserLimitIsRestoredAfterTheRun() throws {
         write("#!/bin/sh\n/usr/bin/head -c 81920 /dev/zero | /usr/bin/tr '\\000' x\n", to: home + "/loud")
         var previous = rlimit()
         XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &previous), 0)
         var loose = previous
         loose.rlim_cur = min(previous.rlim_max, 10 * 1_048_576)
+        try XCTSkipIf(loose.rlim_cur <= 81_920, "the hard file-size limit does not allow a looser limit than the test output")
         XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &loose), 0)
         defer { _ = setrlimit(RLIMIT_FSIZE, &previous) }
         let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
@@ -477,6 +490,26 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &after), 0)
         XCTAssertEqual(after.rlim_cur, loose.rlim_cur, "the checking process's limit was not restored")
         XCTAssertEqual(run.stdout.count, 65_536)
+    }
+
+    // spec-example: permission-check / A server folder replaced by a link to the moved original is not run
+    func testAServerFolderReplacedByALinkToTheMovedOriginalIsNotRun() throws {
+        let folder = extensionFolder()
+        let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "inside")
+        let locator = InstallLocator(home: home)
+        guard case .candidate(let candidate)? = locator.claudeDesktop().first else { return XCTFail("no candidate") }
+        var fired = false
+        InstallLocator.afterServerOpened = {
+            guard !fired else { return }
+            fired = true
+            XCTAssertEqual(rename(folder + "/server", self.home + "/moved-server"), 0)
+            XCTAssertEqual(symlink(self.home + "/moved-server", folder + "/server"), 0)
+        }
+        defer { InstallLocator.afterServerOpened = nil }
+        let run = InstallCheck.runSupervised(candidate, locator)
+        XCTAssertTrue(fired)
+        XCTAssertEqual(run.outcome, .changed, "the same file was run through a symbolic link")
+        XCTAssertEqual(calls(log), [])
     }
 
     // spec-example: permission-check / A server folder replaced after it is opened is not run
@@ -534,19 +567,21 @@ final class InstallCheckTests: XCTestCase {
     // MARK: search failures
 
     // spec-example: permission-check / An unreadable extensions folder is a search failure
-    func testAnUnreadableExtensionsFolderIsASearchFailure() {
+    func testAnUnreadableExtensionsFolderIsASearchFailure() throws {
         makeFolder(extensions)
         chmod(extensions, 0)
+        try XCTSkipIf(access(extensions, R_OK) == 0, "the runner can still read the folder (privileged)")
         let result = check()
         XCTAssertEqual(result.searchFailures.count, 1)
         XCTAssertTrue(result.searchFailures.first?.place.contains("extensions folder") == true)
     }
 
     // spec-example: permission-check / An unsearchable candidate folder is a search failure
-    func testAnUnsearchableCandidateFolderIsASearchFailure() {
+    func testAnUnsearchableCandidateFolderIsASearchFailure() throws {
         let folder = extensionFolder()
         recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
         chmod(folder, 0o600)
+        try XCTSkipIf(access(folder + "/manifest.json", R_OK) == 0, "the runner can still search the folder (privileged)")
         let codeLog = codeInstall()
         let result = check()
         XCTAssertEqual(result.searchFailures.count, 1, "\(result)")
@@ -563,9 +598,10 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(calls(log), ["[--version][--print-tcc-path]"])
     }
 
-    func testAnUnsearchableBinFolderIsASearchFailure() {
+    func testAnUnsearchableBinFolderIsASearchFailure() throws {
         recorder(at: home + "/bin/CheAppleMailMCP", name: "code")
         chmod(home + "/bin", 0o600)
+        try XCTSkipIf(access(home + "/bin/CheAppleMailMCP", F_OK) == 0, "the runner can still search the folder (privileged)")
         let result = check()
         XCTAssertEqual(result.searchFailures.map(\.place), ["~/bin/CheAppleMailMCP"])
     }
@@ -592,7 +628,11 @@ final class InstallCheckTests: XCTestCase {
             XCTAssertFalse(text.unicodeScalars.contains(scalar), "unescaped U+\(String(scalar.value, radix: 16))")
         }
         XCTAssertTrue(text.contains("a\\nb"))
-        XCTAssertNotNil(try? JSONSerialization.jsonObject(with: Data(text.utf8)))
+        // The escapes keep the values: decoding gives back exactly what was encoded.
+        let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        let installs = object?["installs"] as? [[String: Any]]
+        XCTAssertEqual(installs?.first?["reason"] as? String, "x\u{85}y\u{2028}z\u{2029}w\u{7F}v\u{90}")
+        XCTAssertEqual(object?["checked_by"] as? String, "a\nb")
     }
 
     // spec-example: permission-check / A replaced running binary is reported as changed

@@ -98,20 +98,23 @@ enum InstallSupervisor {
             // The observation is made under the lock; when the leader can no longer be waited for, the
             // group number is taken back in the same critical section, so a handler never signals it.
             supervisorLock.lock()
-            if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
+            let polled = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            let pollError = errno
+            // The clock is sampled with the observation, so an exit seen in time is not called a timeout.
+            let now = DispatchTime.now().uptimeNanoseconds
+            if polled == 0 {
                 exited = info.si_pid != 0
                 if exited {
                     // The outcome is the one observed here; reaping later cannot turn it into a timeout.
                     observed = info.si_code == CLD_EXITED ? .exited(info.si_status) : .signaled(info.si_status)
                 }
-            } else if errno != EINTR {
-                lost = "could not wait for the binary: \(errnoDescription(errno))"
+            } else if pollError != EINTR {
+                lost = "could not wait for the binary: \(errnoDescription(pollError))"
                 supervisedGroup = 0
             }
             supervisorLock.unlock()
             if lost != nil { break }
             // The deadline comes first: an exit observed after it is a timeout.
-            let now = DispatchTime.now().uptimeNanoseconds
             if now >= deadline { timedOut = true; break }
             if exited { break }
             usleep(useconds_t(min(5_000, (deadline - now) / 1_000)))
@@ -179,7 +182,7 @@ enum InstallSupervisor {
 
         let argv = cStrings([path] + arguments)
         defer { freeCStrings(argv) }
-        let envp = cStrings(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=\(NSHomeDirectory())"])
+        let envp = cStrings(["PATH=/usr/bin:/bin:/usr/sbin:/sbin", "HOME=\(InstallCheck.homeFolder())"])
         defer { freeCStrings(envp) }
 
         // The child inherits the soft file-size limit, so its output is capped while it is written. A
@@ -232,19 +235,24 @@ enum InstallSupervisor {
     /// that closed a standard descriptor must not let a capture file take its number), then unlinked with
     /// the folder. Done under the lock, so a signal cannot end the process with the files still named.
     private static func makeCaptureFiles() -> (Int32, Int32)? {
-        supervisorLock.lock()
-        defer { supervisorLock.unlock() }
+        // Not under the lock: this is filesystem work, and a signal handler must never wait on it. A signal
+        // here ends the check at once and can leave the empty capture folder behind.
         guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return nil }
         var template = Array((base + "/check-installs.XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { return nil }
         let folder = String(cString: made)
+        // The files are created and removed through the folder's descriptor, and only the ones created here
+        // are removed.
+        let folderFd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folderFd >= 0 else { rmdir(folder); return nil }
+        defer { close(folderFd) }
         let flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
-        let outFd = aboveStandard(open(folder + "/stdout", flags, 0o600))
-        let errFd = aboveStandard(open(folder + "/stderr", flags, 0o600))
+        let outFd = aboveStandard(openat(folderFd, "stdout", flags, 0o600))
+        let errFd = aboveStandard(openat(folderFd, "stderr", flags, 0o600))
         // The files must be gone from disk before a child writes to them; any removal that fails means no run.
         // Each removal is attempted on its own, so one failure does not leave the others behind.
-        let removedOut = unlink(folder + "/stdout") == 0
-        let removedErr = unlink(folder + "/stderr") == 0
+        let removedOut = outFd < 0 || unlinkat(folderFd, "stdout", 0) == 0
+        let removedErr = errFd < 0 || unlinkat(folderFd, "stderr", 0) == 0
         let removedFolder = rmdir(folder) == 0
         let removed = removedOut && removedErr && removedFolder
         guard outFd >= 0, errFd >= 0, removed else {

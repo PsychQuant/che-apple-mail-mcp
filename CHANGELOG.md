@@ -50,7 +50,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   unlinked files under a 64 KiB soft limit, a 20 s monotonic deadline, and the
   group killed on exit, timeout, interrupt, termination, hang-up, alarm and
   quit. The running binary reports itself in process when its file is still the
-  one the check started from, before and after it reads its states. Paths are
+  one the check started from when the check begins and is still that file
+  after it reads its states. Paths are
   compared as bytes, and a path that is not valid UTF-8 is a search failure. A report is accepted only when its grants and
   paths are exactly what the report prints for those codes. Unreadable folders
   are listed as search failures; JSON strings escape C0 and C1 control

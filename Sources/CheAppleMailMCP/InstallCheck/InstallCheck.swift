@@ -290,9 +290,16 @@ enum InstallCheck {
         try? FileIdentity.read(FullDiskAccessHelp.binaryPath()).get()
     }
 
+    /// The home the wrapper and the plugin command use (`$HOME`), so `~/bin` here is the `~/bin` they mean;
+    /// `NSHomeDirectory()` only when `HOME` is not an absolute path.
+    static func homeFolder(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        if let home = environment["HOME"], home.hasPrefix("/") { return home }
+        return NSHomeDirectory()
+    }
+
     static func live(selfIdentity: FileIdentity?) -> Result {
         let me = FullDiskAccessHelp.binaryPath()
-        return check(home: NSHomeDirectory(), selfPath: me, selfIdentity: selfIdentity,
+        return check(home: homeFolder(), selfPath: me, selfIdentity: selfIdentity,
                      selfReport: { PermissionReport.live() })
     }
 }

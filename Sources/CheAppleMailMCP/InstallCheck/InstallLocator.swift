@@ -141,7 +141,7 @@ struct InstallLocator {
             return .searchFailure(place: "the extension entry \(name)", reason: "cannot be read: \(errnoDescription(code))")
         }
         guard folderInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
-        guard Self.parentBytes(of: folder) == Array(root.utf8) else {
+        guard Self.isDirectlyInside(folder, root: root) else {
             return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
                             reason: "the extension folder resolves outside the extensions folder")
         }
@@ -209,9 +209,9 @@ struct InstallLocator {
     nonisolated(unsafe) static var afterServerOpened: (() -> Void)?
 
     /// True when resolving the candidate's install again gives the same path and the same identity, and the
-    /// path that will be executed still leads to that file: its `realpath` is the path itself and the file
-    /// it names (following the path as `posix_spawn` will) has that identity. The descriptor walk alone
-    /// could describe a folder that the path no longer reaches.
+    /// path that will be executed, opened in one lookup that refuses a symbolic link in any component
+    /// (`O_NOFOLLOW_ANY`), is that file. The descriptor walk alone could describe a folder that the path no
+    /// longer reaches.
     func stillTheSame(_ candidate: InstallCandidate) -> Bool {
         let again: LocatorFinding?
         switch candidate.kind {
@@ -220,10 +220,14 @@ struct InstallLocator {
         }
         guard case .candidate(let now)? = again else { return false }
         guard Array(now.path.utf8) == Array(candidate.path.utf8), now.identity == candidate.identity else { return false }
-        guard case .success(let resolved) = resolvedPath(candidate.path),
-              Array(resolved.utf8) == Array(candidate.path.utf8),
-              case .success(let atPath) = FileIdentity.read(candidate.path) else { return false }
-        return atPath == candidate.identity
+        // One lookup of the path itself, refusing a symbolic link in any component, and the identity of the
+        // file it opened.
+        let fd = open(candidate.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { return false }
+        return FileIdentity(info) == candidate.identity
     }
 
     // MARK: Helpers
@@ -238,11 +242,9 @@ struct InstallLocator {
         return Array(bytes[..<slash])
     }
 
-    /// True when `path` is strictly inside `folder`, comparing bytes.
-    static func isInside(_ path: String, folder: String) -> Bool {
-        let prefix = Array(folder.utf8) + [0x2F]
-        let bytes = Array(path.utf8)
-        return bytes.count > prefix.count && bytes.starts(with: prefix)
+    /// True when `folder` is an entry directly inside `root`, comparing bytes.
+    static func isDirectlyInside(_ folder: String, root: String) -> Bool {
+        parentBytes(of: folder) == Array(root.utf8)
     }
 
     /// A file name's bytes as a string, or nil when they are not valid UTF-8 (never decoded with replacement).
