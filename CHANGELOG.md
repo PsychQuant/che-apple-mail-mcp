@@ -32,8 +32,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--check-installs` finds the Claude Code install (`~/bin/CheAppleMailMCP`)
   and the Claude Desktop extension, checks each one, and prints one JSON object
   ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). It
-  wins over `--version`, so `--version --check-installs` on a release without
-  it prints only the version. Another install is run only when its executable
+  wins over `--version`, so `--version --check-installs` on a release from
+  2.27.0 to 6.0.0 prints only the version; older releases start the server on
+  an unknown flag, which is why nothing is run without the capability marker
+  below. Another install is run only when its executable
   contains the capability marker `che-apple-mail-mcp/check-installs/1`, which
   every binary with the flag compiles in; a declared version (the manifest's
   `version`, the wrapper's `.CheAppleMailMCP.version`) is only shown, because

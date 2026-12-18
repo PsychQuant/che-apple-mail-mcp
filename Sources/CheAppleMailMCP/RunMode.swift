@@ -57,7 +57,8 @@ public enum RunMode: Equatable {
         // #817: a status report wins over the flags that act (open a window or a
         // pane) and over --version, as che-ical-mcp dispatches its --print-tcc-path.
         // #817: `--check-installs` wins over `--version`, so the plugin command can call
-        // `--version --check-installs`: a binary without the flag answers with its version and stops.
+        // `--version --check-installs`: a release from 2.27.0 to 6.0.0 answers with its version and stops. Older
+        // releases start the server on unknown flags, which is why callers first look for the capability marker.
         if flags.contains("--check-installs") { return .checkInstalls }
         if flags.contains("--print-tcc-path") { return .printTCCPath }
         if flags.contains("--setup") { return .setup }

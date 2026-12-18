@@ -57,6 +57,9 @@ enum InstallSupervisor {
         installCheckSpawning = 0
         installCheckCancelled = 0
         for signalNumber in handledSignals { signal(signalNumber, installCheckSignalHandler) }
+        // An ignored SIGCHLD inherited from the caller would let children be reaped automatically, and the
+        // leader would no longer pin the group number.
+        signal(SIGCHLD, SIG_DFL)
     }
 
     static func run(path: String, arguments: [String], timeout: TimeInterval, outputCap: Int = 65_536,

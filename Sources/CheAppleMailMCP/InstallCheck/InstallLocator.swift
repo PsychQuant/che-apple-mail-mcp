@@ -167,7 +167,7 @@ struct InstallLocator {
         case .claudeDesktop: again = candidate.extensionName.flatMap { desktopEntry($0) }
         }
         guard case .candidate(let now)? = again else { return false }
-        return now.path == candidate.path && now.identity == candidate.identity && now.declaredVersion == candidate.declaredVersion
+        return now.path == candidate.path && now.identity == candidate.identity
     }
 
     // MARK: Helpers
