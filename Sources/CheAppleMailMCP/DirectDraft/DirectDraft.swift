@@ -84,7 +84,10 @@ enum DirectDraft {
               parsed.address.utf8.count <= maxAddressOctets else { return .unsupportedAddress }
         if parsed.name == nil {
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            guard trimmed == parsed.address || trimmed == "<\(parsed.address)>" else { return .unsupportedAddress }
+            // Whitespace inside the angle brackets is not part of the address (#476).
+            let inner = trimmed.hasPrefix("<") && trimmed.hasSuffix(">")
+                ? String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces) : nil
+            guard trimmed == parsed.address || inner == parsed.address else { return .unsupportedAddress }
         } else if hasUnquotedDisplayNameComma(raw) {
             // #411: the GUI path refuses an unquoted comma in a name; the direct write must not accept it.
             return .unsupportedAddress
@@ -265,16 +268,20 @@ enum DirectDraft {
         var chunk = Data()
         // A character longer than one word holds is split between its scalars (#476), so no
         // word passes 45 bytes; any other character stays whole, as before.
-        let pieces = text.flatMap { character -> [String] in
-            String(character).utf8.count > 45 ? character.unicodeScalars.map { String($0) } : [String(character)]
-        }
-        for piece in pieces {
-            let bytes = Data(piece.utf8)
+        func add(_ bytes: Data) {
             if chunk.count + bytes.count > 45, !chunk.isEmpty {
                 words.append("=?utf-8?B?\(chunk.base64EncodedString())?=")
                 chunk = Data()
             }
             chunk.append(bytes)
+        }
+        for character in text {
+            let bytes = Data(String(character).utf8)
+            if bytes.count > 45 {
+                for scalar in character.unicodeScalars { add(Data(String(scalar).utf8)) }
+            } else {
+                add(bytes)
+            }
         }
         if !chunk.isEmpty { words.append("=?utf-8?B?\(chunk.base64EncodedString())?=") }
         return words.joined(separator: "\n ")
@@ -299,7 +306,13 @@ enum DirectDraft {
         guard let name, !name.isEmpty else { return RenderedMailbox(text: address, encoded: false) }
         let printable = name.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0x7F }
         if printable, !name.contains("=?"), name.utf8.count <= maxPlainNameOctets {
-            return RenderedMailbox(text: formatMailbox(name: name, address: address), encoded: false)
+            // A reader collapses the whitespace between unquoted words, so two spaces in a row
+            // need a quoted string to survive (RFC 5322 section 3.2.2).
+            guard name.contains("  ") else {
+                return RenderedMailbox(text: formatMailbox(name: name, address: address), encoded: false)
+            }
+            let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+            return RenderedMailbox(text: "\"\(escaped)\" <\(address)>", encoded: false)
         }
         return RenderedMailbox(text: "\(encodedWords(name))\n <\(address)>", encoded: true)
     }

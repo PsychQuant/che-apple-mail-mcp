@@ -246,7 +246,9 @@ public final class DraftStoreWriter {
             var recipientIds: [(id: Int64, type: Int64)] = []
             for r in d.recipients {
                 try run("INSERT OR IGNORE INTO addresses(address, comment) VALUES (?, ?)", [.text(r.address), .text(r.displayName)])
-                guard let id = try scalarInt("SELECT ROWID FROM addresses WHERE address = ? AND comment = ?",
+                // `comment` is compared exactly even if a store's column compares otherwise (#476):
+                // no exact row then means the write fails here and the call takes the GUI path.
+                guard let id = try scalarInt("SELECT ROWID FROM addresses WHERE address = ? AND comment = ? COLLATE BINARY",
                                              [.text(r.address), .text(r.displayName)]) else {
                     throw WriteError.sql("recipient address row missing")
                 }

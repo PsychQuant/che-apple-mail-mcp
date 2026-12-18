@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a control character in any name is reported before an address problem.
   `encodedWords` now splits a single character only when it alone is longer than
   one encoded word holds, which also keeps such a subject within the limits.
+  A name with two spaces in a row is written as a quoted string so a reader keeps
+  the spaces; a bare address in angle brackets may have spaces inside the
+  brackets; the `addresses` lookup compares the name exactly (`COLLATE BINARY`),
+  so a store that compares names loosely sends the call to the GUI path.
   This has not run against a real Mail store yet; the live check is #480, and the
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
