@@ -141,7 +141,7 @@ The expected subjects SHALL come from the server's code, never from the record: 
 ---
 ### Requirement: A tool whose latest result is not passed carries a caveat
 
-A subject whose latest row is not `passed` SHALL have a tracking issue in that row. The server SHALL append a space and the sentence "Live check: a variant of this tool has no passed latest run in the record (docs/live-checks.csv in the repository)." to the registered description of every tool listed in `LiveCheckCaveat.caveatedTools`, and of no other tool. The guard test SHALL check that `caveatedTools` equals the set of tools that have a subject whose latest row is not `passed`. The caveat set SHALL be written in the server's code, never derived from the record at run time.
+A subject whose latest row is not `passed` SHALL have a tracking issue in that row. The server SHALL append a space and the sentence "Live check: a variant of this tool has no passed latest run in the record (docs/live-checks.csv in the repository)." to the registered description of every tool listed in `LiveCheckCaveat.caveatedTools`, and of no other tool. The guard test SHALL check that `caveatedTools` equals the set of tools that have a subject whose latest row is not `passed`, and that `LiveCheckCaveat.toolsWithPassedLiveResult` equals the set of registered tools all of whose expected subjects have a `passed` latest row. The caveat set SHALL be written in the server's code, never derived from the record at run time.
 
 #### Scenario: The caveat follows the record
 
@@ -160,10 +160,16 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 - **WHEN** the checker reads it
 - **THEN** it reports `issue` on that row
 
+##### Example: the stored passed set is compared directly
+
+- **GIVEN** `LiveCheckCaveat.toolsWithPassedLiveResult` and the record
+- **WHEN** the guard test compares them
+- **THEN** the set equals the tools whose expected subjects all have a `passed` latest row, so a misspelled or unregistered name fails the test
+
 ---
 ### Requirement: The page is generated from the record
 
-`swift run LiveChecksTool page` SHALL write `docs/live-checks.md` from `docs/live-checks.csv`. The page's first line SHALL be `<!-- Generated from docs/live-checks.csv by swift run LiveChecksTool page. Do not edit by hand. -->`. The page SHALL hold a count of subjects per latest result, a table of the latest row of each subject sorted by tool and variant, and a table of every run row (or the sentence "No run is recorded yet." when there is none). The two record tables SHALL be HTML tables whose cells are HTML-escaped (`&`, `<`, `>` and `"`) with line breaks turned into spaces, so every cell shows the recorded text and no cell is read as Markdown. The page SHALL hold no text other than the generator's fixed text and the cells of the record. The guard test SHALL regenerate the page and compare its UTF-8 bytes with the file's bytes.
+`swift run LiveChecksTool page` SHALL write `docs/live-checks.md` from `docs/live-checks.csv`. The page's first line SHALL be `<!-- Generated from docs/live-checks.csv by swift run LiveChecksTool page. Do not edit by hand. -->`. The page SHALL hold a count of subjects per latest result, a table of the latest row of each subject sorted by tool and variant, and a table of every run row (or the sentence "No run is recorded yet." when there is none). The two record tables SHALL be HTML tables whose cells are HTML-escaped (`&`, `<`, `>` and `"`) with line breaks turned into spaces and every other control character (Unicode category Cc) shown as `[U+XXXX]`, so every cell shows the recorded text and no cell is read as Markdown. The page SHALL hold no text other than the generator's fixed text and the cells of the record. The guard test SHALL regenerate the page and compare its UTF-8 bytes with the file's bytes.
 
 #### Scenario: The committed page matches the generator
 
@@ -182,10 +188,16 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 - **WHEN** the page is generated
 - **THEN** the cell appears inside a `<td>` as `2 a\|b **c** [d](e) &lt;f&gt;` and no record table is a Markdown table
 
+##### Example: a control character shows as its code point
+
+- **GIVEN** a record whose input_scale cell holds `1 a`, U+0000 and `b`
+- **WHEN** the page is generated
+- **THEN** the cell shows `1 a[U+0000]b`
+
 ---
 ### Requirement: The open-issue check runs before a release
 
-`swift run LiveChecksTool open-issues` SHALL read `docs/live-checks.csv`, take the latest row of every subject, and for every one that is not `passed` ask `gh` for the state of its tracking issue (`#N` in this repository, or `owner/repo#N`), always on the host `github.com` (`--repo github.com/<owner>/<repo>`). It SHALL exit 0 when every such issue is open, and exit 1 naming each issue that is not open or could not be read. `scripts/release.sh` SHALL run it before it creates the tag, and SHALL stop when it fails.
+`swift run LiveChecksTool open-issues` SHALL read `docs/live-checks.csv`, take the latest row of every subject, and for every one that is not `passed` ask `gh` for the state of its tracking issue (`#N` in this repository, or `owner/repo#N`), always on the host `github.com` (`--repo github.com/<owner>/<repo>`). Each issue SHALL be asked once after `#N` is resolved to this repository. It SHALL exit 0 when every such issue is open, and exit 1 naming each issue that is not open or could not be read. `scripts/release.sh` SHALL run it before it creates the tag, and SHALL stop when it fails.
 
 #### Scenario: A closed tracking issue stops the release
 
@@ -204,10 +216,16 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 - **WHEN** its text is read
 - **THEN** it runs `LiveChecksTool open-issues` before the line that creates the git tag
 
+##### Example: one issue under two spellings is asked once
+
+- **GIVEN** a record whose not run rows name `#834` and `PsychQuant/che-apple-mail-mcp#834`
+- **WHEN** the tool lists the tracking issues to ask about
+- **THEN** the list holds one entry for issue 834
+
 ---
 ### Requirement: A completed run is recorded with LiveChecksTool record
 
-`swift run LiveChecksTool record` SHALL take one `column=value` argument for each of the thirteen header columns, each exactly once (an empty value is written `column=`), and SHALL refuse any other argument. It SHALL build the row, delete every `not run` row of the row's subject when the row's `result` is not `not run`, refuse a `not run` row for a subject that already has a row, and append the row. It SHALL write the record and regenerate `docs/live-checks.md` only when the new record has no problem; otherwise it SHALL print the problems (lines and columns, never values) and write nothing. After writing, it SHALL print the tools every subject of which has a `passed` latest row, which `LiveCheckCaveat.toolsWithPassedLiveResult` must equal.
+`swift run LiveChecksTool record` SHALL take one `column=value` argument for each of the thirteen header columns, each exactly once (an empty value is written `column=`), and SHALL refuse any other argument. It SHALL build the row, delete every `not run` row of the row's subject when the row's `result` is not `not run`, refuse a `not run` row for a subject that already has a row (naming the lines of its rows), refuse a run whose subject has no row in the record (every registered subject has one, which the guard checks), and append the row. `LiveChecksTool record` SHALL hold an exclusive lock on the `docs` directory from reading the record to writing the page, so two recordings never lose a row, and when the record is written but the page is not, it SHALL say that the record was saved and that `swift run LiveChecksTool page` regenerates the page. It SHALL write the record and regenerate `docs/live-checks.md` only when the new record has no problem; otherwise it SHALL print the problems (lines and columns, never values) and write nothing. After writing, it SHALL print the tools every subject of which has a `passed` latest row, which `LiveCheckCaveat.toolsWithPassedLiveResult` must equal.
 
 #### Scenario: A first run replaces the subject's not run row
 
@@ -226,10 +244,16 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 - **WHEN** a `passed` run with `steps=0`, an unknown column, or a missing column is recorded
 - **THEN** the recorder returns problems naming the line and the column (or the argument), never the value, and no new record
 
+##### Example: the recorder refuses a subject the record does not hold
+
+- **GIVEN** a record with a `not run` row for `list_accounts`/`default` only
+- **WHEN** a `passed` run of `list_accounts`/`imap` is recorded, or a `not run` row for `list_accounts`/`default`
+- **THEN** the first is refused because the subject has no row in the record, and the second is refused naming line 2
+
 ---
 ### Requirement: The checker compares by Unicode scalars and keeps every copy's rules
 
-The checker SHALL compare header names and subject values by their Unicode scalars, not by canonical equivalence. An `input_scale` word SHALL hold no character that Python's `str.isspace()` treats as whitespace, U+001C to U+001F included. Under a repeated shared header name, every copy SHALL keep its column's rules: a filled copy is checked against the column's format, and an empty copy is reported when the column must be filled in the row, `issue` included (filled unless `result` is `passed`). The project's own columns SHALL be checked by name only when the header row has no problem.
+The checker SHALL compare header names and subject values by their Unicode scalars, not by canonical equivalence. An `input_scale` word SHALL hold no character that Python's `str.isspace()` treats as whitespace, U+001C to U+001F included. Under a repeated shared header name, every physical copy SHALL keep its column's rules on its own: a filled copy is checked against the column's format and for `@` (except `evidence`) and surrounding whitespace, and an empty copy is reported when the column must be filled in the row: `when` and `result` always, `issue` unless `result` is `passed`, and the run cells unless `result` is `not run` or `unknown` (an invalid result is checked as a run). Column names SHALL be used in problems only when the header row has no problem and is in the project's order; otherwise columns are named by number. The record SHALL be read from its bytes as strict UTF-8, so a byte order mark at the start is seen and reported.
 
 #### Scenario: The comparisons are exact
 
@@ -248,3 +272,23 @@ The checker SHALL compare header names and subject values by their Unicode scala
 - **GIVEN** the shared example record with a repeated `issue` header whose copies are both empty in the `not run` row, or a repeated `when` header whose copies hold the same invalid moment
 - **WHEN** the checker reads the record
 - **THEN** it reports each empty `issue` copy and each invalid `when` copy by its column number
+
+##### Example: each physical copy is checked on its own
+
+- **GIVEN** the shared example record with a repeated `result` header whose second copy is empty beside `passed`, with a repeated `tool` copy holding `@` that agrees with the first, or with `result` `skipped` and empty repeated `steps`
+- **WHEN** the checker reads the record
+- **THEN** it reports the empty `result` copy, the `@` in each copy and the empty `steps` copies by column number
+
+##### Example: a header out of the project's order names columns by number
+
+- **GIVEN** this project's header with `tool` and `variant` swapped and `steps` set to `0` in the first data row
+- **WHEN** the project checker reads the record
+- **THEN** it reports "the header row is not in the project's order" and the `steps` problem as "line 2: column 13: steps"
+
+##### Example: a byte order mark in the file is reported
+
+- **GIVEN** a record file whose first bytes are EF BB BF
+- **WHEN** it is read and checked
+- **THEN** the checker reports "the file starts with a byte order mark"
+
+---
