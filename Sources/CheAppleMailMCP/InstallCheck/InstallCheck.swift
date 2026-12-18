@@ -293,7 +293,8 @@ enum InstallCheck {
     /// The home the wrapper and the plugin command use (`$HOME`), so `~/bin` here is the `~/bin` they mean;
     /// `NSHomeDirectory()` only when `HOME` is not an absolute path.
     static func homeFolder(environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let home = environment["HOME"], home.hasPrefix("/") { return home }
+        // A byte test: `hasPrefix("/")` would miss a "/" followed by a combining mark (one Character).
+        if let home = environment["HOME"], home.utf8.first == UInt8(ascii: "/") { return home }
         return NSHomeDirectory()
     }
 

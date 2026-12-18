@@ -20,9 +20,11 @@ struct SupervisedRun: Equatable {
 
 /// Signal handling has one owner. The handled signals are ignored at the process level and delivered to
 /// dispatch sources on one serial queue; their handler takes `supervisorLock`, kills the published group (if
-/// any) and exits with status 130. The supervisor holds the same lock while it creates the capture files,
-/// while it spawns and publishes the group, and while it kills the group and takes the number back, so a
-/// handler can never act on a group number that is being published or that was already taken back.
+/// any) and exits with status 130. The supervisor holds the same lock while it checks the deadline, spawns
+/// and publishes the group, while it observes the leader, and while it kills the group and takes the number
+/// back, so a handler can never act on a group number that is being published or that was already taken
+/// back. Capture setup and the recheck do filesystem work and run without the lock. A handler cannot
+/// interrupt the `posix_spawn` call itself: it waits for it to return, then kills the new group.
 private let supervisorLock = NSLock()
 nonisolated(unsafe) private var supervisedGroup: pid_t = 0
 nonisolated(unsafe) private var signalSources: [DispatchSourceSignal] = []
@@ -71,12 +73,12 @@ enum InstallSupervisor {
     }
 
     static func run(path: String, arguments: [String], timeout: TimeInterval, outputCap: Int = 65_536,
-                    precheck: () -> Bool) -> SupervisedRun {
+                    captureBase: String? = nil, precheck: () -> Bool) -> SupervisedRun {
         let deadline = DispatchTime.now().uptimeNanoseconds + UInt64(timeout * 1_000_000_000)
         func none(_ outcome: SupervisedRun.Outcome) -> SupervisedRun {
             SupervisedRun(outcome: outcome, stdout: Data(), stderr: Data())
         }
-        guard let (outFd, errFd) = makeCaptureFiles() else { return none(.spawnFailed("no capture files")) }
+        guard let (outFd, errFd) = makeCaptureFiles(base: captureBase) else { return none(.spawnFailed("no capture files")) }
         defer { close(outFd); close(errFd) }
 
         let spawned = spawn(path: path, arguments: arguments, outFd: outFd, errFd: errFd, cap: outputCap,
@@ -234,10 +236,11 @@ enum InstallSupervisor {
     /// Two new files in a private folder, opened for reading and writing on descriptors above 2 (a caller
     /// that closed a standard descriptor must not let a capture file take its number), then unlinked with
     /// the folder. Done under the lock, so a signal cannot end the process with the files still named.
-    private static func makeCaptureFiles() -> (Int32, Int32)? {
+    private static func makeCaptureFiles(base requestedBase: String?) -> (Int32, Int32)? {
         // Not under the lock: this is filesystem work, and a signal handler must never wait on it. A signal
-        // here ends the check at once and can leave the empty capture folder behind.
-        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return nil }
+        // here ends the check at once and can leave the private capture folder behind, with the empty
+        // capture files when it arrives between creating and unlinking them.
+        guard case .success(let base) = resolvedPath(requestedBase ?? NSTemporaryDirectory()) else { return nil }
         var template = Array((base + "/check-installs.XXXXXX").utf8CString)
         guard let made = mkdtemp(&template) else { return nil }
         let folder = String(cString: made)
@@ -247,12 +250,16 @@ enum InstallSupervisor {
         guard folderFd >= 0 else { rmdir(folder); return nil }
         defer { close(folderFd) }
         let flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
-        let outFd = aboveStandard(openat(folderFd, "stdout", flags, 0o600))
-        let errFd = aboveStandard(openat(folderFd, "stderr", flags, 0o600))
+        // Whether a file was created is taken from `openat`, not from moving its descriptor above 2, so a
+        // file is unlinked even when the move fails.
+        let rawOut = openat(folderFd, "stdout", flags, 0o600)
+        let rawErr = openat(folderFd, "stderr", flags, 0o600)
+        let outFd = aboveStandard(rawOut)
+        let errFd = aboveStandard(rawErr)
         // The files must be gone from disk before a child writes to them; any removal that fails means no run.
         // Each removal is attempted on its own, so one failure does not leave the others behind.
-        let removedOut = outFd < 0 || unlinkat(folderFd, "stdout", 0) == 0
-        let removedErr = errFd < 0 || unlinkat(folderFd, "stderr", 0) == 0
+        let removedOut = rawOut < 0 || unlinkat(folderFd, "stdout", 0) == 0
+        let removedErr = rawErr < 0 || unlinkat(folderFd, "stderr", 0) == 0
         let removedFolder = rmdir(folder) == 0
         let removed = removedOut && removedErr && removedFolder
         guard outFd >= 0, errFd >= 0, removed else {

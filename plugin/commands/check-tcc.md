@@ -21,7 +21,10 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 <!-- check-tcc-call:start -->
 ```bash
 B="$HOME/bin/CheAppleMailMCP"
-if [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
+case "$HOME" in /*) HOME_OK=yes ;; *) HOME_OK=no ;; esac
+if [ "$HOME_OK" != yes ]; then
+  echo "check-tcc: missing: HOME is not an absolute path, so ~/bin cannot be located; nothing is run"
+elif [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
   echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
 elif ! /usr/bin/perl -e 'alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = sysread($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
   echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read within 30 s and 512 MB), so it is not run"
@@ -79,7 +82,8 @@ JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地
 | 狀態或代碼 | 下一步 |
 |---|---|
 | `needs-update` | Claude Code：更新 plugin，再重新啟動 Claude Code；wrapper 下載的是 plugin 的 `binary_version` 指定的版本，plugin 仍指向 6.0.0 時，更新 plugin 也拿不到這個旗標。Claude Desktop：`.mcpb` 是另外安裝的，到 releases 頁看有沒有比 6.0.0 新的版本，有的話安裝它，再完全退出（⌘Q）重開 |
-| `run-failed`、`binary-missing` | 把那個安裝的 `reason` 原樣給使用者看，不猜原因 |
+| `run-failed` | 把那個安裝的 `reason` 原樣給使用者看，不猜原因 |
+| `binary-missing`（含 `check-tcc: missing`） | 把 `reason` 給使用者看，再依安裝給復原步驟：Claude Code 重新啟動 Claude Code，讓 plugin 的 wrapper 重新下載 `~/bin/CheAppleMailMCP`（`HOME` 不是絕對路徑時先修正它）；Claude Desktop 重新安裝 `.mcpb` 再完全退出（⌘Q）重開。完成後再跑一次這個指令 |
 | `changed` | 找到之後到執行之前，那個檔案變了（例如 wrapper 剛更新）；再跑一次這個指令 |
 | `not-run` | 照 `reason` 說明為什麼不執行，只有這三種：(1) 檔案或 extension 解析 symlink 後落在 extension 或 extensions 資料夾外面、`~/bin` 的是 symlink：請使用者自己看那個檔案；(2) 讀不了二進位檔、沒辦法確認它有沒有 `--check-installs`：把 `reason` 給使用者看，請他確認那個檔案；(3) 其他：把 `reason` 原樣給使用者看。三種都不建議改系統設定 |
 | `search_failures` 的一項 | 照 `place` 與 `reason` 說明哪裡讀不到，不推論那裡沒有安裝 |

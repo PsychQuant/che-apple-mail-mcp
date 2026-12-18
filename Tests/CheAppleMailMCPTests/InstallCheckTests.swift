@@ -217,6 +217,21 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertTrue(result.installs.first?.reason?.contains("outside the extension") == true)
     }
 
+    // spec-example: permission-check / An extension entry resolving outside the extensions folder is not run
+    func testAnExtensionEntryResolvingOutsideTheExtensionsFolderIsNotRun() {
+        makeFolder(extensions)
+        let outside = home + "/elsewhere/local.mcpb.x.che-apple-mail-mcp"
+        makeFolder(outside + "/server")
+        let manifest = try! JSONSerialization.data(withJSONObject: ["name": "che-apple-mail-mcp", "version": "6.1.0"])
+        XCTAssertTrue(FileManager.default.createFile(atPath: outside + "/manifest.json", contents: manifest))
+        let log = recorder(at: outside + "/server/CheAppleMailMCP", name: "outside")
+        XCTAssertEqual(symlink(outside, extensions + "/local.mcpb.x.che-apple-mail-mcp"), 0)
+        let result = check()
+        XCTAssertEqual(calls(log), [])
+        XCTAssertEqual(result.installs.first?.status, "not-run")
+        XCTAssertTrue(result.installs.first?.reason?.contains("outside the extensions folder") == true)
+    }
+
     // spec-example: permission-check / A lookalike extension is skipped
     func testALookalikeExtensionIsSkipped() {
         let lookalike = extensionFolder("local.mcpb.someone.che-apple-mail-mcp-tools")
@@ -299,12 +314,16 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(InstallCheck.homeFolder(environment: ["HOME": "/tmp/somewhere"]), "/tmp/somewhere")
         XCTAssertEqual(InstallCheck.homeFolder(environment: ["HOME": "relative"]), NSHomeDirectory())
         XCTAssertEqual(InstallCheck.homeFolder(environment: [:]), NSHomeDirectory())
+        XCTAssertEqual(InstallCheck.homeFolder(environment: ["HOME": "/\u{301}home"]), "/\u{301}home",
+                       "a slash followed by a combining mark is still an absolute path")
     }
 
     // spec-example: permission-check / A name that is not UTF-8 is not decoded
     func testANameThatIsNotUTF8IsNotDecoded() {
         XCTAssertNil(InstallLocator.decodedName([0x61, 0xFF, 0x62]))
-        XCTAssertEqual(InstallLocator.decodedName(Array("e\u{301}".utf8)), "e\u{301}")
+        let decomposed = Array("e\u{301}".utf8)
+        XCTAssertEqual(InstallLocator.decodedName(decomposed).map { Array($0.utf8) }, decomposed,
+                       "the decoded name keeps its bytes (not a canonically equivalent spelling)")
     }
 
     // spec-example: permission-check / A dangling search root is a search failure
@@ -546,13 +565,15 @@ final class InstallCheckTests: XCTestCase {
 
     // spec-example: permission-check / The capture leaves nothing on disk
     func testTheCaptureLeavesNothingOnDisk() throws {
-        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+        let base = home + "/captures"
+        makeFolder(base)
         func captures() -> Set<String> {
             Set(((try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []).filter { $0.hasPrefix("check-installs.") })
         }
         let before = captures()
         write("#!/bin/sh\necho out\necho err >&2\n", to: home + "/talker")
-        let run = InstallSupervisor.run(path: home + "/talker", arguments: [], timeout: 10, precheck: { true })
+        let run = InstallSupervisor.run(path: home + "/talker", arguments: [], timeout: 10, captureBase: base,
+                                        precheck: { true })
         XCTAssertEqual(String(decoding: run.stdout, as: UTF8.self), "out\n")
         XCTAssertEqual(String(decoding: run.stderr, as: UTF8.self), "err\n")
         XCTAssertEqual(captures().subtracting(before), [])

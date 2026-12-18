@@ -51,7 +51,8 @@ class CheckTccCallTests(unittest.TestCase):
                           + (f"# {MARKER}\n" if capable else "# no marker\n")
                           + f"{{ printf '[%s]' \"$@\"; echo; }} >> \"{log}\"\n"
                           f"if read line; then echo \"stdin: $line\" >> \"{log}\"; fi\n"
-                          "echo '{\"installs\": []}'\n", encoding="utf-8")
+                          "printf '{\"capability\": \"%s/%s\", \"installs\": [], \"search_failures\": []}\\n' "
+                          "'che-apple-mail-mcp/check-installs' '1'\n", encoding="utf-8")  # split: only the comment carries the marker
         target.chmod(0o755)
         return log
 
@@ -60,7 +61,7 @@ class CheckTccCallTests(unittest.TestCase):
         log = self.stub(self.home / "bin" / "CheAppleMailMCP")
         out = self.run_call()
         self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["[--version][--check-installs]"])
-        self.assertIn('{"installs": []}', out)
+        self.assertIn('"search_failures": []', out)
 
     # spec-example: permission-check / The command does not run a binary without the marker
     def test_the_command_does_not_run_a_binary_without_the_marker(self):
@@ -94,6 +95,15 @@ class CheckTccCallTests(unittest.TestCase):
         out = self.run_call()
         self.assertFalse(log.exists())
         self.assertIn("check-tcc:", out)
+
+    # spec-example: permission-check / A relative home runs nothing
+    def test_a_relative_home_runs_nothing(self):
+        log = self.stub(self.home / "bin" / "CheAppleMailMCP")
+        env = {"HOME": "relative-home", "PATH": "/usr/bin:/bin"}
+        done = subprocess.run(["/bin/bash", "-c", call_block()], env=env, capture_output=True, text=True,
+                              timeout=60, input="", cwd=str(self.home))
+        self.assertIn("check-tcc: missing: HOME is not an absolute path", done.stdout)
+        self.assertFalse(log.exists())
 
     def test_a_missing_binary_is_reported(self):
         self.assertIn("check-tcc:", self.run_call())
