@@ -1,0 +1,6 @@
+tool,account_type,when,duration_s,environment,result,evidence,issue,input_scale,difficulty,paths,steps
+append_draft,iCloud,2026-12-10T14:05:12+08:00,8.4,macOS 27.0; app 6.0.0 (3f2c1ab),passed,https://example.org/issues/742#comment-1001,,1 message,single,imap,1
+send_draft,iCloud,2026-12-11T09:30:45+08:00,21.7,macOS 27.0; app 6.0.0 (3f2c1ab),failed,https://example.org/issues/742#comment-1002,#742,1 message; 2 recipients,several,imap; smtp,3
+move_email,Exchange,2026-12-12T16:02:03+08:00,90.0,macOS 27.0; Mail 17.0; app 6.0.0 (3f2c1ab),unknown,https://example.org/issues/790#comment-1003,#790,40 messages,across,local; imap,4
+create_smart_mailbox,Gmail,2026-12-18T15:22:00+08:00,,,not run,,#763,,,,
+send_draft,iCloud,2026-12-11T03:10:00+00:00,19.2,macOS 27.0; app 6.0.1 (9c4e2d1),passed,https://example.org/issues/742#comment-1004,,1 message; 2 recipients,several,imap; smtp,3
