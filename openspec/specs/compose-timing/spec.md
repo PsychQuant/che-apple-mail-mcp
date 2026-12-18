@@ -101,7 +101,7 @@ The codes `bcc` and `displayNameControlCharacter` replaced `ccOrBcc` and `displa
 
 #### Scenario: An ineligible call records two direct rows
 
-- **WHEN** `create_draft` is invoked with direct write enabled, timing enabled, and a non-empty `bcc`
+- **WHEN** `create_draft` is invoked with direct write enabled, timing enabled, `format` plain, no attachments, and a non-empty `bcc`
 - **THEN** the call's `direct` rows SHALL be exactly `enter` and `returned`, in that order, each with `outcome` `not_attempted:bcc`
 
 ##### Example: a bcc call records enter and returned with the bcc code

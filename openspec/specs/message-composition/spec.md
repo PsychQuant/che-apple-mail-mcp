@@ -764,7 +764,7 @@ Before writing anything, the system SHALL check eligibility. The call is ineligi
 3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
 5. A `to` or `cc` entry carries a display name that contains a control character (U+0000 to U+001F, or U+007F).
-6. A `to` or `cc` entry, once its optional display name is removed, is not a plain addr-spec, or is longer than 254 octets, the SMTP path limit (RFC 5321 section 4.5.3.1.3); or its display name contains an ASCII comma outside a quoted string (#411: the GUI path refuses that form, and the direct write SHALL NOT accept what the GUI path refuses). Header folding cannot split an address, so the length is bounded here.
+6. A `to` or `cc` entry, once its optional display name is removed, is not a plain addr-spec, or is longer than 254 octets, the SMTP path limit (RFC 5321 section 4.5.3.1.3); or its display name contains an ASCII comma outside a quoted string (#411: the GUI path refuses that form, and the direct write SHALL NOT accept what the GUI path refuses), or its display name is an empty quoted string (`"" <addr>`). Header folding cannot split an address, so the length is bounded here.
 7. `subject` is empty.
 8. `from_address` is absent or empty.
 9. `from_address` is not a bare addr-spec.
@@ -772,7 +772,7 @@ Before writing anything, the system SHALL check eligibility. The call is ineligi
 
 After eligibility passes and before writing, the system SHALL also require all of the following, checked in this order, and SHALL take the GUI path at the first that fails: (1) Mail's version is 16.x and the macOS major version is 27; (2) `from_address` maps to exactly one Mail account; (3) when `signature` is `mail_default`, Mail's `AccountsMap.plist` lists no signature for that account (an unreadable list fails this gate), because a signature Mail would insert is not written directly; (4) the Envelope Index is readable; (5) the account's Drafts mailbox is identified and matched to a mailbox path in the index; (6) the store opens for writing; (7) the store's `messages` columns equal the verified set and every other table it writes has its required columns; (8) that Drafts path corresponds to exactly one mailbox row and its URL is an IMAP URL; (9) a sender address row already exists for `from_address` in that account. On each call, gate (2) SHALL read Mail's `AccountsMap.plist`, and gate (3) SHALL treat the signature list as unreadable while iCloud-synced signatures exist (Mail's `Signatures` folder in iCloud Drive) and SHALL otherwise read it from `AccountsMap.plist`; the exception is a server built with an account mapping (a test seam): then gate (2) SHALL answer from that mapping alone, and gate (3) SHALL treat the signature list as unreadable. A draft created by the direct write SHALL carry a disclosure that no signature was inserted.
 
-The write SHALL record the recipients the way Mail records them. Each `to` and `cc` entry SHALL become one `recipients` row, with `type` 0 for a `to` entry and 1 for a `cc` entry, and `position` numbered from 0 across all `to` entries in the order given and then all `cc` entries in the order given. Each row SHALL point at the `addresses` row whose `address` equals the entry's address and whose `comment` equals the entry's display name, or the empty string when the entry has none; the write SHALL create that `addresses` row when none exists and SHALL NOT change an existing one. The address comparison SHALL follow the store's own key, which compares `address` without regard to case and `comment` exactly, as Mail's own rows do; the `comment` comparison SHALL be exact even in a store whose `comment` column compares otherwise, and when no row with exactly that `comment` can be created there, the write SHALL fail and the call SHALL take the GUI path; which spelling Mail uploads when the stored row differs only in case from the entry is part of the live check in #480. The address SHALL be stored without surrounding whitespace. The display name SHALL be stored as decoded text: without the surrounding quotes and quoted-pair escapes of the input, and not as RFC 2047 encoded words. The message SHALL carry a `To:` header naming every `to` entry and, when `cc` is non-empty, a `Cc:` header naming every `cc` entry, in the same order as the rows. A display name SHALL be written as given, quoted when it contains an RFC 5322 special or two spaces in a row (a reader collapses the whitespace between unquoted words), only when it is made of printable ASCII, does not contain `=?`, and is at most 200 octets. Any other display name SHALL be written as RFC 2047 `B` encoded words of UTF-8, each holding at most 45 octets of the name, so that a reader decodes exactly the stored name; a single character longer than 45 octets SHALL be split between its Unicode scalars. No header line SHALL exceed 998 octets, and no line holding an encoded word SHALL exceed 76 characters. A header SHALL be folded only between mailboxes, between two encoded words of one name, and between an encoded name and its angle address, never inside an encoded word or an addr-spec. A list of bare addresses folds at the spaces after its commas, as before #476. A list with a display name that does not fit one line, or that holds an encoded name, SHALL put each mailbox on its own line, and an encoded name's angle address SHALL go on its own continuation line. A call whose `to` holds only bare addresses and whose `cc` is empty SHALL produce the same `To:` header as before #476 and no `Cc:` header.
+The write SHALL record the recipients the way Mail records them. Each `to` and `cc` entry SHALL become one `recipients` row, with `type` 0 for a `to` entry and 1 for a `cc` entry, and `position` numbered from 0 across all `to` entries in the order given and then all `cc` entries in the order given. Each row SHALL point at the `addresses` row whose `address` equals the entry's address and whose `comment` equals the entry's display name, or the empty string when the entry has none; the write SHALL create that `addresses` row when none exists and SHALL NOT change an existing one. The address comparison SHALL follow the store's own key, which compares `address` without regard to case and `comment` exactly, as Mail's own rows do; the write SHALL look up the row with exactly that `address` and `comment` (`comment` compared exactly even in a store whose column compares otherwise) before inserting one, SHALL insert only when no such row exists, and SHALL NOT add a second row for a pair that already has one; when the store refuses to insert the requested name and no row holds exactly that name, the write SHALL fail and the call SHALL take the GUI path; which spelling Mail uploads when the stored row differs only in case from the entry is part of the live check in #480. The address SHALL be stored without surrounding whitespace. The display name SHALL be stored as decoded text: without the surrounding quotes and quoted-pair escapes of the input, and not as RFC 2047 encoded words. The message SHALL carry a `To:` header naming every `to` entry and, when `cc` is non-empty, a `Cc:` header naming every `cc` entry, in the same order as the rows. A display name SHALL be written as given, quoted when it contains an RFC 5322 special, two spaces in a row, or a space at its start or end (a reader collapses or drops whitespace around unquoted words), only when it is made of printable ASCII, does not contain `=?`, and is at most 200 octets. Any other display name SHALL be written as RFC 2047 `B` encoded words of UTF-8, each holding at most 45 octets of the name, so that a reader decodes exactly the stored name; a single character longer than 45 octets SHALL be split between its Unicode scalars. No header line SHALL exceed 998 octets, and no line holding an encoded word SHALL exceed 76 characters. A header SHALL be folded only between mailboxes, between two encoded words of one name, and between an encoded name and its angle address, never inside an encoded word or an addr-spec. A list of bare addresses folds at the spaces after its commas, as before #476. A list with a display name that does not fit one line, or that holds an encoded name, SHALL put each mailbox on its own line, and an encoded name's angle address SHALL go on its own continuation line. A call whose `to` holds only bare addresses and whose `cc` is empty SHALL produce the same `To:` header as before #476 and no `Cc:` header.
 
 Until #480 records a live check of a draft written this way, the `create_draft` tool description SHALL state that writing `cc` recipients and display names directly has not yet been run against a real Mail store, and SHALL name #480.
 
@@ -794,7 +794,7 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 
 #### Scenario: An ineligible call names its reason and writes nothing
 
-- **WHEN** `create_draft` is invoked with the variable set to `1` and a non-empty `bcc`
+- **WHEN** `create_draft` is invoked with the variable set to `1`, `format` plain, no attachments, and a non-empty `bcc`
 - **THEN** the system SHALL NOT open the store for writing
 - **AND** the draft SHALL be created through the GUI path
 - **AND** the tool result SHALL end with ` [experimental direct-write not used: bcc is not written directly — GUI path]`
@@ -1072,8 +1072,8 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 
 #### Scenario: A Bcc call names the Bcc reason on the GUI path
 
-- **WHEN** `create_draft` is invoked with the variable set to `1` and a non-empty `bcc`
-- **THEN** the GUI path SHALL run once and nothing SHALL be written to the store
+- **WHEN** `create_draft` is invoked with the variable set to `1`, `format` plain, no attachments, and a non-empty `bcc`
+- **THEN** the GUI path SHALL run once, the store SHALL NOT be opened for writing and nothing SHALL be written to it
 - **AND** the tool result SHALL end with ` [experimental direct-write not used: bcc is not written directly — GUI path]`
 
 ##### Example: a Bcc call ends with the Bcc fallback note
@@ -1083,8 +1083,14 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 
 #### Scenario: Whitespace inside angle brackets is not part of the address
 
-- **WHEN** a `to` or `cc` entry is a bare address in angle brackets with whitespace inside the brackets
-- **THEN** the call SHALL be eligible, and the stored address and the header SHALL carry the address without that whitespace
+- **WHEN** a `to` or `cc` entry is a bare address in angle brackets with spaces inside the brackets
+- **THEN** the call SHALL be eligible, and the stored address and the header SHALL carry the address without those spaces
+- **AND** an entry with a line break inside the brackets SHALL take the GUI path (condition 6)
+
+##### Example: a folded bare angle address takes the GUI path
+- **GIVEN** `to: ["<\r\n ann@example.invalid>"]`
+- **WHEN** eligibility is checked
+- **THEN** the call is ineligible with condition 6
 
 ##### Example: a padded bare angle address is eligible and written trimmed
 - **GIVEN** `to: ["< ann@example.invalid >"]`
@@ -1103,13 +1109,18 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 
 #### Scenario: A store that compares names loosely makes the write take the GUI path
 
-- **WHEN** the store's `addresses.comment` column compares without regard to case and holds the entry's address under a name that differs only in case
-- **THEN** the write SHALL fail before the upload request and the call SHALL take the GUI path
+- **WHEN** the store refuses to insert the entry's address under its name, because its key compares `comment` without regard to case and a row holds the address under a name that differs only in case, and no row holds exactly that name
+- **THEN** the write SHALL fail with `recipient address row missing` before the upload request, and the call SHALL take the GUI path
 
 ##### Example: a NOCASE comment column refuses a differently cased name
 - **GIVEN** a store whose `addresses` table is `UNIQUE(address, comment)` with `comment COLLATE NOCASE`, holding `(ann@example.invalid, 'ANN LEE')`
 - **WHEN** the write records `to: ["Ann Lee <ann@example.invalid>"]`
-- **THEN** the write throws, no draft row is left, and the existing row keeps `ANN LEE`
+- **THEN** the write throws `recipient address row missing`, no draft row is left, and the existing row keeps `ANN LEE`
+
+##### Example: a NOCASE comment column sends the call to the GUI path without an upload request
+- **GIVEN** the same store behind the direct-write path, with direct write enabled
+- **WHEN** `create_draft` runs with `to: ["Ann Lee <ann@example.invalid>"]`
+- **THEN** no upload is requested, the GUI path runs once, and the store's draft row counts are unchanged
 
 #### Scenario: The plain-name length limit is 200 octets
 
@@ -1120,6 +1131,36 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 - **GIVEN** names of 200 and of 201 letters `a`
 - **WHEN** each is written in a `To:` header
 - **THEN** the first header holds the 200 letters as given and the second holds `=?utf-8?B?` words and not the letters
+
+#### Scenario: An earlier condition outranks Bcc
+
+- **WHEN** `create_draft` is invoked with the variable set to `1`, a non-empty `bcc`, and an attachment
+- **THEN** the reason reported SHALL be condition 2 (attachments), not condition 3
+
+##### Example: a Bcc call with an attachment names the attachment reason
+- **GIVEN** `to: ["a@example.invalid"]`, `bcc: ["b@example.invalid"]` and one attachment path
+- **WHEN** eligibility is checked
+- **THEN** the call is ineligible with the attachments reason
+
+#### Scenario: An existing pair is reused in a store without a unique key
+
+- **WHEN** the store's `addresses` table has no unique key and already holds the entry's exact address and name
+- **THEN** the write SHALL point the recipient row at that row and SHALL NOT add another
+
+##### Example: no duplicate address row without a unique key
+- **GIVEN** a store whose `addresses` table has no unique key and holds `(ann@example.invalid, 'Ann Lee')` as row 7
+- **WHEN** the write records `to: ["Ann Lee <ann@example.invalid>"]`
+- **THEN** the recipient row points at row 7 and the table still holds one row for that pair
+
+#### Scenario: Edge spaces in a name survive a reader
+
+- **WHEN** a printable ASCII display name starts or ends with a space
+- **THEN** the name SHALL be written as a quoted string, and an RFC 5322 reader SHALL get back the name with that space
+
+##### Example: a name with a trailing space is quoted
+- **GIVEN** `to: ["\"Ann \" <ann@example.invalid>"]`
+- **WHEN** the message is built and its `To:` header is parsed as an RFC 5322 mailbox
+- **THEN** the header is `To: "Ann " <ann@example.invalid>` and the parsed name is `Ann ` with its trailing space
 
 ---
 ### Requirement: Attachment paths must be regular files
