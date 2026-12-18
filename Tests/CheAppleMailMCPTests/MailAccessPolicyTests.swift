@@ -293,6 +293,7 @@ final class MailAccessPolicyTests: XCTestCase {
     // spectra-scenario: message-composition / Format parameter omitted defaults to plain
     // spectra-scenario: message-composition / Plain body is delivered literally
     // spectra-scenario: message-composition / The direct-write source is unavailable to the other composing tools
+    // spectra-scenario: message-composition / Plain body is not assigned via AppleScript content
     func testLocalDraftFlagDoesNotRedirectNativeComposeAndPlainBodyIsLiteral() async throws {
         let previous = getenv(DirectDraft.envKey).map { String(cString: $0) }
         setenv(DirectDraft.envKey, "1", 1)
@@ -313,6 +314,11 @@ final class MailAccessPolicyTests: XCTestCase {
         XCTAssertTrue(script.contains("mailto:"))
         XCTAssertTrue(script.removingPercentEncoding?.contains("Hi\n\n*Regards*") == true)
         XCTAssertFalse(script.contains("DIRECTDRAFT"))
+        // The script a plain compose emits does not assign the body through `content`.
+        for emitted in scripts.all {
+            XCTAssertNil(emitted.range(of: #"set\s+(html\s+)?content\b"#, options: [.regularExpression, .caseInsensitive]), emitted)
+            XCTAssertNil(emitted.range(of: #"\b(html )?content\s*:"#, options: .regularExpression), emitted)
+        }
         XCTAssertEqual(scripts.all.count, 1)
         _ = try await instance.executeToolCall(name: "compose_email", arguments: [
             "subject": .string("fixture"), "body": .string("<b>bold</b>"),
@@ -320,21 +326,30 @@ final class MailAccessPolicyTests: XCTestCase {
         ])
         XCTAssertEqual(scripts.all.count, 2)
         XCTAssertTrue(scripts.all.last?.removingPercentEncoding?.contains("body=<b>bold</b>") == true)
-        // The other two composing tools of the scenario: with the variable set they still go to
-        // Mail (its native reply and forward), never to the direct-write source. The transport
-        // is the stand-in above, so no window opens and nothing is addressed to anyone.
+        // The other two composing tools of the scenario: what they send to Mail with the variable
+        // set is exactly what they send with it unset, and none of it is the direct-write source.
+        // The transport is the stand-in above, so no window opens and nothing is addressed to anyone.
+        func scriptsOf(_ tool: String, _ arguments: [String: Value], variable: Bool) async -> [String] {
+            if variable { setenv(DirectDraft.envKey, "1", 1) } else { unsetenv(DirectDraft.envKey) }
+            let before = scripts.all.count
+            let outcome: String
+            do { outcome = "ok: " + (try await instance.executeToolCall(name: tool, arguments: arguments)) }
+            catch { outcome = "error: \(error.localizedDescription)" }
+            return Array(scripts.all.dropFirst(before)) + [outcome]
+        }
         for (tool, extra) in [("reply_email", [String: Value]()),
                               ("forward_email", ["to": .array([.string(sender)])])] {
-            let before = scripts.all.count
             var arguments: [String: Value] = ["id": .string("1"), "mailbox": .string("INBOX"),
                                               "account_name": .string(sender), "body": .string("note"),
                                               "save_as_draft": .bool(true)]
             arguments.merge(extra) { $1 }
-            _ = try? await instance.executeToolCall(name: tool, arguments: arguments)
-            let sent = scripts.all.dropFirst(before)
-            XCTAssertFalse(sent.isEmpty, "\(tool) went to Mail")
-            XCTAssertFalse(sent.contains { $0.contains("DIRECTDRAFT") }, "\(tool) used the direct-write source")
+            let set = await scriptsOf(tool, arguments, variable: true)
+            let unset = await scriptsOf(tool, arguments, variable: false)
+            XCTAssertGreaterThan(set.count, 1, "\(tool) went to Mail")
+            XCTAssertEqual(set, unset, "\(tool) takes the same path with the variable set")
+            XCTAssertFalse(set.contains { $0.contains("DIRECTDRAFT") }, "\(tool) used the direct-write source")
         }
+        setenv(DirectDraft.envKey, "1", 1)
     }
 
     func testExactlySixToolsPublishAnExplicitIMAPChoice() throws {

@@ -185,7 +185,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A local read scoped by `account_id` now matches the account part of the
   mailbox URL exactly. An On My Mac mailbox that carries the identifier,
-  and a row whose URL has no account part, are not counted for the account. Until now a path under an account (`UUID/Parent`),
+  and a row whose URL has no account part, are not counted for the account;
+  an identifier holding `/` by bytes names no account. A scope from
+  `account_name` alone is matched as before. Until now a path under an account (`UUID/Parent`),
   another letter case, or `%` and `_` followed by a combining mark could match
   another account's mailboxes. `list_mailboxes` uses the same condition (#739).
 - A role configured in `mailbox-roles.json` is looked up among the account's
@@ -203,7 +205,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It also keeps it when an unquoted value holds a second `=`, when a
   `textarea` has no end tag, and when a declaration stands in an unclosed
   `head`. `get_signature` keeps the text of nested `template` elements hidden,
-  also when a `script`, `style` or `textarea` in them holds `</template>`.
+  also when a `script`, `style` or `textarea` in them holds `</template>`, and
+  reads `<script/>` as a script. Batch reads check each item's message id
+  first, in `auto` too, so a malformed id never reaches a Mail script.
 - A flag tool called with a `draft_receipt` now reports the drafts lookup's own
   refusal, for example a SPECIAL-USE capability in another letter case,
   instead of a failed session (#781).

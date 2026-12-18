@@ -210,7 +210,7 @@ final class SmartMailboxToolsTests: LocalMailboxRoleFixture {
     }
 
     /// Under `never` the two writing tools are refused before anything is read or opened.
-    // spec-example: smart-mailboxes / configured roles and access policy
+    // spec-example: smart-mailboxes / writing tools under never
     func testWritingToolsAreRefusedUnderNever() async throws {
         await forbidScripts()
         try store([read])

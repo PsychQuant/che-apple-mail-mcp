@@ -996,6 +996,13 @@ The result SHALL carry `exclusion_source`: `local` when the index holds On My Ma
 | junk given as the mailbox Mail then confirms as trash | `auto` | confirms trash and sent | `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` naming two roles |
 | an unsupported Body criterion | `never` or `auto` | not asked | `SMART_MAILBOX_NOT_EVALUABLE` |
 
+##### Example: writing tools under never
+
+| tool | access policy | Result |
+| ---- | ------------- | ------ |
+| `create_smart_mailbox` | `never` | `MAIL_APP_DISABLED`; nothing read or opened, no script sent |
+| `update_smart_mailbox` | `never` | `MAIL_APP_DISABLED`; nothing read or opened, no script sent |
+
 ##### Example: configured roles and Mail's account list
 
 | mailbox-roles.json | Mail's account list | Result |
@@ -1004,7 +1011,7 @@ The result SHALL carry `exclusion_source`: `local` when the index holds On My Ma
 | none | holds neither indexed account | their mailboxes are left out; On My Mac messages are listed; `exclusion_source: "mail"` |
 
 <!-- @trace
-source: idd-777-fix2
+source: idd-777-fix4
 updated: 2026-12-18
 code:
   - .spectra.yaml
