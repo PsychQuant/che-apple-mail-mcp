@@ -41,7 +41,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `version`, the wrapper's `.CheAppleMailMCP.version`) is only shown, because
   the wrapper replaces the binary and that file separately. A symlinked `~/bin`
   binary, an extension that resolves outside the extensions folder, and a binary
-  without the marker are reported and not run. An install is resolved again
+  without the marker are reported and not run; the Desktop binary is reached
+  from its extension folder by descriptors that never follow a link, so a
+  symlinked `server` folder or binary is not run either. An install is resolved again
   right before it runs and runs only if its path and `lstat` identity are
   unchanged; it runs once as `--version --print-tcc-path` under `posix_spawn` in
   its own process group, with standard input from `/dev/null`, output written to
