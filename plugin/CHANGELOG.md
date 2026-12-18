@@ -21,8 +21,6 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
-### Changed
-
 - The wrapper reads its binary pin in a form `/harness-devtools:plugin-update` can read ([#818](https://github.com/PsychQuant/che-apple-mail-mcp/issues/818)). The `version` fallback moved from the `else` of `if [[ -n "$DESIRED_VERSION" ]]` to its own `if [[ -z "$DESIRED_VERSION" ]]` block, the form che-keychain's wrapper uses; plugin-update's pin reader reported the old form as unreadable, so it never proposed a pin bump after a release. The wrapper behaves as before: `binary_version` first, `version` when it is absent or empty. `plugin/tests/test-wrapper-download.sh` pins the block verbatim and covers an empty `binary_version`. Installed copies get the new wrapper with the next plugin version.
 
 ## [6.0.0] - 2026-12-18
