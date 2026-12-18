@@ -51,7 +51,12 @@ enum DirectDraft {
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
         guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
-        for raw in to + cc {
+        // Condition 5 across every entry, then condition 6: the first condition that holds is reported.
+        let entries = to + cc
+        if entries.contains(where: { parseRecipient($0).name?.unicodeScalars.contains(where: isControl) == true }) {
+            return .displayNameControlCharacter
+        }
+        for raw in entries {
             if let problem = recipientProblem(raw) { return problem }
         }
         guard !subject.isEmpty else { return .emptySubject }
@@ -253,12 +258,18 @@ enum DirectDraft {
     }
 
     /// RFC 2047 `B` encoded words of at most 45 UTF-8 bytes each (60 base64
-    /// characters), split on character boundaries and folded with LF + space.
+    /// characters), split on character boundaries (between scalars only inside a character
+    /// longer than 45 bytes) and folded with LF + space.
     static func encodedWords(_ text: String) -> String {
         var words: [String] = []
         var chunk = Data()
-        for character in text {
-            let bytes = Data(String(character).utf8)
+        // A character longer than one word holds is split between its scalars (#476), so no
+        // word passes 45 bytes; any other character stays whole, as before.
+        let pieces = text.flatMap { character -> [String] in
+            String(character).utf8.count > 45 ? character.unicodeScalars.map { String($0) } : [String(character)]
+        }
+        for piece in pieces {
+            let bytes = Data(piece.utf8)
             if chunk.count + bytes.count > 45, !chunk.isEmpty {
                 words.append("=?utf-8?B?\(chunk.base64EncodedString())?=")
                 chunk = Data()
@@ -269,28 +280,41 @@ enum DirectDraft {
         return words.joined(separator: "\n ")
     }
 
-    /// The longest mailbox, in octets, written with its name as given; a longer ASCII
-    /// name goes out as encoded words, which fold themselves (#476).
-    static let maxPlainMailboxOctets = 900
+    /// The longest display name, in octets, written as given; a longer one goes out as
+    /// encoded words, which fold themselves (#476).
+    static let maxPlainNameOctets = 200
 
-    /// A `To:` or `Cc:` line (#476). It folds only between mailboxes: a list of bare
-    /// addresses as before (#622, so a bare To keeps its bytes); a list with display
-    /// names that does not fit one line, or holds encoded words, one mailbox per line.
-    static func addressHeader(_ field: String, _ entries: [String]) -> String {
-        let parsed = entries.map { parseRecipient($0) }
-        let mailboxes = parsed.map { headerMailbox(name: $0.name, address: $0.address) }
-        let line = "\(field): \(mailboxes.joined(separator: ", "))"
-        if parsed.allSatisfy({ $0.name == nil }) { return foldedHeaderLine(line) }
-        if !line.contains("\n"), line.utf8.count <= maxLineOctets { return line }
-        return "\(field): \(mailboxes.joined(separator: ",\n "))"
+    /// One mailbox of a `To:` or `Cc:` header, and whether its name went out as encoded words.
+    struct RenderedMailbox: Equatable {
+        let text: String
+        let encoded: Bool
     }
 
-    static func headerMailbox(name: String?, address: String) -> String {
-        let mailbox = formatMailbox(name: name, address: address)
-        guard let name, !name.isEmpty, mailbox.utf8.count > maxPlainMailboxOctets, !mailbox.contains("=?utf-8?") else {
-            return mailbox
+    /// #476: how a recipient goes into a header is decided from the name alone. Printable ASCII
+    /// without `=?` and at most `maxPlainNameOctets` is written as given (quoted when it holds an
+    /// RFC 5322 special); any other name is written as encoded words, so a reader decodes exactly
+    /// the stored name, and its angle address goes on its own line so that no line holding an
+    /// encoded word passes 76 characters (RFC 2047 section 2).
+    static func renderMailbox(name: String?, address: String) -> RenderedMailbox {
+        guard let name, !name.isEmpty else { return RenderedMailbox(text: address, encoded: false) }
+        let printable = name.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0x7F }
+        if printable, !name.contains("=?"), name.utf8.count <= maxPlainNameOctets {
+            return RenderedMailbox(text: formatMailbox(name: name, address: address), encoded: false)
         }
-        return "\(encodedWords(name)) <\(address)>"
+        return RenderedMailbox(text: "\(encodedWords(name))\n <\(address)>", encoded: true)
+    }
+
+    /// A `To:` or `Cc:` line (#476). It folds only between mailboxes, between the encoded words
+    /// of one name, and before an encoded name's angle address. A list of bare addresses folds as
+    /// before (#622, so a bare To keeps its bytes); a list with display names that does not fit one
+    /// line, or that holds an encoded name, goes one mailbox per line.
+    static func addressHeader(_ field: String, _ entries: [String]) -> String {
+        let parsed = entries.map { parseRecipient($0) }
+        let mailboxes = parsed.map { renderMailbox(name: $0.name, address: $0.address) }
+        let line = "\(field): \(mailboxes.map(\.text).joined(separator: ", "))"
+        if parsed.allSatisfy({ $0.name == nil }) { return foldedHeaderLine(line) }
+        if !mailboxes.contains(where: \.encoded), line.utf8.count <= maxLineOctets { return line }
+        return "\(field): \(mailboxes.map(\.text).joined(separator: ",\n "))"
     }
 
     static func formatMailbox(name: String?, address: String) -> String {
