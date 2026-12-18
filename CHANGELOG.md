@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both Markdown export names use local addresses or an existing, unexpired
   snapshot. Only `opts.refresh_identity: true` in `auto` requests addresses from
   Mail. Check `direction_inferred` before relying on a message's direction.
+- The six tools that accept `transport: "imap"` (`mark_read`, `flag_email`,
+  `move_email`, `copy_email`, `delete_email`, `create_draft`) now say in their
+  descriptions that the IMAP path has only run against test doubles, and that
+  every outcome is unverified until the live result is recorded on
+  [#790](https://github.com/PsychQuant/che-apple-mail-mcp/issues/790).
 
 ### Added
 
