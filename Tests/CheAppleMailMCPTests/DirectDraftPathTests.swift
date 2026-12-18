@@ -156,6 +156,8 @@ final class DirectDraftPathTests: XCTestCase {
 
     func testIneligibleCallRecordsExactlyEnterAndReturned() async {
         // spec-example: compose-timing / a bcc call records enter and returned with the bcc code
+        // The writer is created only after the `eligibility` mark; rows that stop at `enter` and
+        // `returned` therefore show the store was never opened for writing.
         let segments = await directSegments(enabled: true, cc: nil, bcc: ["c@example.org"])
         XCTAssertEqual(segments.count, 1)
         guard let segment = segments.first else { return XCTFail("no direct segment recorded") }
@@ -189,6 +191,20 @@ final class DirectDraftPathTests: XCTestCase {
                      attachments: nil, format: .plain, fromAddress: "me@example.org")
         XCTAssertEqual(outcome, .notAttempted(.ineligible(.displayNameControlCharacter)))
         XCTAssertEqual(outcome.timingCode, "not_attempted:displayNameControlCharacter")
+    }
+
+    // spec-example: message-composition / a bcc call with an attachment names the attachment reason
+    func testABccCallWithAnAttachmentNamesTheAttachmentReason() {
+        XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .plain, to: ["a@example.invalid"], cc: [],
+                                               bcc: ["b@example.invalid"], attachments: ["/tmp/x.pdf"], subject: "S",
+                                               fromAddress: "me@example.org"), .attachments)
+    }
+
+    // spec-example: message-composition / a folded bare angle address takes the GUI path
+    func testAFoldedBareAngleAddressTakesTheGuiPath() {
+        XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .plain, to: ["<\r\n ann@example.invalid>"], cc: [],
+                                               bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                       .unsupportedAddress)
     }
 
     // spec-example: message-composition / a padded bare angle address is eligible and written trimmed

@@ -167,10 +167,26 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
         let writer = try DraftStoreWriter(databasePath: databasePath)
         XCTAssertThrowsError(try writer.insert(draft([
             .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
-        ]), emlx: Data("x".utf8)))
+        ]), emlx: Data("x".utf8))) { XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient address row missing")) }
         XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]], "no draft row is left")
         XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]])
         XCTAssertEqual(rows("SELECT comment FROM addresses WHERE ROWID = 9"), [["ANN LEE"]])
+    }
+
+    // spec-example: message-composition / no duplicate address row without a unique key
+    func testNoDuplicateAddressRowWithoutAUniqueKey() throws {
+        try exec("""
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT NOT NULL, comment TEXT NOT NULL);
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, 'me@example.invalid', 'Fixture Sender');
+            INSERT INTO addresses (ROWID, address, comment) VALUES (7, 'ann@example.invalid', 'Ann Lee');
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
+        ]), emlx: Data("x".utf8))
+        XCTAssertEqual(rows("SELECT address FROM recipients WHERE message = \(inserted.messageRowId)"), [["7"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE address = 'ann@example.invalid' AND comment = 'Ann Lee'"), [["1"]])
     }
 
     struct HookFailure: Error, Equatable {}

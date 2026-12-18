@@ -123,6 +123,26 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         XCTAssertTrue(text.contains("the write was rolled back"), text)
     }
 
+    // spec-example: message-composition / a NOCASE comment column sends the call to the GUI path without an upload request
+    func testANocaseCommentColumnSendsTheCallToTheGuiPathWithoutAnUploadRequest() async throws {
+        try store.exec("""
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT COLLATE NOCASE, comment TEXT COLLATE NOCASE,
+                UNIQUE(address, comment));
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, '\(FixtureDraftStore.sender)', 'Fixture Sender');
+            INSERT INTO addresses (ROWID, address, comment) VALUES (9, 'ann@example.invalid', 'ANN LEE');
+            """)
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
+        let (text, gui, rows) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>"])
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(store.emlxFiles(), [])
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:insert"])
+        XCTAssertTrue(text.contains("recipient address row missing"), text)
+    }
+
     // spec-example: message-composition / a Bcc call ends with the Bcc fallback note
     func testABccCallEndsWithTheBccFallbackNote() async throws {
         let before = try store.rowCounts()

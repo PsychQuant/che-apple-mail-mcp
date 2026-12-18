@@ -238,6 +238,15 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(decoded.name, "Ann  Lee")
     }
 
+    // spec-example: message-composition / a name with a trailing space is quoted
+    func testANameWithATrailingSpaceIsQuoted() throws {
+        let m = build(to: ["\"Ann \" <ann@example.invalid>"])
+        XCTAssertEqual(fieldLines(m, "To"), ["To: \"Ann \" <ann@example.invalid>"])
+        XCTAssertEqual(try XCTUnwrap(decodedMailbox(m)).name, "Ann ")
+        let leading = build(to: ["\" Ann\" <ann@example.invalid>"])
+        XCTAssertEqual(try XCTUnwrap(decodedMailbox(leading)).name, " Ann")
+    }
+
     // spec-example: message-composition / names of 200 and 201 octets
     func testNamesOf200And201Octets() {
         let at200 = String(repeating: "a", count: 200), at201 = String(repeating: "a", count: 201)

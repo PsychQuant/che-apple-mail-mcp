@@ -5,6 +5,7 @@
 - [ ] 1.3 [P] 名字結尾有空白時加引號。驗證：`DirectDraftMessageTests.testANameWithATrailingSpaceIsQuoted`（spec-example: message-composition / a name with a trailing space is quoted）。
 - [ ] 1.4 [P] 括號內有換行時走 GUI 路徑。驗證：`DirectDraftPathTests.testAFoldedBareAngleAddressTakesTheGuiPath`（spec-example: message-composition / a folded bare angle address takes the GUI path）。
 - [ ] 1.5 NOCASE store：writer 的錯誤訊息，以及經 path 時沒有上傳請求、GUI 路徑跑一次。驗證：`DraftStoreWriterRecipientTests.testANocaseCommentColumnRefusesADifferentlyCasedName`、`DirectDraftPathOutcomeTests.testANocaseCommentColumnSendsTheCallToTheGuiPathWithoutAnUploadRequest`（spec-example: message-composition / a NOCASE comment column sends the call to the GUI path without an upload request）。
+- [ ] 1.6 Requirement: Direct-write path marks — 情境加上 format plain 與沒有附件的前提；既有測試照舊。驗證：`DirectDraftPathTests.testIneligibleCallRecordsExactlyEnterAndReturned`（spec-example: compose-timing / a bcc call records enter and returned with the bcc code）。
 
 ## 2. 實作
 
