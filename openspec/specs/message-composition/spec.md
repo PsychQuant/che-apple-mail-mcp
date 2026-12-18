@@ -12,7 +12,7 @@ The Mail-backed operations of `compose_email`, `create_draft`, `reply_email` and
 
 `create_draft` with explicit `transport: "imap"` SHALL also accept HTML and inline Markdown, whatever `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` holds. It SHALL build MIME according to the imap-mime-drafts capability, without invoking the Mail composer, GUI fallback, local store writer or Mail signature selection. It SHALL default to plain text on omission and reject null or unsupported formats.
 
-`create_draft` without `transport: "imap"` SHALL also accept `markdown` and `html` when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`; such a call is written only by Requirement: Direct-write draft path, and when the direct write does not create the draft the call SHALL fail as that requirement states, never through the GUI path. When the variable is unset or has any other value, `create_draft` SHALL reject `markdown` and `html` by name as the other Mail-backed operations do.
+`create_draft` without `transport: "imap"` SHALL also accept `markdown` and `html` when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`; an unsupported value on that path SHALL fail with a validation error naming `plain`, `markdown` and `html`; such a call is written only by Requirement: Direct-write draft path, and when the direct write does not create the draft the call SHALL fail as that requirement states, never through the GUI path. When the variable is unset or has any other value, `create_draft` SHALL reject `markdown` and `html` by name as the other Mail-backed operations do.
 
 The requirements for Mail windows, AX recipient fields, clipboard use, Mail receipts, and the experimental local direct-write path apply only to Mail-backed operations. An explicit IMAP draft SHALL take precedence over `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`. The direct transport rules for MIME recipients, attachment checks and the APPEND receipt apply to that request.
 
@@ -48,6 +48,11 @@ The requirements for Mail windows, AX recipient fields, clipboard use, Mail rece
 - **GIVEN** the `format` argument `"markdown"` of a `create_draft` call without `transport`
 - **WHEN** it is parsed with the direct write enabled, and again with it disabled
 - **THEN** the first parse returns `markdown`, and the second throws the removal message that names `markdown` and `"plain"`
+
+##### Example: an unknown format with the direct write names all three values
+- **GIVEN** the `format` argument `"rtf"` of a `create_draft` call without `transport`
+- **WHEN** it is parsed with the direct write enabled
+- **THEN** the error names `"plain"`, `"markdown"` and `"html"`
 
 <!-- @trace
 source: extend-path0-and-verified-imap
@@ -782,7 +787,7 @@ In this requirement, a statement that the call SHALL take the GUI path applies t
 
 Before writing anything, the system SHALL check eligibility. The call is ineligible, and SHALL take the GUI path, when any of the following holds. This list is closed; no other condition makes a call ineligible at this stage. The conditions SHALL be checked in this order, each across all entries it concerns, and the reason reported SHALL be that of the first condition that holds:
 
-1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose HTML exceeds the IMAP draft body limit (#477). A `plain` body is always rendered.
+1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose HTML exceeds the IMAP draft body limit; and a `markdown` or `html` body whose UTF-8 length exceeds that limit, which SHALL be refused before the body is handed to any parser (#477). A `plain` body is always rendered.
 2. `attachments` is non-empty.
 3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
@@ -797,7 +802,7 @@ After eligibility passes and before writing, the system SHALL also require all o
 
 The write SHALL record the recipients the way Mail records them. Each `to` and `cc` entry SHALL become one `recipients` row, and no recipient row SHALL replace another: a store whose `recipients` key would replace an earlier row of the same draft SHALL make the write fail before the upload request, and the call SHALL take the GUI path. As the last statement before `COMMIT`, after every other write of the transaction, the write SHALL read the draft's `recipients` rows back, joined with the `addresses` rows they point at, and SHALL fail, so that the call takes the GUI path, when they differ from the expected rows in count, in `type` or `position` (a value that is not an integer, `NULL` included, is a difference), or in the address and name the joined row holds (the address compared under the `address` column's collation, the name byte for byte). Each row SHALL carry `type` 0 for a `to` entry and 1 for a `cc` entry, and `position` numbered from 0 across all `to` entries in the order given and then all `cc` entries in the order given. Each row SHALL point at the `addresses` row whose `address` equals the entry's address and whose `comment` equals the entry's display name, or the empty string when the entry has none; the write SHALL create that `addresses` row when none exists and SHALL NOT change an existing one. The `address` comparison SHALL follow the collation of the store's `address` column (Mail's is `NOCASE`, so case does not matter) and the `comment` comparison SHALL be exact, as Mail's own rows are; the write SHALL look up the row with exactly that `address` and `comment` (`comment` compared exactly even in a store whose column compares otherwise) before inserting one, SHALL insert only when no such row exists, and SHALL NOT add a second row for a pair that already has one; when the store refuses to insert the requested name and no row holds exactly that name, the write SHALL fail and the call SHALL take the GUI path; which spelling Mail uploads when the stored row differs only in case from the entry is part of the live check in #480. The address SHALL be stored without surrounding whitespace. The display name SHALL be stored as decoded text: without the surrounding quotes and quoted-pair escapes of the input, and not as RFC 2047 encoded words. The message SHALL carry a `To:` header naming every `to` entry and, when `cc` is non-empty, a `Cc:` header naming every `cc` entry, in the same order as the rows. A display name SHALL be written as given, quoted when it contains an RFC 5322 special, two spaces in a row, or a space at its start or end (a reader collapses or drops whitespace around unquoted words), only when it is made of printable ASCII, does not contain `=?`, and is at most 200 octets. Any other display name SHALL be written as RFC 2047 `B` encoded words of UTF-8, each holding at most 45 octets of the name, so that a reader decodes exactly the stored name; a single character longer than 45 octets SHALL be split between its Unicode scalars. No header line SHALL exceed 998 octets, and no line holding an encoded word SHALL exceed 76 characters. A header SHALL be folded only between mailboxes, between two encoded words of one name, and between an encoded name and its angle address, never inside an encoded word or an addr-spec. A list of bare addresses folds at the spaces after its commas, as before #476. A list with a display name that does not fit one line, or that holds an encoded name, SHALL put each mailbox on its own line, and an encoded name's angle address SHALL go on its own continuation line. A call whose `to` holds only bare addresses and whose `cc` is empty SHALL produce the same `To:` header as before #476 and no `Cc:` header.
 
-The body SHALL be rendered by the renderer of the explicit IMAP draft path (`IMAPMIMEDraftBody`), so that a `create_draft` call renders the same on both paths (#477): for `markdown`, Foundation's inline Markdown (bold, italic, code, strikethrough, and `http`, `https` and `mailto` links; line breaks kept; no headings, lists, quotes, code blocks or tables, whose markers such as `#` and `-` stay as literal text) gives the HTML and the plain text; for `html`, the caller's HTML is the HTML, and the plain text is that path's plain-text alternative. The message SHALL stay `multipart/alternative`. For `plain` the parts SHALL be laid out as before #477: an empty `text/plain` part and the escaped text in `text/html`; their transfer encoding follows the rule below, which, unlike before #477, encodes a `plain` body holding a NUL or a carriage return not followed by a line feed as quoted-printable. For `markdown` and `html` the `text/plain` part SHALL carry the plain text; the `text/html` part SHALL carry, for `markdown`, the rendered HTML inside the same `<html>` and `<body>` elements the `plain` layout uses, and for `html` the caller's HTML unchanged. Each part SHALL be `7bit` `us-ascii` when every character is ASCII, it holds no NUL and no carriage return that is not followed by a line feed, and no line is longer than 998 octets with its line ending (LF or CRLF) excluded; otherwise it SHALL be `quoted-printable` `utf-8`, which encodes NUL and carriage return.
+The body SHALL be rendered by the renderer of the explicit IMAP draft path (`IMAPMIMEDraftBody`), so that a `create_draft` call renders the same on both paths (#477): for `markdown`, Foundation's inline Markdown (bold, italic, code, strikethrough, and `http`, `https` and `mailto` links; line breaks kept; no block structure is rendered: headings, lists, quotes, code blocks and tables are not built, and markers such as `#` and `-` at the start of a line stay as text, while inline syntax such as matching backticks is still read as inline markup) gives the HTML and the plain text; for `html`, the caller's HTML is the HTML, and the plain text is that path's plain-text alternative. The message SHALL stay `multipart/alternative`. For `plain` the parts SHALL be laid out as before #477: an empty `text/plain` part and the escaped text in `text/html`; their transfer encoding follows the rule below, which, unlike before #477, encodes the rendered `text/html` part as quoted-printable when it holds a NUL or a carriage return not followed by a line feed (a carriage return at the very end of a `plain` body is followed by the shell's line feed and stays `7bit`). For `markdown` and `html` the `text/plain` part SHALL carry the plain text; the `text/html` part SHALL carry, for `markdown`, the rendered HTML inside the same `<html>` and `<body>` elements the `plain` layout uses, and for `html` the caller's HTML unchanged. Each rendered part SHALL be `7bit` `us-ascii` when every character is ASCII, it holds no NUL and no carriage return that is not followed by a line feed, and no line is longer than 998 octets with its line ending (LF or CRLF) excluded; otherwise it SHALL be `quoted-printable` `utf-8`, which encodes NUL and carriage return.
 
 A call with `format` `markdown` or `html` SHALL NOT take the GUI path, which writes plain text only. When the direct write does not create such a draft (the call is ineligible, a pre-write gate fails, the write fails and is rolled back, or the upload request fails and the write is reversed), the call SHALL fail with an error that names the format, the reason the direct write did not create the draft, and the alternatives (`format: "plain"`, or `transport: "imap"`); it SHALL NOT carry the ` — GUI path]` note. The error SHALL say that nothing was written only when the direct write wrote nothing. When the write was reversed after a failed upload request, the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), and SHALL tell the caller to check the Drafts mailbox before retrying. When the reason is condition 1 (the body cannot be rendered), the error SHALL say that `transport: "imap"` uses the same renderer, so the body must be corrected to keep its format.
 
@@ -1281,6 +1286,11 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** the direct write builds the message
 - **THEN** everything after the header block is, byte for byte, the empty `7bit` `us-ascii` `text/plain` part followed by the `7bit` `us-ascii` `text/html` part holding Mail's `<html>`/`<body>` shell around `a &lt; b<br>` and `c`, as before #477
 
+##### Example: heading and list markers stay literal
+- **GIVEN** `format: "markdown"` and body `# Title` and `- item` on two lines
+- **WHEN** the direct write builds the message
+- **THEN** the `text/html` part holds `# Title` and `- item` as text, with no `<h1>` and no `<li>`
+
 #### Scenario: A rich body that cannot be rendered is ineligible
 
 - **WHEN** `format` is `html` and a non-empty body has no visible text
@@ -1290,6 +1300,21 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **GIVEN** the direct write enabled, `format: "html"`, body `<img src="x">`, and otherwise eligible inputs
 - **WHEN** eligibility is checked
 - **THEN** it reports the `format` reason
+
+##### Example: a Markdown body over the limit is ineligible
+- **GIVEN** the direct write enabled, `format: "markdown"`, a body of 5,000,001 letters, and otherwise eligible inputs
+- **WHEN** eligibility is checked
+- **THEN** it reports the `format` reason
+
+##### Example: Markdown whose rendered HTML exceeds the limit is ineligible
+- **GIVEN** the direct write enabled, `format: "markdown"`, a body of `&` characters shorter than the limit whose escaped HTML is longer than it, and otherwise eligible inputs
+- **WHEN** eligibility is checked
+- **THEN** it reports the `format` reason
+
+##### Example: a too-large Markdown source is refused before parsing
+- **GIVEN** `format: "markdown"` and a body one octet longer than the IMAP draft body limit
+- **WHEN** the body is rendered
+- **THEN** rendering fails without calling the Markdown parser
 
 #### Scenario: A rich call the direct write does not create fails without the GUI path
 
@@ -1307,10 +1332,15 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** `create_draft` runs
 - **THEN** the GUI path is not called, and the call fails naming `html`, saying the local write was reversed and an upload Mail may have begun is not ruled out, telling the caller to check the Drafts mailbox, and not saying `Nothing was created`
 
-##### Example: a Markdown body over the limit is ineligible
-- **GIVEN** the direct write enabled, `format: "markdown"`, a body of 5,000,001 letters, and otherwise eligible inputs
-- **WHEN** eligibility is checked
-- **THEN** it reports the `format` reason
+##### Example: a failed upload request reverses a rich write and fails
+- **GIVEN** a synthetic store, `format: "html"`, and an upload request that fails before Mail uploads the draft
+- **WHEN** `create_draft` runs
+- **THEN** the store's row counts and files are as before the call, the GUI path is not called, and the error names `html`, says the local write was reversed, tells the caller to check the Drafts mailbox, and says neither `Nothing was written` nor `Nothing was created`
+
+##### Example: a body the renderer refuses is not sent to IMAP as a remedy
+- **GIVEN** `format: "html"` and a direct-write attempt that reports condition 1
+- **WHEN** `create_draft` runs
+- **THEN** the error says `transport: "imap"` uses the same renderer and the body must be corrected
 
 #### Scenario: Characters 7bit cannot carry make the part quoted-printable
 
@@ -1327,6 +1357,11 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** the direct write builds each message
 - **THEN** the first `text/html` part is `quoted-printable` and holds `=0D`, and the second is `7bit`
 
+##### Example: a plain body holding a NUL is quoted-printable
+- **GIVEN** `format: "plain"` and body `a` NUL `b`
+- **WHEN** the direct write builds the message
+- **THEN** the `text/plain` part is still empty and `7bit`, and the `text/html` part is `quoted-printable` and holds `=00`
+
 #### Scenario: The whole attempt writes the rendered rich body
 
 - **WHEN** a `markdown` call goes through the whole direct write and Mail confirms the upload
@@ -1336,31 +1371,6 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **GIVEN** a synthetic store, `format: "markdown"`, body `**Hi** there`, and an upload request that Mail confirms
 - **WHEN** `create_draft` runs
 - **THEN** the GUI path is not called, the result says the draft was created, and the saved `.emlx` holds `<strong>Hi</strong> there` and a `text/plain` part `Hi there`
-
-##### Example: a plain body holding a NUL is quoted-printable
-- **GIVEN** `format: "plain"` and body `a` NUL `b`
-- **WHEN** the direct write builds the message
-- **THEN** the `text/plain` part is still empty and `7bit`, and the `text/html` part is `quoted-printable` and holds `=00`
-
-##### Example: heading and list markers stay literal
-- **GIVEN** `format: "markdown"` and body `# Title` and `- item` on two lines
-- **WHEN** the direct write builds the message
-- **THEN** the `text/html` part holds `# Title` and `- item` as text, with no `<h1>` and no `<li>`
-
-##### Example: Markdown whose rendered HTML exceeds the limit is ineligible
-- **GIVEN** the direct write enabled, `format: "markdown"`, a body of `&` characters shorter than the limit whose escaped HTML is longer than it, and otherwise eligible inputs
-- **WHEN** eligibility is checked
-- **THEN** it reports the `format` reason
-
-##### Example: a failed upload request reverses a rich write and fails
-- **GIVEN** a synthetic store, `format: "html"`, and an upload request that fails before Mail uploads the draft
-- **WHEN** `create_draft` runs
-- **THEN** the store's row counts and files are as before the call, the GUI path is not called, and the error names `html`, says the local write was reversed, tells the caller to check the Drafts mailbox, and says neither `Nothing was written` nor `Nothing was created`
-
-##### Example: a body the renderer refuses is not sent to IMAP as a remedy
-- **GIVEN** `format: "html"` and a direct-write attempt that reports condition 1
-- **WHEN** `create_draft` runs
-- **THEN** the error says `transport: "imap"` uses the same renderer and the body must be corrected
 
 ---
 ### Requirement: Attachment paths must be regular files
