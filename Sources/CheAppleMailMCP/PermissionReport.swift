@@ -263,7 +263,7 @@ struct PermissionReport {
     static func escapedForDisplay(_ text: String) -> String {
         var shown = ""
         for scalar in text.unicodeScalars {
-            if scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x85 || scalar.value == 0x2028
+            if scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value) || scalar.value == 0x2028
                 || scalar.value == 0x2029 || scalar == "\\" {
                 shown += String(format: "\\u{%04X}", scalar.value)
             } else {

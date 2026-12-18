@@ -9,46 +9,72 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 
 兩個安裝是各自授權的兩個二進位檔：
 
-- **Claude Code**：plugin wrapper 下載的 `~/bin/CheAppleMailMCP`
-- **Claude Desktop**：`.mcpb` extension 解壓在 `~/Library/Application Support/Claude/Claude Extensions/` 底下的 `server/CheAppleMailMCP`
+- **Claude Code**：plugin wrapper 下載的 `~/bin/CheAppleMailMCP`，版本記在旁邊的 `~/bin/.CheAppleMailMCP.version`
+- **Claude Desktop**：`.mcpb` extension 解壓在 `~/Library/Application Support/Claude/Claude Extensions/` 底下的 `server/CheAppleMailMCP`，版本記在那個 extension 的 `manifest.json`
 
 找安裝、確認執行的是檢查過的同一個檔案、限制每次執行的時間、收掉留下的子程序，這些都在二進位檔裡做（Swift，有 unit test）。這個指令只負責呼叫它、畫表。
 
 ## 1. 執行
 
-照原樣執行下面這一段，不改寫。這個指令沒有預先核准 Bash，執行前會照常請使用者允許。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
+照原樣執行下面這一段，不改寫。這個指令沒有預先核准 Bash，執行前會照常請使用者允許。
 
 <!-- check-tcc-call:start -->
 ```bash
 B="$HOME/bin/CheAppleMailMCP"
+S="$HOME/bin/.CheAppleMailMCP.version"
 if [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
-  echo "check-tcc: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
+  echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
+elif [ -L "$S" ] || [ ! -f "$S" ]; then
+  echo "check-tcc: no-version: ~/bin/.CheAppleMailMCP.version is missing or not a regular file; the binary is not run"
 else
-  /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
+  V=$(/usr/bin/head -c 64 "$S" | /usr/bin/tr -d '[:space:]')
+  V=${V#v}
+  CHECK_TCC_VERSION="$V" /usr/bin/awk 'BEGIN { v = ENVIRON["CHECK_TCC_VERSION"]; if (length(v) > 32 || v !~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/) exit 2; split(v, p, "."); if (p[1] + 0 > 6 || (p[1] + 0 == 6 && (p[2] + 0 > 0 || p[3] + 0 > 0))) exit 0; exit 1 }'
+  case $? in
+    0) /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null ;;
+    1) echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP is $V; releases up to 6.0.0 do not have --check-installs, so it is not run" ;;
+    *) echo "check-tcc: no-version: ~/bin/.CheAppleMailMCP.version does not hold a plain x.y.z; the binary is not run" ;;
+  esac
 fi
 ```
 <!-- check-tcc-call:end -->
 
-兩個旗標一起給：比 `--check-installs` 舊的二進位檔先處理 `--version`，只印版本號就結束，不會啟動伺服器；有這個旗標的二進位檔印出一個 JSON 物件。標準輸入關閉，外層時間上限 120 秒。
+這一段先看 wrapper 記的版本，大於 6.0.0 才執行二進位檔：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
+
+這一段對 `~/bin/CheAppleMailMCP` 的檢查只看最後一段路徑：`~/bin` 本身若是 symlink 不會被擋下，檢查與執行之間檔案被換掉也擋不住。二進位檔裡的檢查（另一個安裝的身分比對）不受這兩點限制。
 
 ## 2. 讀結果、畫表
 
-- **只印出一行版本號**（例如 `6.0.0`）：Claude Code 的二進位檔還沒有 `--check-installs`。說它要更新（見第 3 節的 `needs-update`），不要再執行別的東西。
-- **`check-tcc:` 開頭的一行**：照原樣告訴使用者，不猜原因。
-- **JSON**：只用 JSON 的欄位畫表，不從別的地方抄值。`installs` 一個元素一列：
+輸出只有下面三種：
+
+- **`check-tcc:` 開頭的一行**：沒有執行二進位檔。`missing` 照第 3 節的 `binary-missing`、`needs-update` 照 `needs-update`、`no-version` 照 `not-run` 處理，並把那一行原樣告訴使用者。
+- **JSON**：照下面的規則畫表。
+- **其他任何輸出**（沒有輸出、只有一行版本號、結束碼不是 0）：說檢查沒有完成，把輸出原樣給使用者看，不推論原因，不執行別的東西。
+
+JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地方抄值：
 
 | 欄 | 取自 |
 |---|---|
 | 安裝 | `install`（`claude-code` 或 `claude-desktop`），加上 `extension_name` |
-| 版本 | `version` |
-| 狀態 | `status`：`checked`、`needs-update`、`run-failed`、`changed`、`not-run`、`binary-missing`；不是 `checked` 時附上 `reason` |
+| 版本 | `version`（沒有就留白） |
+| 狀態 | `status`，不是 `checked` 時附上 `reason` |
 | Full Disk Access、Automation (Mail)、Accessibility | `grants` 裡同名項目的 `state` 與 `[code]`，例如 `cannot tell [mail-not-running]` |
 | Direct-write draft、GUI compose、`open_mailto` | `paths` 裡同名項目的 `availability` |
 
-- 狀態不是 `checked` 的列，授權與路徑欄留白；`run-failed` 的列，三個授權欄與 Direct-write draft、GUI compose 兩欄寫 `cannot tell`，`open_mailto` 寫 `available`（它不需要任何授權）。
+授權與路徑欄依 `status` 填，只有這六種（封閉列舉）：
+
+| `status` | 授權欄 | 路徑欄 |
+|---|---|---|
+| `checked` | 照 `grants` | 照 `paths` |
+| `needs-update` | 留白 | 留白 |
+| `not-run` | 留白 | 留白 |
+| `binary-missing` | 留白 | 留白 |
+| `changed` | 留白 | 留白 |
+| `run-failed` | 三欄都寫 `cannot tell` | Direct-write draft、GUI compose 寫 `cannot tell`，`open_mailto` 寫 `available`（它不需要任何授權） |
+
 - `ran_in_process: true` 的那一列是執行這次檢查的二進位檔自己，它的狀態是在同一個程序裡讀的。
 - `search_failures` 每一項照 `place` 與 `reason` 列在表下；有它時，不能說那個地方沒有安裝，其他列照常顯示。
-- `installs` 與 `search_failures` 都是空的：兩個安裝都沒找到。Claude Code 的二進位檔在第一次啟動 MCP 時由 wrapper 下載；Claude Desktop 要安裝 `.mcpb`（[releases](https://github.com/PsychQuant/che-apple-mail-mcp/releases/latest)）。
+- `installs` 與 `search_failures` 都是空的：Claude Desktop 的 extension 沒找到（Claude Code 那一支就是執行檢查的二進位檔，有執行就一定在表上）。Claude Desktop 要安裝 `.mcpb`（[releases](https://github.com/PsychQuant/che-apple-mail-mcp/releases/latest)）。
 
 表的下面一定寫出 `available` 的兩個限制，不能省略：路徑欄只依讀到的授權判定；GUI compose 還需要 System Events 的 Automation，這裡沒有讀；Direct-write draft 還需要伺服器環境有 `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，而且那次呼叫符合直接寫入的條件。伺服器的 `CHE_MAIL_APP_ACCESS` 是 `never` 時，三條路徑都會被拒。
 
@@ -60,10 +86,10 @@ fi
 
 | 狀態或代碼 | 下一步 |
 |---|---|
-| `needs-update` | Claude Code：更新 plugin，再重新啟動 Claude Code；wrapper 下載的是 plugin 的 `binary_version` 指定的版本，plugin 仍指向 6.0.0 時，更新 plugin 也拿不到這個旗標。Claude Desktop：`.mcpb` 是另外安裝的，到 releases 頁看有沒有比 6.0.0 新的版本，有的話安裝它，再完全退出（⌘Q）重開。只印出一行版本號的情況也照這一列 |
+| `needs-update` | Claude Code：更新 plugin，再重新啟動 Claude Code；wrapper 下載的是 plugin 的 `binary_version` 指定的版本，plugin 仍指向 6.0.0 時，更新 plugin 也拿不到這個旗標。Claude Desktop：`.mcpb` 是另外安裝的，到 releases 頁看有沒有比 6.0.0 新的版本，有的話安裝它，再完全退出（⌘Q）重開 |
 | `run-failed`、`binary-missing` | 把那個安裝的 `reason` 原樣給使用者看，不猜原因 |
 | `changed` | 找到之後到執行之前，那個檔案變了（例如 wrapper 剛更新）；再跑一次這個指令 |
-| `not-run` | 照 `reason` 說明為什麼不執行（symlink 指向 extension 外面，或 `~/bin` 的是 symlink），請使用者自己看那個檔案；不建議改系統設定 |
+| `not-run` | 照 `reason` 說明為什麼不執行，只有這三種：(1) 檔案或 extension 解析 symlink 後落在 extension 或 extensions 資料夾外面、`~/bin` 的是 symlink：請使用者自己看那個檔案；(2) 沒有讀得到的版本（manifest 沒有 `version`、`~/bin/.CheAppleMailMCP.version` 不在或不是 `x.y.z`）：Claude Code 重新啟動讓 wrapper 重新下載，Claude Desktop 重新安裝 `.mcpb`；(3) 其他：把 `reason` 原樣給使用者看。三種都不建議改系統設定 |
 | `search_failures` 的一項 | 照 `place` 與 `reason` 說明哪裡讀不到，不推論那裡沒有安裝 |
 | 任何 `[granted]` | 這次執行看到的授權不需要改；寫信仍然失敗時，在失敗的伺服器上跑 `check_*`，並看報告寫明它沒有讀的前提（System Events 的 Automation、直接寫入的 opt-in 與條件） |
 | Full Disk Access `[denied]` | 先在失敗的伺服器上跑 `check_fda`；它也是 denied，就照它的指引加入它列出的對象 |

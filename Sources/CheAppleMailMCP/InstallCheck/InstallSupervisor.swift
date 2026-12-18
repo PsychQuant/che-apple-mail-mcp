@@ -35,14 +35,17 @@ private func installCheckSignalHandler(_ signal: Int32) {
 /// output and standard error in new files capped while written (`RLIMIT_FSIZE`, inherited by the
 /// child), and a deadline on the monotonic clock computed before the spawn.
 ///
-/// The group is killed when the leader's exit is observed, at the deadline, and on INT/TERM/HUP. The
+/// The group is killed when the leader's exit is observed, at the deadline, and on INT/TERM/HUP/ALRM/QUIT
+/// (a signal that arrives before the group exists is acted on as soon as the group is known). The
 /// leader stays unreaped until its group has been signalled, so the group number cannot be reused.
 enum InstallSupervisor {
 
     static func installSignalHandlers() {
         installCheckGroup = 0
         installCheckCancelled = 0
-        for signalNumber in [SIGINT, SIGTERM, SIGHUP] {
+        // SIGALRM: an outer `alarm` survives the exec of this binary (the plugin command uses one); SIGQUIT
+        // too, so no signal that ends this process by default leaves a running group behind.
+        for signalNumber in [SIGINT, SIGTERM, SIGHUP, SIGALRM, SIGQUIT] {
             signal(signalNumber, installCheckSignalHandler)
         }
     }

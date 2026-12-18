@@ -373,11 +373,11 @@ final class InstallCheckTests: XCTestCase {
         let result = InstallCheck.Result(
             checkedBy: "a\nb", checkerVersion: "x",
             installs: [InstallCheck.InstallResult(install: "claude-code", extensionName: nil, binary: nil,
-                                                  status: "run-failed", reason: "x\u{85}y\u{2028}z\u{2029}w\u{7F}",
+                                                  status: "run-failed", reason: "x\u{85}y\u{2028}z\u{2029}w\u{7F}v\u{90}",
                                                   version: nil, ranInProcess: false, grants: nil, paths: nil)],
             searchFailures: [], note: "")
         let text = InstallCheck.json(result)
-        for scalar: Unicode.Scalar in ["\u{85}", "\u{2028}", "\u{2029}", "\u{7F}"] {
+        for scalar: Unicode.Scalar in ["\u{85}", "\u{2028}", "\u{2029}", "\u{7F}", "\u{90}"] {
             XCTAssertFalse(text.unicodeScalars.contains(scalar), "unescaped U+\(String(scalar.value, radix: 16))")
         }
         XCTAssertTrue(text.contains("a\\nb"))
@@ -397,5 +397,47 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(calls(log), [])
         XCTAssertEqual(result.installs.first?.ranInProcess, true)
         XCTAssertEqual(result.installs.first?.grants?.first?.code, "denied")
+    }
+}
+
+/// #817 — the built binary under an outer `alarm`: SIGALRM survives the exec, so the binary's handler must
+/// kill the supervised group before it ends.
+final class InstallCheckSignalTests: XCTestCase {
+
+    // spec-example: permission-check / An outer alarm kills the supervised group
+    func testAnOuterAlarmKillsTheSupervisedGroup() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let server = products.appendingPathComponent("CheAppleMailMCP")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
+                          "server executable not built next to the test bundle")
+        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+        var template = Array((base + "/install-check-alarm.XXXXXX").utf8CString)
+        guard let made = mkdtemp(&template) else { return XCTFail("mkdtemp failed") }
+        let home = String(cString: made)
+        defer { try? FileManager.default.removeItem(atPath: home) }
+
+        let folder = home + "/Library/Application Support/Claude/Claude Extensions/local.mcpb.test.che-apple-mail-mcp"
+        try FileManager.default.createDirectory(atPath: folder + "/server", withIntermediateDirectories: true)
+        try Data(#"{"name":"che-apple-mail-mcp","version":"6.0.1"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/manifest.json"))
+        let pidFile = home + "/helper.pid"
+        let stub = folder + "/server/CheAppleMailMCP"
+        try Data("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile)'\nsleep 60\n".utf8).write(to: URL(fileURLWithPath: stub))
+        chmod(stub, 0o755)
+
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
+        process.arguments = ["-e", "alarm 2; exec { $ARGV[0] } @ARGV or exit 127", server.path, "--version", "--check-installs"]
+        process.environment = ["CFFIXED_USER_HOME": home, "HOME": home, "PATH": "/usr/bin:/bin"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        try process.run()
+        process.waitUntilExit()
+
+        XCTAssertEqual(process.terminationStatus, 130, "the handler did not end the check")
+        let text = try String(contentsOfFile: pidFile, encoding: .utf8)
+        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        usleep(300_000)
+        XCTAssertNotEqual(kill(pid, 0), 0, "the helper of the supervised install outlived the alarm")
     }
 }

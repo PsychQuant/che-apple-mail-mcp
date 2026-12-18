@@ -120,7 +120,7 @@ enum InstallCheck {
         case .needsUpdate(let version):
             return make("needs-update", reason: "releases up to 6.0.0 do not know --print-tcc-path", version: version)
         case .report(let grants, let paths):
-            return make("checked", grants: grants, paths: paths)
+            return make("checked", version: version.text, grants: grants, paths: paths)
         case .failed(let reason):
             return make("run-failed", reason: reason)
         }
@@ -259,7 +259,7 @@ enum InstallCheck {
         var text = ""
         for scalar in String(decoding: data, as: UTF8.self).unicodeScalars {
             switch scalar.value {
-            case 0x85, 0x2028, 0x2029, 0x7F: text += String(format: "\\u%04X", scalar.value)
+            case 0x7F...0x9F, 0x2028, 0x2029: text += String(format: "\\u%04X", scalar.value)
             default: text.unicodeScalars.append(scalar)
             }
         }

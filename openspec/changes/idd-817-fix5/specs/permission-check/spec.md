@@ -18,9 +18,9 @@ For each install the identity (device, inode, size, and modification and change 
 
 Each install's declared version SHALL be read without running it: the Claude Desktop manifest's `version`, and for Claude Code the wrapper's `.CheAppleMailMCP.version` file beside the binary (whitespace trimmed, one leading `v` dropped), read without blocking and without following a final symbolic link. The declared version SHALL be part of what is compared immediately before the run. An install that declares no plain version `x.y.z` SHALL NOT be run and SHALL be reported as not run; an install that declares a version not greater than `6.0.0` SHALL NOT be run and SHALL be reported as needing an update with that version, because a release that old may treat an unknown flag as a request to start the server.
 
-The running binary SHALL report itself in process. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in new files capped at 64 KiB while written, and a deadline of 20 seconds on the monotonic clock computed before the spawn. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination or hang-up signal (blocked during the spawn); a timeout SHALL be reported apart from the exit status.
+The running binary SHALL report itself in process. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in new files capped at 64 KiB while written, and a deadline of 20 seconds on the monotonic clock computed before the spawn. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal; a signal that arrives before the group exists SHALL be acted on as soon as the group is known, and the binary SHALL then exit with status 130. An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
 
-An install whose run exits 0 with an empty standard error and one line holding a plain version `x.y.z` not greater than `6.0.0` SHALL be reported as needing an update with that version. An install whose run exits 0 with a report whose `Grants:` section holds each grant once with a state and code pair that `PermissionReport` can produce, and whose `Compose paths:` section holds each compose path once with an availability, SHALL be reported with those values. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters, U+0085, U+2028 and U+2029 escaped.
+An install whose run exits 0 with an empty standard error and one line holding a plain version `x.y.z` not greater than `6.0.0` SHALL be reported as needing an update with that version. An install whose run exits 0 with a report whose `Grants:` section holds each grant once with a state and code pair that `PermissionReport` can produce, and whose `Compose paths:` section holds each compose path once with an availability, SHALL be reported with those values. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
 
 #### Scenario: The flag selects the install check
 
@@ -119,6 +119,12 @@ An install whose run exits 0 with an empty standard error and one line holding a
 - **WHEN** it is supervised
 - **THEN** the outcome is a timeout and the helper no longer exists
 
+##### Example: An outer alarm kills the supervised group
+
+- **GIVEN** the built binary started through `perl -e 'alarm 2; exec ...'` with `--version --check-installs` in a home whose Claude Desktop install declares `6.0.1` and starts a helper, both sleeping for a minute
+- **WHEN** the alarm fires while that install runs
+- **THEN** the binary exits with status 130 and the helper no longer exists
+
 ##### Example: A helper left by an exited leader is killed
 
 - **GIVEN** a binary that starts a helper sleeping for a minute and exits at once
@@ -179,12 +185,29 @@ An install whose run exits 0 with an empty standard error and one line holding a
 
 ### Requirement: The plugin command renders the binary's install check
 
-The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit, after checking that the path is a regular executable file that is not a symbolic link. A binary that prints only a version is one that predates the flag; the command SHALL say that it needs updating and SHALL NOT run anything else. Otherwise the command SHALL render the table from the JSON fields only. The command SHALL NOT preapprove `Bash` in its `allowed-tools`.
+The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the wrapper's version file `~/bin/.CheAppleMailMCP.version`, a regular file that is not a symbolic link, holds a plain version `x.y.z` (whitespace trimmed, one leading `v` dropped, at most 32 characters, no leading zeros) greater than `6.0.0`. Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed: a version not greater than `6.0.0` needs an update, and a missing or unreadable version is reported as such. The command SHALL render the table from the JSON fields only; any other output is a check that did not finish. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec; the command SHALL say so.
 
 #### Scenario: The command calls the flag
 
 - **WHEN** the command's call is run against a stub binary
 - **THEN** the stub receives `--version --check-installs` with standard input closed
+
+#### Scenario: The command does not run an old binary
+
+- **WHEN** the version file is missing, not plain, or not greater than `6.0.0`
+- **THEN** the binary is not run and the command prints a `check-tcc:` line
+
+##### Example: The command does not run a binary that declares 6.0.0
+
+- **GIVEN** a home folder whose version file holds `6.0.0`
+- **WHEN** the command's call runs
+- **THEN** the binary is not run and the output holds `check-tcc: needs-update:` and `6.0.0`
+
+##### Example: The command does not run a binary without a version file
+
+- **GIVEN** a home folder with `~/bin/CheAppleMailMCP` and no version file
+- **WHEN** the command's call runs
+- **THEN** the binary is not run and the output holds `check-tcc: no-version:`
 
 ##### Example: The command passes both flags with stdin closed
 
@@ -200,7 +223,7 @@ The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --chec
 
 ### Requirement: The report's binary line carries no control characters
 
-The `Binary:` line of the `--print-tcc-path` report SHALL show the path with control characters, U+0085, U+2028 and U+2029 escaped, so that the report stays one line per field.
+The `Binary:` line of the `--print-tcc-path` report SHALL show the path with control characters (U+0000 to U+001F and U+007F to U+009F), U+2028, U+2029 and the backslash escaped, so that the report stays one line per field.
 
 #### Scenario: Escaped binary path
 

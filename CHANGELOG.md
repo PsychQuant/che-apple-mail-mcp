@@ -42,10 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs once as `--version --print-tcc-path` under `posix_spawn` in its own
   process group, with standard input from `/dev/null`, output capped at 64 KiB
   while written, a 20 s monotonic deadline, and the group killed on exit,
-  timeout and interrupt. The running binary reports itself in process. A report
+  timeout, interrupt, termination, hang-up, alarm and quit. The running binary
+  reports itself in process. A report
   is accepted only when each grant and path appears once with a value the
   report can produce. Unreadable folders are listed as search failures; JSON
-  strings escape control characters, U+0085, U+2028 and U+2029. The `Binary:`
+  strings escape C0 and C1 control characters, U+2028 and U+2029. The `Binary:`
   line of `--print-tcc-path` now escapes control characters in the path.
 
 ## [6.0.0] - 2026-12-18
