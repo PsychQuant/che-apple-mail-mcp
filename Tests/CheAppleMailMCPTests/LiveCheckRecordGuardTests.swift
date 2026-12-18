@@ -102,8 +102,15 @@ extension LiveCheckRecordGuardTests {
         XCTAssertEqual(LiveCheckCaveat.caveatedTools, notPassed,
                        "LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
         // spec-example: live-check-record / the stored passed set is compared directly
-        let registered = Set(LiveCheckSubjects.expected.map(\.tool))
-        XCTAssertEqual(LiveCheckCaveat.toolsWithPassedLiveResult, registered.subtracting(notPassed),
+        // A tool passes when every one of its expected subjects has a passed latest row (#816 verify r4).
+        let latest = MailLiveChecks.latest(text)
+        func passed(_ subject: LiveCheckSubject) -> Bool {
+            latest.contains { $0.subject == [subject.tool, subject.variant] && $0.row.value("result") == "passed" }
+        }
+        let allPassed = Set(LiveCheckSubjects.expected.map(\.tool)).filter { tool in
+            LiveCheckSubjects.expected.filter { $0.tool == tool }.allSatisfy(passed)
+        }
+        XCTAssertEqual(LiveCheckCaveat.toolsWithPassedLiveResult, allPassed,
                        "LiveCheckCaveat.toolsWithPassedLiveResult must list exactly the tools whose subjects all passed")
         for tool in CheAppleMailMCPServer.defineTools() {
             let description = tool.description ?? ""

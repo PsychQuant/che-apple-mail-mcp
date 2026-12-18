@@ -165,9 +165,20 @@ public enum MailLiveChecks {
             if let column = columnOf["variant"], !variants.contains(row.value("variant")) {
                 problems.append("line \(number): column \(column): variant")
             }
-            if let column = columnOf["account_type"], row.has("result") {
-                for problem in projectRowProblems(row) where problem.hasPrefix("account_type") {
-                    problems.append("line \(number): column \(column): \(problem)")
+            // The result for the account rule: the unique `result` column, or repeated copies that agree (#816 verify r4).
+            if !row.has("result") {
+                let copies = names.indices.filter { ExactKey(names[$0]) == ExactKey("result") && $0 < cells.count }
+                    .map { ExactKey(cells[$0]) }
+                if !copies.isEmpty && Set(copies).count == 1 { row["result"] = copies[0].string }
+            }
+            if let column = columnOf["account_type"] {
+                if row.has("result") {
+                    for problem in projectRowProblems(row) where problem.hasPrefix("account_type") {
+                        problems.append("line \(number): column \(column): \(problem)")
+                    }
+                } else if !row.value("account_type").isEmpty && !accountTypes.contains(row.value("account_type")) {
+                    // Invalid for a run and for a not run row alike.
+                    problems.append("line \(number): column \(column): account_type")
                 }
             }
         }

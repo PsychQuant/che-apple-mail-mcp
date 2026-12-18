@@ -4,8 +4,8 @@
 
 The live (runtime) checks of this server: runs against a real Mail, a real mail server or a real account.
 Each row of `docs/live-checks.csv` is one run, or a `not run` row for a subject (a tool and a variant)
-that has no run yet. The format is the shared `live-checks` format; the latest row of a subject is the one
-with the latest `when`.
+that has no run in this record yet. The format is the shared `live-checks` format; the latest row of a subject
+is the one with the latest `when`.
 
 ## Latest result of each subject
 

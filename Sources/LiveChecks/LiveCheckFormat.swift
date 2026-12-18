@@ -315,22 +315,30 @@ public enum LiveCheckFormat {
                     agreed.insert(copies[0])   // the other copies keep their own checks (#816 verify r1)
                 }
             }
-            // Repeated `result` copies that disagree but all need a run (`failed` or invalid) still apply the run cells'
-            // and `issue`'s rules (#816 verify r3); the stand-in result is never reported itself.
-            var judged = byName
+            // When the row's result cannot be placed but repeated `result` copies exist, `issue` is required when no copy
+            // is `passed` and the run cells when no copy is `not run` or `unknown`, each on its own (#816 verify r3, r4).
             let resultCopies = repeated.filter { $0.name == "result" && $0.column <= cells.count }.map { cells[$0.column - 1] }
-            if !byName.has("result") && !resultCopies.isEmpty
-                && resultCopies.allSatisfy({ !$0.isEmpty && !["passed", "not run", "unknown"].contains($0) }) {
-                judged["result"] = "\u{0}run"
-            }
-            let present = Set(judged.names.filter { sharedColumns.contains($0) })
+            let known = byName.has("result")
+            let result = byName.value("result")
+            let issueRequired = known ? result != "passed"
+                : (!resultCopies.isEmpty && resultCopies.allSatisfy { $0 != "passed" })
+            let runRequired = known ? (result != "not run" && result != "unknown")
+                : (!resultCopies.isEmpty && resultCopies.allSatisfy { $0 != "not run" && $0 != "unknown" })
+            let present = Set(byName.names.filter { sharedColumns.contains($0) })
             let evidenceLike = Set(repeated.filter { $0.name == "evidence" }.map { "\u{0}\($0.column)" })
-            for (column, rest) in rowProblemPairs(judged, project: project, present: present, evidenceLike: evidenceLike) {
+            for (column, rest) in rowProblemPairs(byName, project: project, present: present, evidenceLike: evidenceLike) {
                 if let at = numberOf[ExactKey(column)] {
                     problems.append(named(line: number, column: at, name: column, rest: rest, namesOK: namesOK))
                 }
             }
-            let result = judged.value("result")
+            if !known {
+                // rowProblemPairs judged the empty cells under a known result only.
+                for name in ["issue"] + runFilled where byName.has(name) && byName.value(name).isEmpty {
+                    if let at = numberOf[ExactKey(name)], name == "issue" ? issueRequired : runRequired {
+                        problems.append(named(line: number, column: at, name: name, rest: "", namesOK: namesOK))
+                    }
+                }
+            }
             let placed = Set(numberOf.values)   // the columns whose cell the row checks above
             for (column, name) in repeated {
                 if agreed.contains(column) || column > cells.count { continue }
@@ -343,9 +351,8 @@ public enum LiveCheckFormat {
                 if cell.isEmpty {
                     // Every row fills `when` and `result`; `issue` unless the result is `passed`; the run cells unless
                     // the result is `not run` or `unknown` (an invalid result is checked as a run) (#816 verify r1, r2).
-                    let runResult = judged.has("result") && result != "not run" && result != "unknown"
-                    if name == "when" || name == "result" || (runFilled.contains(name) && runResult)
-                        || (name == "issue" && judged.has("result") && result != "passed") {
+                    if name == "when" || name == "result" || (runFilled.contains(name) && runRequired)
+                        || (name == "issue" && issueRequired) {
                         problems.append("line \(number): column \(column): \(name)")
                     }
                     continue
