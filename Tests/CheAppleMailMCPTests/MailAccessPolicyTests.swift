@@ -227,8 +227,12 @@ final class MailAccessPolicyTests: XCTestCase {
             let server = try await CheAppleMailMCPServer(
                 databasePath: root.appendingPathComponent("missing").path, classificationDirectory: root,
                 accountMapping: [:], appAccess: access)
+            // Sorted keys: the annotations encode with no fixed key order, so two listings of the
+            // same tools could differ by key order alone (it failed about one run in four).
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
             return try server.registeredTools.map { tool in
-                let notes = try JSONEncoder().encode(tool.annotations)
+                let notes = try encoder.encode(tool.annotations)
                 return "\(tool.name) \(String(decoding: notes, as: UTF8.self))"
             }.sorted()
         }
@@ -396,6 +400,19 @@ final class MailAccessPolicyTests: XCTestCase {
             }
         }
         XCTAssertEqual(found, ["mark_read", "flag_email", "copy_email", "move_email", "delete_email", "create_draft"])
+    }
+
+    /// The IMAP path of these six tools has only run against test doubles: each description says so
+    /// and names the issue where the live result will be recorded (deferred-live-verification.md).
+    func testEveryIMAPChoiceCarriesTheNotYetRunCaveat() throws {
+        for tool in CheAppleMailMCPServer.defineTools() {
+            guard case .object(let schema) = tool.inputSchema,
+                  case .object(let properties)? = schema["properties"],
+                  properties["transport"] != nil else { continue }
+            let text = tool.description ?? ""
+            XCTAssertTrue(text.contains("NOT YET RUN AGAINST A REAL MAIL SERVER"), tool.name)
+            XCTAssertTrue(text.contains("issue #790"), tool.name)
+        }
     }
 
     // spectra-scenario: local-mail-readers / One mailbox with a quoted comma
