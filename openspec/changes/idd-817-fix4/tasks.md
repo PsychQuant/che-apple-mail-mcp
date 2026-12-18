@@ -1,0 +1,7 @@
+## 1. Plugin 指令
+
+- [x] 1.1 The plugin command checks both installs without running an old binary's server：每次執行前在子程序裡重新解析並比對 `lstat` identity；fork 期間擋住訊號、父子都設定 group、子程序失敗經 pipe 回報；逾時與結束碼分開；報告只接受允許的組合並印出 `result:` 行；解析不了的項目不中斷掃描；先檢查位置才讀 manifest；`needs-update` 的說法分開兩種安裝。驗證：`plugin/tests/test-check-tcc-command.py` 的 `test_binary_moved_out_of_the_extension_is_not_given_the_flag`（spec-example: permission-check / Binary moved out of the extension is not given the flag）、`test_claude_code_binary_turned_into_a_symlink_is_not_given_the_flag`（spec-example: permission-check / Claude Code binary turned into a symbolic link is not given the flag）、`test_same_size_rewrite_is_seen`（spec-example: permission-check / Same-size rewrite is seen）、`test_exit_status_124_is_not_a_timeout`（spec-example: permission-check / Exit status 124 is not a timeout）、`test_a_48_kib_report_is_read`（spec-example: permission-check / A 48 KiB report is read）、`test_an_80_kib_report_is_cut`（spec-example: permission-check / An 80 KiB report is cut）、`test_contradictory_state_and_code_are_run_failed`（spec-example: permission-check / Contradictory state and code are run-failed）、`test_an_unresolvable_entry_does_not_hide_a_valid_extension`（spec-example: permission-check / An unresolvable entry does not hide a valid extension）與既有的 spec-example 測試通過；表格文字以內容審查確認。
+
+## 2. 文件
+
+- [x] 2.1 README 與 plugin CHANGELOG 跟著新的檢查與說法更新。驗證：內容審查。
