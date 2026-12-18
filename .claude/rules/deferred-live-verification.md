@@ -9,6 +9,19 @@
 
 **禁止**：在 closing comment 寫「建議 merge 前 spot-check」然後直接關閉出貨——這正是 #268 的違規模式。
 
+## 實機結果記在 `docs/live-checks.csv`（#816）
+
+每一次實機檢查都在 `docs/live-checks.csv` 加一列，格式是 PsychQuantAgent/claude-code-logos `live-checks` plugin 的共用格式（寫列的人照該 skill 的 checklist）。subject 是 `tool` 與 `variant`，清單寫在 `Sources/LiveChecks/MailLiveChecks.swift`。上面的 (a)、(b) 現在由程式檢查，不再只靠人記得：
+
+- `LiveCheckRecordGuardTests`（`swift test`）：每個登記的工具都有列；最新一列不是 `passed` 的 subject 有 tracking issue，它的工具在 description 結尾帶 caveat（`LiveCheckCaveat`，集合寫在程式裡，測試對照紀錄）；`docs/live-checks.md` 等於 `swift run LiveChecksTool page` 的輸出。
+- `swift run LiveChecksTool open-issues`（`scripts/release.sh` 打 tag 前跑）：那些 tracking issue 都還開著。
+
+所以 (b) 的「保持 issue OPEN」與「description 加 caveat」，由紀錄裡那一列的 issue 欄與 caveat 集合承擔。記一次檢查時：
+
+1. 用 `swift run LiveChecksTool record column=value …`（十三個欄位各一個參數）寫列。它在同一次寫入裡刪掉該 subject 的 `not run` 列（每個 subject 的**第一次**檢查就取代它，不論結果是 `passed`、`failed` 還是 `unknown`），紀錄有問題就什麼都不寫，寫入後重新產生頁面。手改 CSV 時也一樣：每次改紀錄都要 `swift run LiveChecksTool page`。
+2. 它印出「每個 subject 最新一列都是 `passed` 的工具」。`LiveCheckCaveat.toolsWithPassedLiveResult` 要等於這份清單，兩個方向都要改：工具的最後一個 subject 通過時加進去；之後有一列不是 `passed` 成了最新一列時拿掉。guard 會擋下不一致。改了這個集合，工具的 description 就跟著變，要用 `REGENERATE_MCPB_MANIFEST=1 swift test --filter ManifestToolsSetEqualityTests` 重新產生 `mcpb/manifest.json`（`ManifestToolsSetEqualityTests` 會擋下沒重新產生的）。
+3. 共用格式不含 backfill（claude-code-logos#58），舊 issue 上的結果留在 issue 上。
+
 ## 為什麼（#318 稽核的兩個決定性發現）
 
 **1. Closing comment 是死信。** #268 出貨時，KNOWN GATE 警語只存在於關閉 issue 的 closing comment；同一時刻 `Server.swift` 的 tool description 卻寫著**無但書的確信保證**（「compare full-path == full-path directly instead of a leaf-suffix heuristic」）。呼叫端（LLM/consumer）讀得到 description、永遠讀不到 closing comment——於是照著過度自信的建議簡化了自己的防禦分支。#315 執行該 gate 時它**失敗了**（7/7 帳號 inert），而文件承諾的 fail-safe（省略 `_path`）也從未觸發：錯誤值與正確值在 wire 上不可分辨。

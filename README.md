@@ -506,6 +506,8 @@ cd che-apple-mail-mcp
 swift build -c release
 ```
 
+The package has two executables: the server, `CheAppleMailMCP`, and `LiveChecksTool`, which keeps the live-check record (`docs/live-checks.csv`). SwiftPM has no default executable, so a bare `swift run` asks which one; run the server from source with `swift run CheAppleMailMCP`.
+
 ### Step 2: Configure
 
 #### For Claude Desktop

@@ -254,6 +254,15 @@ if grep -Eq "^Test Case .*' skipped " "$REPO_GUARD_LOG"; then
     die "repository guard was skipped — refusing to tag a release (#391)."
 fi
 
+# The live-check record (#816): every subject whose latest row in docs/live-checks.csv is not passed names a
+# tracking issue, and that issue must be open. Checking it needs the network and gh, so it runs here and not in
+# swift test (the offline guard, LiveCheckRecordGuardTests, checks that the issue cell is filled).
+if ! swift run LiveChecksTool open-issues; then
+    die "a tracking issue of the live-check record is not open, or could not be read (#816).
+  Reopen it, or point the row at an open issue, then release again.
+  Reproduce:   swift run LiveChecksTool open-issues"
+fi
+
 # AppVersion.current (the server's self-reported version) MUST match the tag (#303).
 # This is what makes the "2.7.2"-rot impossible to repeat: the compiled MCP handshake
 # serverVersion + the staleness-check baseline both read AppVersion.current, so a tag
