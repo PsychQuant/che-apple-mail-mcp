@@ -88,3 +88,19 @@ extension LiveCheckRecordGuardTests {
         XCTAssertEqual(committed, page, "\(MailLiveChecks.pagePath) is stale: run `\(MailLiveChecks.pageCommand)`")
     }
 }
+
+extension LiveCheckRecordGuardTests {
+
+    // spec-example: live-check-record / release.sh runs the check before tagging
+    func testReleaseShRunsTheCheckBeforeTagging() throws {
+        let script = try String(contentsOf: Self.repoRoot.appendingPathComponent("scripts/release.sh"), encoding: .utf8)
+        let lines = script.components(separatedBy: "\n")
+        let check = lines.firstIndex { $0.contains("swift run LiveChecksTool open-issues")
+            && !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#") }
+        let tag = lines.firstIndex { $0.hasPrefix("git tag -a ") }
+        XCTAssertNotNil(check, "scripts/release.sh does not run LiveChecksTool open-issues")
+        XCTAssertNotNil(tag)
+        if let check, let tag { XCTAssertLessThan(check, tag, "the open-issue check must run before the tag is created") }
+        XCTAssertTrue(lines[check ?? 0].contains("if ! "), "a failing open-issue check must stop the release")
+    }
+}

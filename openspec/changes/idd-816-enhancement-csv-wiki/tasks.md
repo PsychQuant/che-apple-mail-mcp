@@ -17,6 +17,6 @@
 
 ## 4. release 前的 open-issue 檢查
 
-- [ ] 4.1 測試（先紅）：`spec-example: live-check-record / the issues to ask about`、`release.sh runs the check before tagging`。驗證：實作前失敗
-- [ ] 4.2 `LiveChecksTool open-issues`（`gh issue view` 每個要問的 issue，不是開著就 exit 1 並列出），`scripts/release.sh` 在打 tag 前跑它。驗證：4.1 的測試全綠，並實際跑一次 `swift run LiveChecksTool open-issues` 回 0（Requirement: The open-issue check runs before a release）
-- [ ] 4.3 `.claude/rules/deferred-live-verification.md` 指向這份紀錄與 guard。驗證：內容檢閱
+- [x] 4.1 測試（先紅）：`spec-example: live-check-record / the issues to ask about`、`release.sh runs the check before tagging`。驗證：實作前失敗
+- [x] 4.2 `LiveChecksTool open-issues`（`gh issue view` 每個要問的 issue，不是開著就 exit 1 並列出），`scripts/release.sh` 在打 tag 前跑它。驗證：4.1 的測試全綠，並實際跑一次 `swift run LiveChecksTool open-issues` 回 0（Requirement: The open-issue check runs before a release）
+- [x] 4.3 `.claude/rules/deferred-live-verification.md` 指向這份紀錄與 guard。驗證：內容檢閱
