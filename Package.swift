@@ -17,6 +17,17 @@ let package = Package(
         .package(url: "https://github.com/Cocoanetics/SwiftMail.git", revision: "17e85ded3f249ae8c2d2a2bdeeb67c11e59ba9f6")
     ],
     targets: [
+        // The live-check record (#816): reader, checker and page generator of docs/live-checks.csv.
+        // Not linked into the server binary; the guard test and LiveChecksTool use it.
+        .target(
+            name: "LiveChecks",
+            path: "Sources/LiveChecks"
+        ),
+        .executableTarget(
+            name: "LiveChecksTool",
+            dependencies: ["LiveChecks"],
+            path: "Sources/LiveChecksTool"
+        ),
         .target(
             name: "MailSQLite",
             path: "Sources/MailSQLite",
@@ -43,8 +54,14 @@ let package = Package(
             path: "Tests/MailSQLiteTests"
         ),
         .testTarget(
+            name: "LiveChecksTests",
+            dependencies: ["LiveChecks"],
+            path: "Tests/LiveChecksTests",
+            exclude: ["Fixtures"]
+        ),
+        .testTarget(
             name: "CheAppleMailMCPTests",
-            dependencies: ["CheAppleMailMCP", .product(name: "SwiftMail", package: "SwiftMail")],
+            dependencies: ["CheAppleMailMCP", "LiveChecks", .product(name: "SwiftMail", package: "SwiftMail")],
             path: "Tests/CheAppleMailMCPTests",
             // Synthetic ndjson inputs for the mail-log tests (#465) are read via
             // #filePath, not bundled — exclude so SwiftPM does not warn about them.

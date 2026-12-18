@@ -1,7 +1,7 @@
 ## 1. 共用格式的檢查（LiveChecks library）
 
-- [ ] 1.1 `LiveChecksTests` 加入測試（先紅）：`spec-example: live-check-record / the shared example record has no problem`、`header rows of the shared spec`、`cell formats of the shared spec`、`not run and tie problems of the shared spec`、`a problem after a quoted line break names the physical line`、`a header problem does not stop the cell checks`、`the latest row is chosen by instant`；共用 plugin 的 example.csv 放進測試 fixture。驗證：`swift test --filter LiveChecksTests` 在實作前失敗
-- [ ] 1.2 `Sources/LiveChecks/`：RFC 4180 讀取（保留每列起始的實體行號）、header 與欄位格式檢查、`not run` 規則、同一時刻、`@`、依時刻取最新一列，行為對照共用 spec。驗證：1.1 的測試全綠（Requirement: The record follows the shared live-check format）
+- [x] 1.1 `LiveChecksTests` 加入測試（先紅）：`spec-example: live-check-record / the shared example record has no problem`、`header rows of the shared spec`、`cell formats of the shared spec`、`not run and tie problems of the shared spec`、`a problem after a quoted line break names the physical line`、`a header problem does not stop the cell checks`、`the latest row is chosen by instant`；共用 plugin 的 example.csv 放進測試 fixture。驗證：`swift test --filter LiveChecksTests` 在實作前失敗
+- [x] 1.2 `Sources/LiveChecks/`：RFC 4180 讀取（保留每列起始的實體行號）、header 與欄位格式檢查、`not run` 規則、同一時刻、`@`、依時刻取最新一列，行為對照共用 spec。驗證：1.1 的測試全綠（Requirement: The record follows the shared live-check format）
 
 ## 2. 本專案的清單與紀錄
 
