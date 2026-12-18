@@ -16,80 +16,81 @@ with the latest `when`.
 | unknown | 0 |
 | not run | 72 |
 
-| Tool | Variant | Result | When | Account type | Paths | Issue | Evidence |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| append_draft | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| apply_email_classification | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| batch_export_emails_markdown | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| check_accessibility | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| check_automation | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| check_compose_length | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| check_fda | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| check_for_new_mail | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| classify_emails | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| compose_email | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| configure_email_classification | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| copy_email | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #790 |  |
-| copy_email | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| create_draft | direct-write | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| create_draft | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #790 |  |
-| create_draft | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| create_mailbox | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| create_rule | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| create_smart_mailbox | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| delete_email | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #790 |  |
-| delete_email | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| delete_mailbox | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| delete_rule | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| enable_rule | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| export_emails_markdown | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| extract_address | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| extract_name_from_address | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| flag_email | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| flag_email | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| forward_email | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_account_info | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_email | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_email_classification_policy | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_email_headers | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_email_metadata | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_email_source | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_emails_batch | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_mail_app_info | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_mail_log_events | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_rule_details | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_signature | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_special_mailboxes | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| get_unread_count | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| import_mailbox | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_accounts | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_attachments | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_attachments_batch | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_drafts | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_emails | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_mailboxes | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_rules | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_signatures | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_smart_mailbox_messages | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_smart_mailboxes | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_smtp_servers | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| list_vip_senders | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| mark_as_junk | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| mark_read | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| mark_read | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| move_email | imap | not run | 2026-12-19T03:09:35+08:00 |  |  | #790 |  |
-| move_email | mail | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| open_mailto | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| redirect_email | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| reply_email | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| save_attachment | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| search_emails | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| send_draft | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| set_background_color | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| set_flag_color | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| synchronize_account | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| update_draft | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
-| update_smart_mailbox | default | not run | 2026-12-19T03:09:35+08:00 |  |  | #834 |  |
+<table>
+<tr><th>Tool</th><th>Variant</th><th>Result</th><th>When</th><th>Account type</th><th>Paths</th><th>Issue</th><th>Evidence</th></tr>
+<tr><td>append_draft</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>apply_email_classification</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>batch_export_emails_markdown</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>check_accessibility</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>check_automation</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>check_compose_length</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>check_fda</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>check_for_new_mail</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>classify_emails</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>compose_email</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>configure_email_classification</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>copy_email</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#790</td><td></td></tr>
+<tr><td>copy_email</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>create_draft</td><td>direct-write</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>create_draft</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#790</td><td></td></tr>
+<tr><td>create_draft</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>create_mailbox</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>create_rule</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>create_smart_mailbox</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>delete_email</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#790</td><td></td></tr>
+<tr><td>delete_email</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>delete_mailbox</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>delete_rule</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>enable_rule</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>export_emails_markdown</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>extract_address</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>extract_name_from_address</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>flag_email</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>flag_email</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>forward_email</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_account_info</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_email</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_email_classification_policy</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_email_headers</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_email_metadata</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_email_source</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_emails_batch</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_mail_app_info</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_mail_log_events</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_rule_details</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_signature</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_special_mailboxes</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>get_unread_count</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>import_mailbox</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_accounts</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_attachments</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_attachments_batch</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_drafts</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_emails</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_mailboxes</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_rules</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_signatures</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_smart_mailbox_messages</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_smart_mailboxes</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_smtp_servers</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>list_vip_senders</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>mark_as_junk</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>mark_read</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>mark_read</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>move_email</td><td>imap</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#790</td><td></td></tr>
+<tr><td>move_email</td><td>mail</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>open_mailto</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>redirect_email</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>reply_email</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>save_attachment</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>search_emails</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>send_draft</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>set_background_color</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>set_flag_color</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>synchronize_account</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>update_draft</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+<tr><td>update_smart_mailbox</td><td>default</td><td>not run</td><td>2026-12-19T03:09:35+08:00</td><td></td><td></td><td>#834</td><td></td></tr>
+</table>
 
 ## Runs
 

@@ -94,32 +94,54 @@ public enum LiveCheckCSV {
     }
 }
 
-/// A row as ordered (column, cell) pairs with unique column names. Setting a name that is already there
-/// keeps its position; a new name goes to the end.
+/// A string compared and hashed by its Unicode scalars, not by canonical equivalence: `café` written with
+/// U+00E9 and with `e` + U+0301 are two keys, as they are in the reference checker (#816 verify r1).
+public struct ExactKey: Hashable, Sendable, Comparable {
+    public let string: String
+    private let scalars: [UInt32]
+
+    public init(_ string: String) {
+        self.string = string
+        self.scalars = string.unicodeScalars.map(\.value)
+    }
+
+    public static func == (a: ExactKey, b: ExactKey) -> Bool { a.scalars == b.scalars }
+    public func hash(into hasher: inout Hasher) { hasher.combine(scalars) }
+    public static func < (a: ExactKey, b: ExactKey) -> Bool { a.scalars.lexicographicallyPrecedes(b.scalars) }
+}
+
+/// A row as ordered (column, cell) pairs with unique column names (compared by scalars). Setting a name that is
+/// already there keeps its position; a new name goes to the end.
 public struct LiveCheckRow: Sendable, Equatable {
     public private(set) var names: [String] = []
-    private var cells: [String: String] = [:]
+    private var cells: [ExactKey: String] = [:]
 
     public init(pairs: [(String, String)] = []) {
         for (name, cell) in pairs { self[name] = cell }
     }
 
     public subscript(name: String) -> String? {
-        get { cells[name] }
+        get { cells[ExactKey(name)] }
         set {
+            let key = ExactKey(name)
             if let newValue {
-                if cells[name] == nil { names.append(name) }
-                cells[name] = newValue
-            } else if cells.removeValue(forKey: name) != nil {
-                names.removeAll { $0 == name }
+                if cells[key] == nil { names.append(name) }
+                cells[key] = newValue
+            } else if cells.removeValue(forKey: key) != nil {
+                names.removeAll { ExactKey($0) == key }
             }
         }
     }
 
     /// The cell under `name`, or an empty string when the row has no such column.
-    public func value(_ name: String) -> String { cells[name] ?? "" }
+    public func value(_ name: String) -> String { cells[ExactKey(name)] ?? "" }
 
-    public func has(_ name: String) -> Bool { cells[name] != nil }
+    public func has(_ name: String) -> Bool { cells[ExactKey(name)] != nil }
 
-    public var pairs: [(name: String, cell: String)] { names.map { ($0, cells[$0]!) } }
+    public var pairs: [(name: String, cell: String)] { names.map { ($0, cells[ExactKey($0)]!) } }
+
+    public static func == (a: LiveCheckRow, b: LiveCheckRow) -> Bool {
+        a.pairs.map { ExactKey($0.name) } == b.pairs.map { ExactKey($0.name) }
+            && a.pairs.map { ExactKey($0.cell) } == b.pairs.map { ExactKey($0.cell) }
+    }
 }

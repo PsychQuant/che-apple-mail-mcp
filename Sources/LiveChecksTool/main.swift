@@ -4,6 +4,8 @@ import LiveChecks
 // LiveChecksTool (#816), run from the repository root:
 //   swift run LiveChecksTool page          writes docs/live-checks.md from docs/live-checks.csv
 //   swift run LiveChecksTool open-issues   asks gh whether every tracking issue of a latest non-passed row is open
+//   swift run LiveChecksTool record column=value ...   records one completed run (one argument per header column),
+//                                          deletes the subject's not run row and regenerates the page
 // scripts/release.sh runs open-issues before it creates the tag.
 
 let repository = "PsychQuant/che-apple-mail-mcp"
@@ -71,8 +73,27 @@ func openIssues() {
     print("all \(issues.count) tracking issue(s) of latest non-passed rows are open")
 }
 
-switch CommandLine.arguments.dropFirst().first {
+func record(_ arguments: [String]) {
+    switch LiveCheckRecorder.record(readRecord(), arguments: arguments) {
+    case .refused(let problems):
+        fail("nothing written:\n" + problems.joined(separator: "\n"))
+    case .written(let text, let passedTools):
+        do {
+            try text.write(toFile: MailLiveChecks.recordPath, atomically: true, encoding: .utf8)
+            try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath, atomically: true, encoding: .utf8)
+        } catch {
+            fail("cannot write the record or the page: \(error.localizedDescription)")
+        }
+        print("wrote \(MailLiveChecks.recordPath) and \(MailLiveChecks.pagePath)")
+        print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
+              + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", ")))
+    }
+}
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+switch arguments.first {
 case "page": page()
 case "open-issues": openIssues()
-default: fail("usage: LiveChecksTool page | open-issues", code: 64)
+case "record": record(Array(arguments.dropFirst()))
+default: fail("usage: LiveChecksTool page | open-issues | record column=value ...", code: 64)
 }

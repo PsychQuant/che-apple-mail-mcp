@@ -47,25 +47,27 @@ public enum LiveCheckFormat {
     private static let evidencePattern = regex(
         "https://\(label)(\\.\(label))+(:\(port))?([/?#][^\\s\\x{00}-\\x{1f}\\x{7f}-\\x{9f}]*)?")
     private static let issuePattern = regex("(#[1-9][0-9]*|[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[1-9][0-9]*)")
-    private static let scaleItemPattern = regex("[0-9]+ [^\\s;]+( [^\\s;]+)*")
+    // Python's `\\s` (str.isspace) also covers U+001C to U+001F, which ICU's `\\s` does not (#816 verify r1).
+    private static let scaleItemPattern = regex("[0-9]+ [^\\s;\\x{1c}-\\x{1f}]+( [^\\s;\\x{1c}-\\x{1f}]+)*")
     private static let stepsPattern = regex("[1-9][0-9]*")
 
     // MARK: - Header
 
     public static func headerProblems(_ header: [String], subjectColumns: [String]) -> [String] {
         var problems: [String] = []
-        for name in sharedColumns + subjectColumns where !header.contains(name) {
+        let names = header.map(ExactKey.init)
+        for name in sharedColumns + subjectColumns where !names.contains(ExactKey(name)) {
             problems.append("\(name) is missing")
         }
-        var seen = Set<String>()
+        var seen = Set<ExactKey>()
         for (index, name) in header.enumerated() {
             let column = index + 1
             if name.isEmpty {
                 problems.append("the header name in column \(column) is empty")
-            } else if seen.contains(name) {
+            } else if seen.contains(ExactKey(name)) {
                 problems.append("the header name in column \(column) appears twice")
             }
-            seen.insert(name)
+            seen.insert(ExactKey(name))
             if hasSurroundingWhitespace(name) {
                 problems.append("the header name in column \(column) has surrounding whitespace")
             }
@@ -83,7 +85,7 @@ public enum LiveCheckFormat {
     static func headerBadColumns(_ header: [String]) -> Set<Int> {
         var bad = Set<Int>()
         for (index, name) in header.enumerated() {
-            if name.isEmpty || header.filter({ $0 == name }).count > 1 || hasSurroundingWhitespace(name)
+            if name.isEmpty || count(name, in: header) > 1 || hasSurroundingWhitespace(name)
                 || name.contains("@") || holdsControl(name) {
                 bad.insert(index + 1)
             }
@@ -139,8 +141,8 @@ public enum LiveCheckFormat {
         case "evidence": return wholeMatch(evidencePattern, cell) != nil
         case "issue": return wholeMatch(issuePattern, cell) != nil
         case "input_scale": return items(cell).allSatisfy { wholeMatch(scaleItemPattern, $0) != nil }
-        case "difficulty": return project.tiers.contains(cell)
-        case "paths": return items(cell).allSatisfy { project.paths.contains($0) && !$0.contains(";") }
+        case "difficulty": return project.tiers.contains { ExactKey($0) == ExactKey(cell) }
+        case "paths": return items(cell).allSatisfy { item in project.paths.contains { ExactKey($0) == ExactKey(item) } && !item.contains(";") }
         case "steps": return wholeMatch(stepsPattern, cell) != nil
         default: return false
         }
@@ -196,17 +198,18 @@ public enum LiveCheckFormat {
 
     /// The latest row of each subject, by instant, and the per-subject problems. Problems name the lines of
     /// the rows (by default 2, 3, … in order), never the subject's values.
+    /// `latest` is in the order of each subject's first row; subjects compare by Unicode scalars.
     public static func subjectProblems(_ rows: [LiveCheckRow], keys: [String], lines: [Int]? = nil)
-        -> (latest: [[String]: LiveCheckRow], problems: [String]) {
+        -> (latest: [(subject: [String], row: LiveCheckRow)], problems: [String]) {
         let lines = lines ?? Array(2..<(2 + rows.count))
-        var order: [[String]] = []
-        var bySubject: [[String]: [(Int, LiveCheckRow)]] = [:]
+        var order: [[ExactKey]] = []
+        var bySubject: [[ExactKey]: [(Int, LiveCheckRow)]] = [:]
         for (line, row) in zip(lines, rows) {
-            let subject = keys.map { row.value($0) }
+            let subject = keys.map { ExactKey(row.value($0)) }
             if bySubject[subject] == nil { order.append(subject) }
             bySubject[subject, default: []].append((line, row))
         }
-        var latest: [[String]: LiveCheckRow] = [:]
+        var latest: [(subject: [String], row: LiveCheckRow)] = []
         var problems: [String] = []
         for subject in order {
             let group = bySubject[subject]!
@@ -225,7 +228,7 @@ public enum LiveCheckFormat {
             }
             var best: (Int64, LiveCheckRow)?
             for (moment, _, row) in timed where best == nil || moment > best!.0 { best = (moment, row) }
-            if let best { latest[subject] = best.1 }
+            if let best { latest.append((subject.map(\.string), best.1)) }
         }
         return (latest, problems)
     }
@@ -261,7 +264,7 @@ public enum LiveCheckFormat {
         let badColumns = headerQuoting.union(headerBadColumns(header))
         var repeated: [(column: Int, name: String)] = []
         for (index, name) in header.enumerated()
-        where sharedColumns.contains(name) && header.filter({ $0 == name }).count > 1
+        where sharedColumns.contains(name) && count(name, in: header) > 1
             && !headerQuoting.contains(index + 1) && headerBadColumns([name]).isEmpty {
             repeated.append((index + 1, name))
         }
@@ -280,40 +283,40 @@ public enum LiveCheckFormat {
             }
             // Place every cell that has a header column; a cell beyond the header gets a column number of its own.
             var byName = LiveCheckRow()
-            var numberOf: [String: Int] = [:]
+            var numberOf: [ExactKey: Int] = [:]
             for (index, cell) in cells.enumerated() {
                 let column = index + 1
                 var name = column <= header.count && namesOK ? header[index] : "\u{0}\(column)"
                 if column <= header.count && !namesOK && !badColumns.contains(column) {
                     let trusted = header[index]
-                    if (sharedColumns + keys).contains(trusted) && numberOf[trusted] == nil
-                        && header.filter({ $0 == trusted }).count == 1 {
+                    if (sharedColumns + keys).contains(where: { ExactKey($0) == ExactKey(trusted) })
+                        && numberOf[ExactKey(trusted)] == nil && count(trusted, in: header) == 1 {
                         name = trusted
                     }
                 }
-                if numberOf[name] != nil { name = "\u{0}\(column)" }
+                if numberOf[ExactKey(name)] != nil { name = "\u{0}\(column)" }
                 byName[name] = cell
-                numberOf[name] = column
+                numberOf[ExactKey(name)] = column
             }
             // Every copy of a repeated result or when holding the same value gives the row that value.
-            var agreed = Set<Int>()
+            var agreed = Set<Int>()   // the copies whose value the row took, except the copy that carries it
             for shared in ["result", "when"] {
                 let copies = repeated.filter { $0.name == shared }.map(\.column)
                 if !byName.has(shared) && !copies.isEmpty && copies.allSatisfy({ $0 <= cells.count })
-                    && Set(copies.map { cells[$0 - 1] }).count == 1 {
+                    && Set(copies.map { ExactKey(cells[$0 - 1]) }).count == 1 {
                     for c in copies {
                         byName["\u{0}\(c)"] = nil
-                        numberOf["\u{0}\(c)"] = nil
+                        numberOf[ExactKey("\u{0}\(c)")] = nil
                     }
                     byName[shared] = cells[copies[0] - 1]
-                    numberOf[shared] = copies[0]
-                    agreed.formUnion(copies)
+                    numberOf[ExactKey(shared)] = copies[0]
+                    agreed.insert(copies[0])   // the other copies keep their own checks (#816 verify r1)
                 }
             }
             let present = Set(byName.names.filter { sharedColumns.contains($0) })
             let evidenceLike = Set(repeated.filter { $0.name == "evidence" }.map { "\u{0}\($0.column)" })
             for (column, rest) in rowProblemPairs(byName, project: project, present: present, evidenceLike: evidenceLike) {
-                if let at = numberOf[column] {
+                if let at = numberOf[ExactKey(column)] {
                     problems.append(named(line: number, column: at, name: column, rest: rest, namesOK: namesOK))
                 }
             }
@@ -322,7 +325,9 @@ public enum LiveCheckFormat {
                 if agreed.contains(column) || column > cells.count { continue }
                 if cells[column - 1].isEmpty {
                     // A cell every row fills, or one a passed or failed row fills, may not be empty under either copy.
-                    if name == "when" || (runFilled.contains(name) && ["passed", "failed"].contains(result)) {
+                    // `issue` too: filled unless the row's result is `passed` (#816 verify r1).
+                    if name == "when" || (runFilled.contains(name) && ["passed", "failed"].contains(result))
+                        || (name == "issue" && byName.has("result") && result != "passed") {
                         problems.append("line \(number): column \(column): \(name)")
                     }
                     continue
@@ -344,6 +349,12 @@ public enum LiveCheckFormat {
     }
 
     // MARK: - Helpers
+
+    /// How many names in `list` equal `name`, compared by Unicode scalars.
+    static func count(_ name: String, in list: [String]) -> Int {
+        let key = ExactKey(name)
+        return list.filter { ExactKey($0) == key }.count
+    }
 
     /// Python's `str.strip()` whitespace: Unicode White_Space plus the separators U+001C to U+001F.
     static func isStripped(_ scalar: Unicode.Scalar) -> Bool {

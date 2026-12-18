@@ -28,7 +28,7 @@ enum LiveCheckSubjects {
 /// (LiveCheckRecordGuardTests) checks that it matches docs/live-checks.csv.
 enum LiveCheckCaveat {
     static let sentence =
-        "Live check: no passed live run of this tool is in the record yet (docs/live-checks.csv in the repository)."
+        "Live check: a variant of this tool has no passed latest run in the record (docs/live-checks.csv in the repository)."
 
     /// Tools every subject of which has a `passed` latest row. Add a tool here in the commit that records the
     /// passed run of its last subject.

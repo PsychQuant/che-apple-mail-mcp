@@ -2,15 +2,28 @@ import Foundation
 
 /// The page docs/live-checks.md, generated from docs/live-checks.csv and never edited by hand (#816). It holds
 /// the generator's fixed text and the cells of the record, nothing else: the record can be public, and so can
-/// the page.
+/// the page. The two record tables are HTML tables with escaped cells, so a cell shows the recorded text and is
+/// never read as Markdown (#816 verify r1).
 public enum LiveCheckPage {
 
     public static let firstLine =
         "<!-- Generated from \(MailLiveChecks.recordPath) by \(MailLiveChecks.pageCommand). Do not edit by hand. -->"
 
+    static let latestColumns: [(String, String)] = [
+        ("Tool", "tool"), ("Variant", "variant"), ("Result", "result"), ("When", "when"),
+        ("Account type", "account_type"), ("Paths", "paths"), ("Issue", "issue"), ("Evidence", "evidence"),
+    ]
+    static let runColumns: [(String, String)] = [
+        ("Tool", "tool"), ("Variant", "variant"), ("Account type", "account_type"), ("When", "when"),
+        ("Duration (s)", "duration_s"), ("Result", "result"), ("Environment", "environment"),
+        ("Input scale", "input_scale"), ("Difficulty", "difficulty"), ("Paths", "paths"), ("Steps", "steps"),
+        ("Issue", "issue"), ("Evidence", "evidence"),
+    ]
+
     public static func render(_ text: String) -> String {
         let rows = MailLiveChecks.rows(text).map(\.row)
         let latest = MailLiveChecks.latest(text)
+            .sorted { $0.subject.map(ExactKey.init).lexicographicallyPrecedes($1.subject.map(ExactKey.init)) }
         var out: [String] = [
             firstLine,
             "",
@@ -27,40 +40,44 @@ public enum LiveCheckPage {
             "| --- | --- |",
         ]
         for result in LiveCheckFormat.results {
-            out.append("| \(result) | \(latest.values.filter { $0.value("result") == result }.count) |")
+            out.append("| \(result) | \(latest.filter { $0.row.value("result") == result }.count) |")
         }
-        out += ["", "| Tool | Variant | Result | When | Account type | Paths | Issue | Evidence |",
-                "| --- | --- | --- | --- | --- | --- | --- | --- |"]
-        for key in latest.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
-            let row = latest[key]!
-            out.append(line(["tool", "variant", "result", "when", "account_type", "paths", "issue", "evidence"]
-                .map { row.value($0) }))
-        }
+        out.append("")
+        out += table(latestColumns, latest.map(\.row))
         out += ["", "## Runs", ""]
         let runs = rows.filter { $0.value("result") != "not run" }
         if runs.isEmpty {
             out.append("No run is recorded yet.")
         } else {
-            out += ["| Tool | Variant | Account type | When | Duration (s) | Result | Environment | Input scale | Difficulty | Paths | Steps | Issue | Evidence |",
-                    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"]
-            for row in runs {
-                out.append(line(["tool", "variant", "account_type", "when", "duration_s", "result", "environment",
-                                 "input_scale", "difficulty", "paths", "steps", "issue", "evidence"].map { row.value($0) }))
-            }
+            out += table(runColumns, runs)
         }
         return out.joined(separator: "\n") + "\n"
     }
 
-    /// One table row; a `|` in a cell is escaped and a line break becomes a space, so the row keeps its columns.
-    static func line(_ cells: [String]) -> String {
-        "| " + cells.map(cell).joined(separator: " | ") + " |"
+    /// An HTML table, one line per row and no blank line inside, so the whole table is one HTML block.
+    static func table(_ columns: [(String, String)], _ rows: [LiveCheckRow]) -> [String] {
+        var lines = ["<table>", "<tr>" + columns.map { "<th>\(escape($0.0))</th>" }.joined() + "</tr>"]
+        for row in rows {
+            lines.append("<tr>" + columns.map { "<td>\(escape(row.value($0.1)))</td>" }.joined() + "</tr>")
+        }
+        lines.append("</table>")
+        return lines
     }
 
-    static func cell(_ value: String) -> String {
-        value.replacingOccurrences(of: "\r\n", with: " ")
-            .replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ")
-            .replacingOccurrences(of: "|", with: "\\|")
+    /// HTML-escaped cell text; a line break becomes a space, so a cell never ends the HTML block.
+    static func escape(_ value: String) -> String {
+        var out = ""
+        for scalar in value.unicodeScalars {
+            switch scalar {
+            case "&": out += "&amp;"
+            case "<": out += "&lt;"
+            case ">": out += "&gt;"
+            case "\"": out += "&quot;"
+            case "\r", "\n": out += " "
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 }
 
@@ -68,24 +85,25 @@ public enum LiveCheckPage {
 /// `passed`, each once, in the order of the subjects (#816).
 public enum LiveCheckIssues {
     public static func toAsk(_ text: String) -> [String] {
-        let latest = MailLiveChecks.latest(text)
-        var seen = Set<String>()
+        var seen = Set<ExactKey>()
         var issues: [String] = []
-        for key in latest.keys.sorted(by: { $0.lexicographicallyPrecedes($1) }) {
-            let row = latest[key]!
+        let latest = MailLiveChecks.latest(text)
+            .sorted { $0.subject.map(ExactKey.init).lexicographicallyPrecedes($1.subject.map(ExactKey.init)) }
+        for (_, row) in latest {
             let issue = row.value("issue")
-            guard row.value("result") != "passed", !issue.isEmpty, seen.insert(issue).inserted else { continue }
+            guard row.value("result") != "passed", !issue.isEmpty, seen.insert(ExactKey(issue)).inserted else { continue }
             issues.append(issue)
         }
         return issues
     }
 
-    /// The argument list of `gh issue view` for one issue: `#N` asks this repository, `owner/repo#N` another.
+    /// The argument list of `gh issue view` for one issue: `#N` asks this repository, `owner/repo#N` another, always
+    /// on github.com, whatever host gh is configured for (#816 verify r1).
     public static func ghArguments(for issue: String, repository: String) -> [String]? {
         guard let hash = issue.lastIndex(of: "#") else { return nil }
         let number = String(issue[issue.index(after: hash)...])
         let repo = hash == issue.startIndex ? repository : String(issue[..<hash])
-        guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }) else { return nil }
-        return ["issue", "view", number, "--repo", repo, "--json", "state", "--jq", ".state"]
+        guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }), !repo.isEmpty else { return nil }
+        return ["issue", "view", number, "--repo", "github.com/" + repo, "--json", "state", "--jq", ".state"]
     }
 }

@@ -30,6 +30,8 @@ final class MailProjectTests: XCTestCase {
         XCTAssertEqual(MailLiveChecks.rowProblems(Self.row(Self.passed.merging(["account_type": "Yahoo"]) { $1 })),
                        ["account_type"])
         XCTAssertEqual(MailLiveChecks.rowProblems(Self.row(["variant": "smtp"])), ["variant"])
+        XCTAssertEqual(MailLiveChecks.rowProblems(Self.row(Self.passed.merging(
+            ["account_type": "none", "difficulty": "no-account"]) { $1 })), [])
         // The project's paths and build component are the ones the shared checks use.
         XCTAssertEqual(MailLiveChecks.rowProblems(Self.row(Self.passed.merging(["paths": "imap"]) { $1 })), ["paths"])
         XCTAssertEqual(MailLiveChecks.rowProblems(Self.row(Self.passed.merging(
@@ -41,7 +43,7 @@ final class MailProjectTests: XCTestCase {
         XCTAssertEqual(MailLiveChecks.project.subjectColumns, ["tool", "variant"])
         XCTAssertEqual(MailLiveChecks.project.buildComponent, "che-apple-mail-mcp")
         XCTAssertEqual(MailLiveChecks.project.osNames, ["macOS"])
-        XCTAssertEqual(MailLiveChecks.project.tiers, ["single", "several", "across"])
+        XCTAssertEqual(MailLiveChecks.project.tiers, ["no-account", "single", "several", "across"])
         XCTAssertEqual(MailLiveChecks.project.paths, ["path0", "path1", "path2a", "path2b", "path3", "path4", "no-path"])
         XCTAssertEqual(MailLiveChecks.variants, ["default", "mail", "imap", "direct-write"])
         XCTAssertEqual(MailLiveChecks.accountTypes, ["Gmail", "iCloud", "Exchange", "other IMAP", "none"])

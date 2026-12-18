@@ -18,23 +18,12 @@ final class PageAndIssueTests: XCTestCase {
         XCTAssertEqual(MailLiveChecks.recordProblems(Self.header + "\n" + failed + "\n"), ["line 2: issue"])
     }
 
-    // spec-example: live-check-record / a pipe in a cell is escaped in the page
-    func testAPipeInACellIsEscapedInThePage() {
-        let text = Self.header + "\n" + Self.passedRow(tool: "list_accounts", inputScale: "2 a|b") + "\n"
-        let page = LiveCheckPage.render(text)
-        XCTAssertTrue(page.contains("2 a\\|b"), page)
-        for line in page.components(separatedBy: "\n") where line.hasPrefix("| list_accounts ") {
-            let unescaped = line.replacingOccurrences(of: "\\|", with: "")
-            XCTAssertEqual(unescaped.filter { $0 == "|" }.count, line.hasPrefix("| list_accounts | default | iCloud") ? 14 : 9,
-                           line)
-        }
-    }
-
     func testThePageWithoutRunsSaysSo() {
         let text = Self.header + "\nlist_accounts,default,,2026-12-19T03:00:00+08:00,,,not run,,#900,,,,\n"
         let page = LiveCheckPage.render(text)
         XCTAssertTrue(page.contains("No run is recorded yet."))
         XCTAssertTrue(page.contains("| not run | 1 |"))
+        XCTAssertTrue(page.contains("<td>list_accounts</td>"))
     }
 
     // spec-example: live-check-record / the issues to ask about

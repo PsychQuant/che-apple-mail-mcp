@@ -14,9 +14,15 @@ public enum MailLiveChecks {
         subjectColumns: ["tool", "variant"],
         buildComponent: "che-apple-mail-mcp",
         osNames: ["macOS"],
-        tiers: LiveCheckFormat.defaultTiers,
+        tiers: tiers,
         // The access paths of .claude/rules/access-paths.md, and no-path for a run that touches no mail data.
         paths: ["path0", "path1", "path2a", "path2b", "path3", "path4", "no-path"])
+
+    /// This project's own closed tier list (#816 verify r1): the shared default tiers have no tier for a run with no
+    /// account, which some tools make (extract_address, check_compose_length). `no-account` is no account and one
+    /// step; `single` one account and one step; `several` several accounts or several steps; `across` across servers,
+    /// or recovering from a failure. A run takes the highest that applies: across > several > single > no-account.
+    public static let tiers = ["no-account", "single", "several", "across"]
 
     public static let header = ["tool", "variant", "account_type"] + LiveCheckFormat.sharedColumns
 
@@ -51,10 +57,14 @@ public enum MailLiveChecks {
         var problems = LiveCheckFormat.recordProblems(text, project: project)
         let split = LiveCheckCSV.split(text)
         guard let names = split.rows.first, !text.unicodeScalars.starts(with: ["\u{feff}"]) else { return problems }
-        if names != header {
+        if names.map(ExactKey.init) != header.map(ExactKey.init) {
             problems.append("the header row is not in the project's order")
             return problems
         }
+        // The project's columns are checked by name only under a header row with no problem (#816 verify r1): a
+        // quoting problem can leave the decoded names equal to the expected ones.
+        guard !split.problems.contains(where: { $0.row == 0 }),
+              LiveCheckFormat.headerProblems(names, subjectColumns: project.subjectColumns).isEmpty else { return problems }
         for (line, row) in rows(split) {
             problems += projectRowProblems(row).map { "line \(line): \($0)" }
         }
@@ -71,8 +81,8 @@ public enum MailLiveChecks {
             .map { ($0.0, LiveCheckRow(pairs: Array(zip(names, $0.1)))) }
     }
 
-    /// The latest row of every subject, keyed by [tool, variant].
-    public static func latest(_ text: String) -> [[String]: LiveCheckRow] {
+    /// The latest row of every subject ([tool, variant]), in the order of each subject's first row.
+    public static func latest(_ text: String) -> [(subject: [String], row: LiveCheckRow)] {
         let parsed = rows(text)
         return LiveCheckFormat.subjectProblems(parsed.map(\.row), keys: project.subjectColumns,
                                                lines: parsed.map(\.line)).latest

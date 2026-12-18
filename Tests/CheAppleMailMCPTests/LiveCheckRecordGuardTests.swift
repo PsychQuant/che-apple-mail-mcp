@@ -38,29 +38,61 @@ final class LiveCheckRecordGuardTests: XCTestCase {
 
 extension LiveCheckRecordGuardTests {
 
+    /// The record, or nil after a test failure that names its problems (lines and columns, never values):
+    /// the checks below read cells, and their messages must not print what the format check rejected.
+    static func cleanRecord(file: StaticString = #filePath, line: UInt = #line) throws -> String? {
+        let text = try recordText()
+        let problems = MailLiveChecks.recordProblems(text)
+        guard problems.isEmpty else {
+            XCTFail("\(MailLiveChecks.recordPath) has problems:\n" + problems.joined(separator: "\n"), file: file, line: line)
+            return nil
+        }
+        return text
+    }
+
+    /// The lines of the rows whose subject is not an expected subject.
+    static func unexpectedLines(_ text: String) -> [Int] {
+        let expected = Set(LiveCheckSubjects.expected)
+        return MailLiveChecks.rows(text).filter {
+            !expected.contains(LiveCheckSubject(tool: $0.row.value("tool"), variant: $0.row.value("variant")))
+        }.map(\.line)
+    }
+
     // spec-example: live-check-record / the record covers exactly the expected subjects
     func testTheRecordCoversExactlyTheExpectedSubjects() throws {
-        let text = try Self.recordText()
         // Checks 1 and 2: the header row, every row and every subject.
-        XCTAssertEqual(MailLiveChecks.recordProblems(text), [])
-        // Check 3: every expected subject has a row, and no row names a subject that is not expected.
+        guard let text = try Self.cleanRecord() else { return }
+        // Check 3: every expected subject has a row (named from the code), and no row names a subject that is not
+        // expected (named by its line).
         let recorded = Set(MailLiveChecks.rows(text).map {
             LiveCheckSubject(tool: $0.row.value("tool"), variant: $0.row.value("variant"))
         })
-        let expected = Set(LiveCheckSubjects.expected)
-        XCTAssertEqual(expected.subtracting(recorded).map { "\($0.tool)/\($0.variant)" }.sorted(), [],
-                       "expected subjects without a row in \(MailLiveChecks.recordPath)")
-        XCTAssertEqual(recorded.subtracting(expected).map { "\($0.tool)/\($0.variant)" }.sorted(), [],
-                       "rows whose subject is not registered")
+        let missing = Set(LiveCheckSubjects.expected).subtracting(recorded).map { "\($0.tool)/\($0.variant)" }.sorted()
+        XCTAssertEqual(missing, [], "expected subjects without a row in \(MailLiveChecks.recordPath)")
+        XCTAssertEqual(Self.unexpectedLines(text), [], "lines whose subject is not registered")
+    }
+
+    // spec-example: live-check-record / unexpected rows are named by line
+    func testUnexpectedRowsAreNamedByLine() {
+        let header = MailLiveChecks.header.joined(separator: ",")
+        let row = { (tool: String) in "\(tool),default,,2026-12-19T03:00:00+08:00,,,not run,,#900,,,," }
+        let text = [header, row("list_accounts"), row("someone@example.org"), row("list_mailboxes"),
+                    row("not_a_tool")].joined(separator: "\n") + "\n"
+        XCTAssertEqual(Self.unexpectedLines(text), [3, 5])
     }
 
     // spec-example: live-check-record / every caveated tool ends with the caveat
     func testEveryCaveatedToolEndsWithTheCaveat() throws {
-        // Check 4: a tool with a subject whose latest row is not passed carries the caveat.
-        let latest = MailLiveChecks.latest(try Self.recordText())
-        let notPassed = Set(latest.filter { $0.value.value("result") != "passed" }.map { $0.key[0] })
-        for (subject, row) in latest where row.value("result") != "passed" {
-            XCTAssertFalse(row.value("issue").isEmpty, "\(subject): a latest row that is not passed needs its issue")
+        // Check 4: a tool with a subject whose latest row is not passed carries the caveat. Only expected subjects
+        // are read, so a message names a registered tool, never a cell.
+        guard let text = try Self.cleanRecord() else { return }
+        let expected = Set(LiveCheckSubjects.expected)
+        var notPassed = Set<String>()
+        for (subject, row) in MailLiveChecks.latest(text) {
+            let key = LiveCheckSubject(tool: subject[0], variant: subject[1])
+            guard expected.contains(key), row.value("result") != "passed" else { continue }
+            notPassed.insert(key.tool)
+            XCTAssertFalse(row.value("issue").isEmpty, "\(key.tool)/\(key.variant): a latest row that is not passed needs its issue")
         }
         XCTAssertEqual(LiveCheckCaveat.caveatedTools, notPassed,
                        "LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
@@ -78,14 +110,15 @@ extension LiveCheckRecordGuardTests {
 
     // spec-example: live-check-record / the page first line and the comparison
     func testThePageFirstLineAndTheComparison() throws {
-        // Check 5: the committed page is what the generator produces.
-        let page = LiveCheckPage.render(try Self.recordText())
+        // Check 5: the committed page is what the generator produces, byte for byte. The message holds neither page.
+        guard let text = try Self.cleanRecord() else { return }
+        let page = LiveCheckPage.render(text)
         XCTAssertTrue(page.hasPrefix(LiveCheckPage.firstLine + "\n"))
         XCTAssertEqual(LiveCheckPage.firstLine,
                        "<!-- Generated from docs/live-checks.csv by swift run LiveChecksTool page. Do not edit by hand. -->")
-        let committed = try String(contentsOf: Self.repoRoot.appendingPathComponent(MailLiveChecks.pagePath),
-                                   encoding: .utf8)
-        XCTAssertEqual(committed, page, "\(MailLiveChecks.pagePath) is stale: run `\(MailLiveChecks.pageCommand)`")
+        let committed = try Data(contentsOf: Self.repoRoot.appendingPathComponent(MailLiveChecks.pagePath))
+        XCTAssertTrue(committed == Data(page.utf8),
+                      "\(MailLiveChecks.pagePath) differs from the generator's output: run `\(MailLiveChecks.pageCommand)`")
     }
 }
 

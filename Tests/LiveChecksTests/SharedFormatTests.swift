@@ -315,7 +315,8 @@ final class SharedFormatTests: XCTestCase {
             let (latest, problems) = LiveCheckFormat.subjectProblems(rows, keys: ["tool", "account_type"])
             if let expected {
                 XCTAssertEqual(problems, [])
-                XCTAssertEqual(latest[["send_draft", "iCloud"]]?["when"], expected)
+                XCTAssertEqual(latest.count, 1)
+                XCTAssertEqual(latest.first?.row["when"], expected)
             } else {
                 XCTAssertEqual(problems.count, 1)
                 XCTAssertTrue(problems[0].hasPrefix("two rows of one subject at the same instant: lines "), "\(problems)")
