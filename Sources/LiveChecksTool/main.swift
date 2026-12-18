@@ -94,15 +94,17 @@ func record(_ arguments: [String]) {
         } catch {
             fail("nothing written: cannot write \(MailLiveChecks.recordPath): \(error.localizedDescription)")
         }
+        // Printed as soon as the record is saved, so it is not lost when the page write fails (#816 verify r5).
+        print("wrote \(MailLiveChecks.recordPath)")
+        print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
+              + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", ")))
         do {
             try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath, atomically: true, encoding: .utf8)
         } catch {
             fail("the run is saved in \(MailLiveChecks.recordPath), but \(MailLiveChecks.pagePath) could not be written "
                  + "(\(error.localizedDescription)); do not record the run again: run `\(MailLiveChecks.pageCommand)`")
         }
-        print("wrote \(MailLiveChecks.recordPath) and \(MailLiveChecks.pagePath)")
-        print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
-              + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", ")))
+        print("wrote \(MailLiveChecks.pagePath)")
     }
 }
 

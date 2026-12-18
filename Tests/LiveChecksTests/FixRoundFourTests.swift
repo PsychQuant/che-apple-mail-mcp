@@ -23,12 +23,13 @@ final class FixRoundFourTests: XCTestCase {
         XCTAssertFalse(unknownFailed.contains("line 2: column 12: steps"), "\(unknownFailed)")
     }
 
-    // spec-example: live-check-record / the account type is checked under a repeated result
-    func testTheAccountTypeIsCheckedUnderARepeatedResult() {
+    // spec-example: live-check-record / the account type is not checked by an inferred result
+    func testTheAccountTypeIsNotCheckedByAnInferredResult() {
         let header = MailLiveChecks.header.joined(separator: ",") + ",result"
         let agreed = header + "\nlist_accounts,default,iCloud,2026-12-19T03:00:00+08:00,,,not run,,#900,,,,,not run\n"
-        XCTAssertTrue(MailLiveChecks.recordProblems(agreed).contains("line 2: column 3: account_type is filled in a not run row"),
-                      "\(MailLiveChecks.recordProblems(agreed))")
+        let problems = MailLiveChecks.recordProblems(agreed)
+        XCTAssertTrue(problems.contains("the header name in column 14 appears twice"), "\(problems)")
+        XCTAssertFalse(problems.contains { $0.contains("account_type is filled") }, "\(problems)")
         let disagree = header + "\nlist_accounts,default,Yahoo,2026-12-19T03:00:00+08:00,,,not run,,#900,,,,,passed\n"
         XCTAssertTrue(MailLiveChecks.recordProblems(disagree).contains("line 2: column 3: account_type"),
                       "\(MailLiveChecks.recordProblems(disagree))")

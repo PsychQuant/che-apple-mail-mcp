@@ -51,11 +51,6 @@ public enum LiveCheckRecorder {
                                  + "a not run row is only for a subject with no row"])
             }
         } else {
-            // Every registered subject has a row (the guard checks it), so a run of a subject the record does not
-            // hold is a mistyped or unregistered subject (#816 verify r2).
-            guard !held.isEmpty else {
-                return .refused(["the subject has no row in the record; every registered subject has one (the guard checks it)"])
-            }
             // A subject's first run replaces its `not run` row, whatever the run's result.
             rows.removeAll { sameSubject($0) && $0.value("result") == "not run" }
         }

@@ -2,7 +2,8 @@
 
 # Live checks
 
-The live (runtime) checks of this server: runs against a real Mail, a real mail server or a real account.
+The live (runtime) checks of this server: runs of its tools against the real thing, a real Mail, a real mail
+server or a real account, or the built server on its own for a tool that needs none of them.
 Each row of `docs/live-checks.csv` is one run, or a `not run` row for a subject (a tool and a variant)
 that has no run in this record yet. The format is the shared `live-checks` format; the latest row of a subject
 is the one with the latest `when`.

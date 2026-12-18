@@ -390,6 +390,8 @@ cd che-apple-mail-mcp
 swift build -c release
 ```
 
+這個 package 有兩個執行檔：server `CheAppleMailMCP`，以及維護實機驗證紀錄（`docs/live-checks.csv`）的 `LiveChecksTool`。SwiftPM 沒有預設的執行檔，單打 `swift run` 會問要跑哪一個；要從原始碼跑 server，用 `swift run CheAppleMailMCP`。
+
 ### 步驟 2：設定
 
 #### Claude Desktop

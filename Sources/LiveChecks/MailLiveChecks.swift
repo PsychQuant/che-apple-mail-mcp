@@ -151,7 +151,16 @@ public enum MailLiveChecks {
             return columns[0]
         }
         let (variantAt, accountAt, resultAt) = (identifiable("variant"), identifiable("account_type"), identifiable("result"))
+        let toolAt = identifiable("tool")
+        let expected = Set(expectedSubjects.map { $0.map(ExactKey.init) })
         for (number, cells) in zip(split.starts.dropFirst(), split.rows.dropFirst()) {
+            // A row whose subject is not expected is named by its line only, never by its values, so `page` and
+            // `record` refuse the record and no cell of the row reaches the page (#816 verify r5).
+            if let toolAt, let variantAt, toolAt < cells.count, variantAt < cells.count,
+               variants.contains(cells[variantAt]),
+               !expected.contains([ExactKey(cells[toolAt]), ExactKey(cells[variantAt])]) {
+                problems.append("line \(number): the subject is not one of the expected subjects")
+            }
             if trusted && cells.count == names.count {
                 problems += projectRowProblems(LiveCheckRow(pairs: Array(zip(names, cells))))
                     .map { "line \(number): \($0)" }
@@ -165,12 +174,8 @@ public enum MailLiveChecks {
             if let column = columnOf["variant"], !variants.contains(row.value("variant")) {
                 problems.append("line \(number): column \(column): variant")
             }
-            // The result for the account rule: the unique `result` column, or repeated copies that agree (#816 verify r4).
-            if !row.has("result") {
-                let copies = names.indices.filter { ExactKey(names[$0]) == ExactKey("result") && $0 < cells.count }
-                    .map { ExactKey(cells[$0]) }
-                if !copies.isEmpty && Set(copies).count == 1 { row["result"] = copies[0].string }
-            }
+            // The result for the account rule comes only from a unique `result` column with no problem; it is never
+            // inferred from repeated or malformed columns, which the shared header checks refuse (#816 verify r5).
             if let column = columnOf["account_type"] {
                 if row.has("result") {
                     for problem in projectRowProblems(row) where problem.hasPrefix("account_type") {

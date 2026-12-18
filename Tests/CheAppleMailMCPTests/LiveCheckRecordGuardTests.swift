@@ -55,6 +55,14 @@ extension LiveCheckRecordGuardTests {
         return text
     }
 
+    /// The expected subjects without a row, named from the code.
+    static func coverageGap(_ text: String) -> [String] {
+        let recorded = Set(MailLiveChecks.rows(text).map {
+            LiveCheckSubject(tool: $0.row.value("tool"), variant: $0.row.value("variant"))
+        })
+        return Set(LiveCheckSubjects.expected).subtracting(recorded).map { "\($0.tool)/\($0.variant)" }.sorted()
+    }
+
     /// The lines of the rows whose subject is not an expected subject.
     static func unexpectedLines(_ text: String) -> [Int] {
         let expected = Set(LiveCheckSubjects.expected)
@@ -72,8 +80,8 @@ extension LiveCheckRecordGuardTests {
         let recorded = Set(MailLiveChecks.rows(text).map {
             LiveCheckSubject(tool: $0.row.value("tool"), variant: $0.row.value("variant"))
         })
-        let missing = Set(LiveCheckSubjects.expected).subtracting(recorded).map { "\($0.tool)/\($0.variant)" }.sorted()
-        XCTAssertEqual(missing, [], "expected subjects without a row in \(MailLiveChecks.recordPath)")
+        _ = recorded
+        XCTAssertEqual(Self.coverageGap(text), [], "expected subjects without a row in \(MailLiveChecks.recordPath)")
         XCTAssertEqual(Self.unexpectedLines(text), [], "lines whose subject is not registered")
     }
 
@@ -91,6 +99,9 @@ extension LiveCheckRecordGuardTests {
         // Check 4: a tool with a subject whose latest row is not passed carries the caveat. Only expected subjects
         // are read, so a message names a registered tool, never a cell.
         guard let text = try Self.cleanRecord() else { return }
+        // A coverage gap first: the sets below are only meaningful when every expected subject has a row (#816 verify r5).
+        let gap = Self.coverageGap(text)
+        guard gap.isEmpty else { return XCTFail("expected subjects without a row: \(gap.joined(separator: ", "))") }
         let expected = Set(LiveCheckSubjects.expected)
         var notPassed = Set<String>()
         for (subject, row) in MailLiveChecks.latest(text) {
@@ -151,5 +162,28 @@ extension LiveCheckRecordGuardTests {
         XCTAssertNotNil(tag)
         if let check, let tag { XCTAssertLessThan(check, tag, "the open-issue check must run before the tag is created") }
         XCTAssertTrue(lines[check ?? 0].contains("if ! "), "a failing open-issue check must stop the release")
+        // The branch taken on failure calls die, which exits the script (#816 verify r5).
+        if let check, let end = lines[check...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "fi" }) {
+            XCTAssertTrue(lines[check...end].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("die ") },
+                          "the failure branch of the open-issue check must call die")
+        } else {
+            XCTFail("the open-issue check has no closing fi")
+        }
+        XCTAssertTrue(script.contains("die() {"), "release.sh defines die")
+    }
+}
+
+extension LiveCheckRecordGuardTests {
+
+    // spec-example: live-check-record / a coverage gap stops the caveat check first
+    func testACoverageGapStopsTheCaveatCheckFirst() {
+        let header = MailLiveChecks.header.joined(separator: ",")
+        let row = { (variant: String) in
+            "create_draft,\(variant),iCloud,2026-12-19T03:00:00+08:00,1.0,macOS 27.0; che-apple-mail-mcp 6.0.0 (abc1234),"
+                + "passed,https://example.org/issues/1#c,,1 message,single,path4,1"
+        }
+        let text = header + "\n" + row("mail") + "\n" + row("imap") + "\n"
+        XCTAssertEqual(MailLiveChecks.recordProblems(text), [])
+        XCTAssertTrue(Self.coverageGap(text).contains("create_draft/direct-write"))
     }
 }
