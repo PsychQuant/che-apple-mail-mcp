@@ -447,13 +447,29 @@ final class IMAPMIMEDraftTests: XCTestCase {
         XCTAssertNil(headers["in-reply-to"])
     }
 
-    // /tmp is itself a symbolic link on macOS and /var is denied by the
-    // outbound policy. A private directory below the test build is real.
+    // The IMAP attachment check refuses any symbolic link in a path, and the
+    // outbound policy denies /var and /private. /tmp and $TMPDIR (/var/folders)
+    // fail both; so does a directory next to the test bundle when the package is
+    // checked out under $TMPDIR, as the local CI gate does (#820). The user's
+    // caches directory is neither, wherever the package is checked out.
     private func attachmentRoot() throws -> URL {
-        let root = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
-            .appendingPathComponent("MIME-test-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        let fm = FileManager.default
+        let caches = try fm.url(for: .cachesDirectory, in: .userDomainMask,
+                                appropriateFor: nil, create: true)
+        let root = caches.appendingPathComponent("che-apple-mail-mcp-MIME-test-\(UUID().uuidString)")
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        // A home directory reached through a symbolic link would make the
+        // attachment check fail later with an unrelated message; stop here instead.
+        guard let resolved = realpath(root.path, nil) else {
+            throw AttachmentRootError(message: "realpath failed for \(root.path): errno \(errno)")
+        }
+        let real = String(cString: resolved)
+        free(resolved)
+        guard real == root.path else {
+            throw AttachmentRootError(message: "the attachment root \(root.path) resolves to \(real); "
+                + "it must have no symbolic link in its path")
+        }
         let previous = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
         setenv("MAIL_MCP_ATTACHMENT_ROOTS", root.path, 1)
         addTeardownBlock {
@@ -461,6 +477,11 @@ final class IMAPMIMEDraftTests: XCTestCase {
             else { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
         }
         return root
+    }
+
+    private struct AttachmentRootError: Error, CustomStringConvertible {
+        let message: String
+        var description: String { message }
     }
 
     // spectra-scenario: imap-mime-drafts / A draft has an attachment
