@@ -16,7 +16,8 @@
 
 set -u
 
-TEST_DIR=$(mktemp -d -t test-wrapper-download.XXXXXX)
+TEST_DIR=$(mktemp -d -t test-wrapper-download.XXXXXX) && [ -n "$TEST_DIR" ] && [ -d "$TEST_DIR" ] \
+    || { echo "ERROR: mktemp -d failed" >&2; exit 2; }
 PASS=0
 FAIL=0
 FAIL_DETAIL=""
@@ -69,6 +70,20 @@ esac
 mt=""; prev2=""
 for a in "$@"; do [ "$prev2" = "--max-time" ] && mt="$a"; prev2="$a"; done
 [ -n "${WRAPPER_TEST_TIMEOUT_LOG:-}" ] && printf '%s %s\n' "$ep" "$mt" >> "$WRAPPER_TEST_TIMEOUT_LOG"
+# Record each call's URL ("(no url)" when it has none), so a case can check
+# which release the wrapper asked for, or that it asked for none (#818). A call
+# that cannot be recorded stops the whole suite: an unrecorded call must never
+# read as "no call".
+if [ -n "${WRAPPER_TEST_URL_LOG:-}" ]; then
+    if ! printf '%s\n' "${url:-(no url)}" >> "$WRAPPER_TEST_URL_LOG"; then
+        echo "curl shim: cannot record a call in $WRAPPER_TEST_URL_LOG; stopping the suite" >&2
+        case "${WRAPPER_TEST_SUITE_PID:-}" in
+            ''|*[!0-9]*) ;;
+            *) kill -TERM "$WRAPPER_TEST_SUITE_PID" 2>/dev/null ;;
+        esac
+        exit 98
+    fi
+fi
 if [ "$ep" = binary ] && [ -f "$SCEN/pause-download" ]; then
     touch "$SCEN/download-ready"
     while [ ! -f "$SCEN/release-download" ]; do sleep 0.02; done
@@ -149,12 +164,14 @@ seed_installed() {
 run_wrapper() {
     HOME="$TEST_HOME" PATH="$RUN_PATH" WRAPPER_TEST_SCEN="$SCEN" \
         WRAPPER_TEST_TIMEOUT_LOG="$TEST_DIR/curl-timeouts.log" \
+        WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" WRAPPER_TEST_SUITE_PID="$$" \
         bash "$FAKE_PLUGIN/bin/che-apple-mail-mcp-wrapper.sh" \
         > "$TEST_DIR/out.txt" 2> "$TEST_DIR/err.txt"
     echo $? > "$TEST_DIR/exit_code"
 }
 reset_state() {
     : > "$TEST_DIR/curl-timeouts.log"
+    : > "$TEST_DIR/curl-urls.log"
     rm -rf "$TEST_HOME" "$SCEN"
     mkdir -p "$TEST_HOME" "$SCEN"
     : > "$TEST_DIR/out.txt"; : > "$TEST_DIR/err.txt"
@@ -1054,6 +1071,130 @@ write_mock_binary_content "RECOVERED-LATEST"
 write_matching_sha
 run_wrapper
 assert "latest recovers on next spawn" "grep -q RECOVERED-LATEST $TEST_DIR/out.txt"
+
+# ============================================================
+echo "Case 47: an empty binary_version falls back to version with the legacy semantics (#818)"
+# ============================================================
+# A present-but-empty binary_version reads the same as an absent one (Case 11):
+# the grep finds nothing, the `if [[ -z "$DESIRED_VERSION" ]]` fallback reads
+# `version`, and HAS_BINARY_VERSION stays false, so the runtime records the
+# shell version. The case also checks that the wrapper asked for that release.
+# The comparisons are literal (grep -F): the dots in 9.9.9 are not wildcards.
+reset_state
+seed_installed "OLD-RUN-EMPTY" "1.0.0"
+printf '{"name":"test","version":"9.9.9","binary_version":""}\n' \
+    > "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+printf '404\n' > "$SCEN/api_pinned.code"
+printf '404\n' > "$SCEN/api_latest.code"
+run_wrapper
+assert "empty binary_version: old binary runs" 'grep -Fq OLD-RUN-EMPTY "$TEST_DIR/out.txt"'
+assert "empty binary_version: pin is version (legacy semantics)" 'grep -Fq "\"version_at_spawn\":\"9.9.9\"" "$RUNTIME"'
+assert "empty binary_version: the wrapper asked for release v9.9.9" \
+    'grep -Fqx "https://api.github.com/repos/PsychQuant/che-apple-mail-mcp/releases/tags/v9.9.9" "$TEST_DIR/curl-urls.log"'
+
+# ============================================================
+echo "Case 48: snapshot of the pin read that plugin-update's pin reader reads (#818)"
+# ============================================================
+# plugin-update reads this plugin's binary pin from the wrapper's source
+# (plugin_binary_pin in che-plugin-devtools), and that reader accepts a closed
+# set of shell forms: the version fallback in an `else` made it report the pin
+# unreadable. This case is a SNAPSHOT of the block, not a compatibility check:
+# it fails when the block's text changes, but it cannot see every edit the
+# reader rejects (for example a block wrapped around these lines without
+# re-indenting them). The reader lives in another repository, so this suite
+# does not run it; after changing the block, run plugin_binary_pin on the
+# plugin and update this snapshot in the same commit (see #818).
+# A plain heredoc into a file, not $(cat <<…): bash 3.2 (the suite runs under
+# /bin/bash) joins backslash-newline inside a heredoc in command substitution.
+cat > "$TEST_DIR/pin-block.expected" <<'PINEOF'
+DESIRED_VERSION=""
+HAS_BINARY_VERSION=false
+if [[ -f "$PLUGIN_JSON" ]]; then
+    DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+        | head -1 | cut -d'"' -f4 || true)
+    if [[ -n "$DESIRED_VERSION" ]]; then
+        HAS_BINARY_VERSION=true
+    fi
+    if [[ -z "$DESIRED_VERSION" ]]; then
+        DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+            | head -1 | cut -d'"' -f4 || true)
+    fi
+fi
+PINEOF
+awk '$0 == "DESIRED_VERSION=\"\"" {on=1} on {print} on && $0 == "fi" {exit}' "$REAL_WRAPPER" \
+    > "$TEST_DIR/pin-block.actual"
+assert "pin-read block matches the snapshot" \
+    'cmp -s "$TEST_DIR/pin-block.expected" "$TEST_DIR/pin-block.actual"'
+# Count the textual tokens `DESIRED_VERSION=` and `DESIRED_VERSION+=` in the
+# wrapper at the boundaries the reader uses (line start, whitespace, ; & | { (
+# before the name), comment lines excluded: exactly the three in the snapshot.
+# Other ways to assign (an indexed `DESIRED_VERSION[0]=`, `read`, `printf -v`)
+# are not counted.
+grep -vE '^[[:space:]]*#' "$REAL_WRAPPER" \
+    | grep -oE '(^|[[:space:];&|{(])(export[[:space:]]+|local[[:space:]]+)?DESIRED_VERSION\+?=' \
+    > "$TEST_DIR/pin-assignments.txt"
+assert "DESIRED_VERSION= and DESIRED_VERSION+= tokens: only the snapshot's 3" \
+    '[ "$(wc -l < "$TEST_DIR/pin-assignments.txt" | tr -d " ")" = 3 ]'
+
+# ============================================================
+echo "Case 49: no plugin.json — the pin stays empty (#818)"
+# ============================================================
+# With the manifest missing, `if [[ -f "$PLUGIN_JSON" ]]` skips both reads and
+# DESIRED_VERSION keeps its leading "" (#818). Under `set -u` the wrapper must
+# still run the installed binary, and with no pin it looks nothing up. Two
+# checks: the latest release offers a newer binary with a matching digest, so a
+# lookup that installs would run it; and the curl shim's call log, which holds a
+# probe line written through the shim before the run, must hold exactly that
+# line afterwards, so any call the wrapper makes, even one whose answer it
+# ignores, fails the case. A call the shim cannot record stops the suite.
+reset_state
+seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
+rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+write_api api_latest "3.0.0" yes
+write_mock_binary_content "NEW-RUN-UNEXPECTED"
+write_matching_sha
+WRAPPER_TEST_SCEN="$SCEN" WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" WRAPPER_TEST_SUITE_PID="$$" \
+    "$SHIM/curl" -s "https://probe.invalid/url-log-check" > /dev/null 2>&1
+printf '%s\n' "https://probe.invalid/url-log-check" > "$TEST_DIR/curl-urls.expected"
+run_wrapper
+assert "no plugin.json: the wrapper called curl not at all (the log holds only the probe)" \
+    'cmp -s "$TEST_DIR/curl-urls.expected" "$TEST_DIR/curl-urls.log"'
+assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
+assert "no plugin.json: no release was looked up (the newer binary did not run)" \
+    'grep -Fq NEW-RUN-UNEXPECTED "$TEST_DIR/out.txt"; [ $? -eq 1 ]'
+assert "no plugin.json: no unbound-variable error" 'grep -Fq "unbound variable" "$TEST_DIR/err.txt"; [ $? -eq 1 ]'
+assert "no plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+
+# ============================================================
+echo "Case 50: a manifest path that is not a regular file is skipped (#818)"
+# ============================================================
+# `if [[ -f "$PLUGIN_JSON" ]]` skips a manifest path that is not a regular file;
+# without it, grep reads whatever the path yields, and on a FIFO with no writer
+# it blocks and the installed binary never starts (#818 verify round 2). Here
+# plugin.json is a symbolic link to /dev/stdin and the wrapper's stdin is a
+# pipe carrying a manifest that pins 7.7.7: never a regular file, and never
+# blocking. With the guard, the wrapper ignores it and records `unknown`;
+# without it, grep reads 7.7.7 and the runtime records something else.
+reset_state
+seed_installed "OLD-RUN-NONREGULAR" "1.0.0"
+NONREG_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
+printf '404\n' > "$SCEN/api_pinned.code"
+printf '404\n' > "$SCEN/api_latest.code"
+NONREG_OK=no
+rm -f "$NONREG_MANIFEST" && ln -s /dev/stdin "$NONREG_MANIFEST" \
+    && [ -L "$NONREG_MANIFEST" ] && [ "$(readlink "$NONREG_MANIFEST")" = /dev/stdin ] && NONREG_OK=yes
+assert "non-regular plugin.json: the fixture is a symlink to /dev/stdin" '[ "$NONREG_OK" = yes ]'
+# Only a verified symlink to /dev/stdin is opened below: anything else left at
+# that path (a FIFO, say) could block.
+if [ "$NONREG_OK" = yes ]; then
+    assert "non-regular plugin.json: through a pipe it is not a regular file but is readable" \
+        'printf "%s" probe | { [ ! -f "$NONREG_MANIFEST" ] && [ "$(cat "$NONREG_MANIFEST")" = probe ]; }'
+    printf '{"name":"test","version":"9.9.9","binary_version":"7.7.7"}\n' | run_wrapper
+    assert "non-regular plugin.json: old binary runs" 'grep -Fq OLD-RUN-NONREGULAR "$TEST_DIR/out.txt"'
+    assert "non-regular plugin.json: runtime pin is unknown (the manifest was skipped)" \
+        'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+fi
+rm -f "$NONREG_MANIFEST"
 
 # ============================================================
 echo ""

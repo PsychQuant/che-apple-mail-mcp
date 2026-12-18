@@ -87,6 +87,20 @@ PLUGIN_JSON="$PLUGIN_ROOT/.claude-plugin/plugin.json"
 # plugin shell's own `version`). Fall back to `version` for plugins that
 # haven't migrated yet — they pay the existing silent-skip risk for
 # binary-only releases (documented in #77).
+#
+# Keep this block in its current form (#818). plugin-update reads the pin from
+# this file with plugin_binary_pin (che-plugin-devtools), which accepts a
+# closed set of shell forms; this is che-keychain's form, which it reads. Each
+# part has a reason:
+#   - DESIRED_VERSION="" first: it stays defined under `set -u` when the reads
+#     below are skipped. The reader accepts this one leading empty literal.
+#   - `if [[ -f "$PLUGIN_JSON" ]]` around the reads: a manifest path that is not
+#     a regular file (a FIFO, for example) is skipped instead of blocking grep.
+#   - the version fallback inside `if [[ -z "$DESIRED_VERSION" ]]`, not in an
+#     `else`: the reader reported the `else` form as unreadable.
+# plugin/tests/test-wrapper-download.sh snapshots the block (Case 48); that
+# snapshot does not prove the reader still reads it, so run plugin_binary_pin
+# after changing anything here.
 DESIRED_VERSION=""
 HAS_BINARY_VERSION=false
 if [[ -f "$PLUGIN_JSON" ]]; then
@@ -94,7 +108,8 @@ if [[ -f "$PLUGIN_JSON" ]]; then
         | head -1 | cut -d'"' -f4 || true)
     if [[ -n "$DESIRED_VERSION" ]]; then
         HAS_BINARY_VERSION=true
-    else
+    fi
+    if [[ -z "$DESIRED_VERSION" ]]; then
         DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
             | head -1 | cut -d'"' -f4 || true)
     fi
