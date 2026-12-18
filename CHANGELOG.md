@@ -7,6 +7,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--print-tcc-path` prints, for the binary it runs as, its path, the Full Disk
+  Access, Automation (Mail) and Accessibility states, and which compose paths
+  those allow: the direct-write draft (Full Disk Access + Automation), GUI
+  compose (Accessibility + Automation) and `open_mailto` (none)
+  ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). A path
+  is `not available` when a grant it needs is denied, and `cannot tell` when a
+  grant cannot be read (Mail not running, no Mail data); a denial wins. The
+  report says whose states they are (Full Disk Access and Accessibility: the
+  process macOS holds responsible for the run; Automation: the binary's own
+  grant) and points to `check_fda`, `check_automation` and
+  `check_accessibility` for a running server. It uses the existing
+  non-prompting probes only: no prompt, no settings pane, Mail is not launched.
+  The flag wins over `--setup`, `--check-fda` and `--version`; the
+  direct-transport commands keep their exact-argument rule. Binaries up to
+  6.0.0 do not know the flag and start the stdio server instead. Each grant
+  line carries the probe's result code in brackets (`[no-mail-data]`,
+  `[undetermined]`, `[mail-not-running]`, `[not-determined]`,
+  `[unknown <status>]`, …); Full Disk Access and Accessibility are described as
+  judged for the responsible process, often the app that started the run, and
+  the binary only when it is its own responsible process.
+- `--check-installs` finds the Claude Code install (`~/bin/CheAppleMailMCP`)
+  and the Claude Desktop extension, checks each one, and prints one JSON object
+  ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). It
+  wins over `--version`, so `--version --check-installs` on a release from
+  2.27.0 to 6.0.0 prints only the version; older releases start the server on
+  an unknown flag, which is why nothing is run without the capability marker
+  below. Another install is run only when its executable
+  contains the capability marker `che-apple-mail-mcp/check-installs/1`, which
+  every binary with the flag compiles in; a declared version (the manifest's
+  `version`, the wrapper's `.CheAppleMailMCP.version`) is only shown, because
+  the wrapper replaces the binary and that file separately. A symlinked `~/bin`
+  binary, an extension that resolves outside the extensions folder, and a binary
+  without the marker are reported and not run; the Desktop binary is reached
+  from its extension folder by descriptors that never follow a link, so a
+  symlinked `server` folder or binary is not run either. An install is resolved again
+  right before it runs and runs only if its path and `lstat` identity are
+  unchanged; it runs once as `--version --print-tcc-path` under `posix_spawn` in
+  its own process group, with standard input from `/dev/null`, output written to
+  unlinked files under a 64 KiB soft limit, a 20 s monotonic deadline, and the
+  group killed on exit, timeout, interrupt, termination, hang-up, alarm and
+  quit. The running binary reports itself in process when its file is still the
+  one the check started from when the check begins and is still that file
+  after it reads its states. Paths are
+  compared as bytes, and a path that is not valid UTF-8 is a search failure. A report is accepted only when its grants and
+  paths are exactly what the report prints for those codes. Unreadable folders
+  are listed as search failures; JSON strings escape C0 and C1 control
+  characters, U+2028 and U+2029. The `Binary:`
+  line of `--print-tcc-path` now escapes control characters in the path.
+
 ## [6.0.0] - 2026-12-18
 
 ### Changed
