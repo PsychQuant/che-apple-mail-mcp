@@ -224,6 +224,9 @@ final class DirectDraftMessageTests: XCTestCase {
             XCTAssertEqual(Array(decoded.name.utf8), Array(name.utf8), "the reader gets the stored name back, byte for byte")
             XCTAssertEqual(decoded.address, "x@example.invalid")
         }
+        // A name with quotes and a backslash goes out quoted, with quoted-pairs (wire form, not only round trip).
+        let escaped = build(to: ["\"He said \\\"hi\\\" \\\\ ok\" <x@example.invalid>"])
+        XCTAssertEqual(fieldLines(escaped, "To"), ["To: \"He said \\\"hi\\\" \\\\ ok\" <x@example.invalid>"])
         // A name shaped like an encoded word goes out as an outer encoded word, not quoted.
         let lookalike = build(to: ["=?utf-8?B?QW5u?= <x@example.invalid>"])
         XCTAssertTrue(fieldLines(lookalike, "To").first?.hasPrefix("To: =?utf-8?B?") == true, headerBlock(lookalike))

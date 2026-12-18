@@ -208,8 +208,9 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
     // spec-example: message-composition / a failing Cc insert after the To insert leaves nothing
     func testAFailingCcInsertAfterTheToInsertLeavesNothing() throws {
         try exec("""
-            CREATE TRIGGER refuse_cc BEFORE INSERT ON recipients WHEN NEW.type = 1
-            BEGIN SELECT RAISE(ABORT, 'fixture refuses cc'); END;
+            CREATE TRIGGER refuse_cc BEFORE INSERT ON recipients
+            WHEN NEW.type = 1 AND EXISTS (SELECT 1 FROM recipients WHERE message = NEW.message AND type = 0)
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses cc after to'); END;
             """)
         let writer = try DraftStoreWriter(databasePath: databasePath)
         var placed: String?
@@ -217,11 +218,31 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
         XCTAssertThrowsError(try writer.insert(draft([
             .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
             .init(address: "bob@example.invalid", displayName: "", kind: .cc),
-        ]), emlx: Data("x".utf8)))
+        ]), emlx: Data("x".utf8))) {
+            // The trigger raises only after it sees the draft's To row: the To insert came first.
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("fixture refuses cc after to"))
+        }
         XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]])
         XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]], "the To row inserted first is rolled back")
         let path = try XCTUnwrap(placed, "the failure came after the file was placed")
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
+    // spec-example: message-composition / a trigger that ignores Cc rows fails the write
+    func testATriggerThatIgnoresCcRowsFailsTheWrite() throws {
+        try exec("""
+            CREATE TRIGGER ignore_cc BEFORE INSERT ON recipients WHEN NEW.type = 1
+            BEGIN SELECT RAISE(IGNORE); END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "", kind: .to),
+            .init(address: "bob@example.invalid", displayName: "", kind: .cc),
+        ]), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"))
+        }
+        XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]])
     }
 
     struct HookFailure: Error, Equatable {}

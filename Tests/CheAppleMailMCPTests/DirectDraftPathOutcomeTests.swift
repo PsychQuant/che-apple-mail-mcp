@@ -143,6 +143,24 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         XCTAssertTrue(text.contains("recipient address row missing"), text)
     }
 
+    // spec-example: message-composition / an ignored Cc row sends the call to the GUI path without an upload request
+    func testAnIgnoredCcRowSendsTheCallToTheGuiPathWithoutAnUploadRequest() async throws {
+        try store.exec("""
+            CREATE TRIGGER ignore_cc BEFORE INSERT ON recipients WHEN NEW.type = 1
+            BEGIN SELECT RAISE(IGNORE); END;
+            """)
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
+        let (text, gui, rows) = try await run(path(mail), to: ["ann@example.invalid"], cc: ["bob@example.invalid"], onGUI: {
+            XCTAssertEqual(try self.store.rowCounts(), before, "the draft rows are gone when the GUI path starts")
+            XCTAssertEqual(self.store.emlxFiles(), [], "so is the file, which was placed before the recipient rows")
+        })
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:insert"])
+        XCTAssertTrue(text.contains("recipient rows differ from the expected rows"), text)
+    }
+
     // spec-example: message-composition / a Bcc call ends with the Bcc fallback note
     func testABccCallEndsWithTheBccFallbackNote() async throws {
         let before = try store.rowCounts()
