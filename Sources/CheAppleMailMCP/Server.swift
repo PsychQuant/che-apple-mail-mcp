@@ -3559,7 +3559,11 @@ func resolveAccountIdForTool(
 /// experimental direct write is enabled, which alone writes them; otherwise, and for any
 /// other value, the same answer as `parseBodyFormatArgument`.
 func parseCreateDraftBodyFormat(_ raw: Value?, directEnabled: Bool) throws -> BodyFormat {
-    if directEnabled, let text = raw?.stringValue, let format = BodyFormat(rawValue: text), format != .plain {
+    if directEnabled, let text = raw?.stringValue, !text.isEmpty {
+        guard let format = BodyFormat(rawValue: text) else {
+            throw MailError.invalidParameter(
+                "format must be \"plain\", \"markdown\" or \"html\" when the experimental direct write is enabled (got: \(text))")
+        }
         return format
     }
     return try parseBodyFormatArgument(raw)

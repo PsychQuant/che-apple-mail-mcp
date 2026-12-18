@@ -61,7 +61,8 @@ enum DirectDraft {
         // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be rendered.
         guard bodyRenders else { return .format }
         guard attachments.isEmpty else { return .attachments }
-        // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
+        // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc is not written directly:
+        // a plain call goes to the GUI path, a rich one fails (#477).
         guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
         // Condition 5 across every entry, then condition 6: the first condition that holds is reported.
@@ -139,12 +140,19 @@ enum DirectDraft {
     /// The body in its format, rendered by the explicit IMAP draft path's renderer so that a
     /// `create_draft` call renders the same on both paths (#477, choice A). `plain` keeps the
     /// layout Mail writes (#472): an empty plain part and the escaped text in the shell.
-    static func renderBody(_ body: String, format: BodyFormat) throws -> RenderedBody {
+    static func renderBody(_ body: String, format: BodyFormat,
+                           markdownParser: (String) throws -> (plain: String, html: String) = IMAPMIMEDraftBody.markdown)
+        throws -> RenderedBody {
+        // A rich body over the IMAP draft body limit is refused before any parser sees it
+        // (#477 verify round 3); the rendered HTML keeps its own limit. Plain has none.
+        if format != .plain, body.utf8.count > AppendDraftTool.maxBodyOctets {
+            throw MailError.invalidParameter("The \(format.rawValue) body exceeds the draft body limit of \(AppendDraftTool.maxBodyOctets) octets")
+        }
         switch format {
         case .plain:
             return plainRendering(body)
         case .markdown:
-            let rendered = try IMAPMIMEDraftBody.markdown(body)
+            let rendered = try markdownParser(body)
             return RenderedBody(plain: rendered.plain, html: htmlDocument(rendered.html))
         case .html:
             let plain = IMAPMIMEDraftBody.plainAlternative(body)
@@ -171,13 +179,26 @@ enum DirectDraft {
     /// outside a CRLF pair, and no line longer than `maxLineOctets` with its LF or CRLF ending
     /// excluded (#477 verify).
     static func isSevenBitSafe(_ content: String) -> Bool {
-        let bytes = Array(content.utf8)
-        for (i, b) in bytes.enumerated() {
-            if b >= 0x80 || b == 0x00 { return false }
-            if b == 0x0D, i + 1 >= bytes.count || bytes[i + 1] != 0x0A { return false }
+        // One pass over the UTF-8 view, without copying it (#477 verify round 3).
+        var lineLength = 0
+        var pendingCR = false
+        for b in content.utf8 {
+            if pendingCR {
+                guard b == 0x0A else { return false }   // a carriage return not followed by a line feed
+                pendingCR = false
+                lineLength = 0
+                continue
+            }
+            switch b {
+            case 0x0A: lineLength = 0
+            case 0x0D: pendingCR = true
+            case 0x00, 0x80...: return false
+            default:
+                lineLength += 1
+                if lineLength > maxLineOctets { return false }
+            }
         }
-        return !bytes.split(separator: 0x0A, omittingEmptySubsequences: false)
-            .contains { line in (line.last == 0x0D ? line.count - 1 : line.count) > maxLineOctets }
+        return !pendingCR
     }
 
     struct Message {

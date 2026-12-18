@@ -167,7 +167,8 @@ struct DirectDraftPath {
     }
 
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
-    /// attempt (when enabled) and, unless it created the draft, the GUI path,
+    /// attempt (when enabled) and, unless it created the draft, the GUI path for a plain call
+    /// (a markdown or html call fails instead, #477),
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
     static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain,
                             direct: () async -> Outcome,

@@ -71,8 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not create the draft the call fails with the reason and the alternatives,
   and never takes the GUI path; without the variable, `markdown` and `html` are
   refused there as before. `transport: "imap"` is unaffected by the variable.
-  The stricter `7bit` rule below also encodes a `plain` body holding a NUL or a
-  bare carriage return as quoted-printable. The renderer is a default taken in
+  The stricter `7bit` rule below applies to the rendered parts, so the HTML part
+  of a `plain` body holding a NUL or a bare carriage return is quoted-printable.
+  A `markdown` or `html` body longer than the draft body limit is refused before
+  any parser sees it. The renderer is a default taken in
   an unattended run, pending the maintainer's choice among three options on #477.
   Heading and list markers stay as literal text. A part is `7bit` only when it is
   ASCII with no NUL, no carriage return outside a CRLF pair and no line over 998
