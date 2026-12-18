@@ -193,7 +193,7 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertEqual(outcome.timingCode, "not_attempted:displayNameControlCharacter")
     }
 
-    // spec-example: message-composition / a bcc call with an attachment names the attachment reason
+    // spec-example: message-composition / a Bcc call with an attachment names the attachment reason
     func testABccCallWithAnAttachmentNamesTheAttachmentReason() {
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .plain, to: ["a@example.invalid"], cc: [],
                                                bcc: ["b@example.invalid"], attachments: ["/tmp/x.pdf"], subject: "S",
