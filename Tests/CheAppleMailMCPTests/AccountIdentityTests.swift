@@ -40,6 +40,75 @@ private actor IdentityLoader {
 }
 
 final class AccountIdentityTests: XCTestCase {
+    // spectra-scenario: mail-access-policy / Cold and expired cache
+    // spectra-scenario: mail-access-policy / Cold and expired cache / Cache lifetime boundary
+    func testCachedLookupHonorsTheExactLifetimeWithoutStartingRefresh() async throws {
+        let clock = IdentityClock(), loader = IdentityLoader(try identitySnapshot())
+        let cache = AccountIdentityCache(clock: { clock.now() }, loader: { try await loader.load() })
+        let cold = await cache.cachedLookup()
+        XCTAssertNil(cold.snapshot)
+        let native = await cache.get(forceRefresh: true)
+        XCTAssertNotNil(native.snapshot)
+        clock.advance(299)
+        let fresh = await cache.cachedLookup()
+        XCTAssertEqual(fresh.snapshot, native.snapshot)
+        XCTAssertEqual(fresh.ageSeconds, 299)
+        XCTAssertEqual(ExportAccountIdentity(lookup: fresh, sqliteAccounts: []).source, "mail_account_cache")
+        for age in [300, 301] {
+            clock.advance(1)
+            let expired = await cache.cachedLookup()
+            XCTAssertNil(expired.snapshot, "age \(age)")
+            XCTAssertNil(expired.ageSeconds, "age \(age)")
+            XCTAssertEqual(ExportAccountIdentity(lookup: expired, sqliteAccounts: []).source,
+                           "sqlite_primary_fallback", "age \(age)")
+        }
+        let calls = await loader.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    func testCachedLookupNeitherJoinsARefreshNorRevivesInvalidatedAddresses() async throws {
+        let loader = IdentityLoader(try identitySnapshot())
+        let cache = AccountIdentityCache(loader: { try await loader.load() })
+        _ = await cache.get(forceRefresh: true)
+        await loader.configure(snapshot: try identitySnapshot(["new@example.test"]), blocked: true)
+        let refresh = Task { await cache.get(forceRefresh: true) }
+        try await eventually { await loader.calls == 2 }
+        // Joining this blocked flight would outlive the one-second test deadline.
+        let complete = expectation(description: "read-only lookup returns while the refresh is blocked")
+        let read = Task {
+            let result = await cache.cachedLookup()
+            complete.fulfill()
+            return result
+        }
+        await fulfillment(of: [complete], timeout: 1)
+        await loader.release()
+        let during = await read.value
+        XCTAssertNil(during.snapshot)
+        let updated = await refresh.value
+        let next = await cache.cachedLookup()
+        XCTAssertEqual(updated.snapshot?.ownAddresses, ["new@example.test"])
+        XCTAssertEqual(next.snapshot, updated.snapshot)
+        let calls = await loader.calls
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testCancelledRefreshWaiterLeavesTheReadOnlyCacheEmptyUntilTheLoaderFinishes() async throws {
+        let loader = IdentityLoader(try identitySnapshot())
+        await loader.configure(blocked: true)
+        let cache = AccountIdentityCache(loader: { try await loader.load() })
+        let waiting = Task { await cache.get(forceRefresh: true) }
+        try await eventually { await loader.calls == 1 }
+        waiting.cancel()
+        let cancelled = await waiting.value
+        XCTAssertNil(cancelled.snapshot)
+        let during = await cache.cachedLookup()
+        await loader.release()
+        XCTAssertNil(during.snapshot)
+        try await eventually { await cache.cachedLookup().snapshot?.complete == true }
+        let calls = await loader.calls
+        XCTAssertEqual(calls, 1)
+    }
+
     private func eventually(_ condition: () async -> Bool) async throws {
         let end = ProcessInfo.processInfo.systemUptime + 1
         while ProcessInfo.processInfo.systemUptime < end {
@@ -159,6 +228,23 @@ final class AccountIdentityTests: XCTestCase {
         try await eventually { await loader.calls == 1 }
         await loader.release()
         for task in tasks { let result = await task.value; XCTAssertNotNil(result.snapshot) }
+        let calls = await loader.calls
+        XCTAssertEqual(calls, 1)
+    }
+
+    // spectra-scenario: mail-access-policy / Explicit refresh
+    func testTwoExplicitRefreshesShareTheOutstandingLoadAndItsTimeout() async throws {
+        let loader = IdentityLoader(try identitySnapshot())
+        await loader.configure(blocked: true)
+        let cache = AccountIdentityCache(waitTimeout: 0.1, loader: { try await loader.load() })
+        let first = Task { await cache.get(forceRefresh: true) }
+        try await eventually { await loader.calls == 1 }
+        let second = await cache.get(forceRefresh: true)
+        let original = await first.value
+        await loader.release()
+        XCTAssertNil(original.snapshot)
+        XCTAssertNil(second.snapshot)
+        try await eventually { await cache.get().snapshot?.complete == true }
         let calls = await loader.calls
         XCTAssertEqual(calls, 1)
     }

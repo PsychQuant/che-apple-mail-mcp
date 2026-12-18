@@ -97,6 +97,7 @@ final class SpecialMailboxesScriptBuilderTests: XCTestCase {
 
     // MARK: - Builder: try guards (per-container AND per-child)
 
+    // spectra-scenario: special-mailbox-resolution / Unresolvable child mailbox is skipped, not fatal
     func testContainerAndPerChildTryGuards() {
         let script = buildSpecialMailboxNamesScript(accountId: "UUID-A", accountName: "Google")
         // An absent unified container or an account-less child must be non-fatal (D3):

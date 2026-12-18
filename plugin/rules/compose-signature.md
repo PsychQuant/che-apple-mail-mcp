@@ -1,6 +1,8 @@
 # 新建郵件與草稿的簽名（mail#322）
 
-適用 compose_email／create_draft／update_draft 的新建／取代部分；不改 reply/forward。
+`create_draft` 若明確指定 `transport: "imap"`，請省略 `signature` 或指定 `{"mode":"none"}`。此模式不套用 Mail 簽名，也不操作撰寫視窗。
+
+以下規則適用於透過 Mail 新建或取代草稿的 `compose_email`、`create_draft` 和 `update_draft`。
 
 - 工具不會把 list_signatures/get_signature 內容自動拼到 body，也不會猜測刪掉 body 尾端的手寫署名。
 - signature 參數是物件：`{"mode":"mail_default"}`（省略時）、`{"mode":"none"}`、`{"mode":"named","name":"Professional"}`。不要用同一字串混淆模式與真的簽名名稱。

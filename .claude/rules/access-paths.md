@@ -48,7 +48,7 @@
   - `open_mailto`：只開出撰寫視窗，存檔與寄出由使用者自己做。
   - `compose_email` 與 `create_draft` 的第一步也是 Path 3（開出視窗），之後的操作是 Path 2。
 - **Path 4**
-  - `send_draft`、`append_draft`（`direct-transport.md`）。
+  - `send_draft`、`append_draft`，以及明確傳入 `transport: "imap"` 的 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email`、`delete_email`（`direct-transport.md`）。
 
 一個工具可以依序用到不只一條路徑。描述時把每一步各自標出來，例如「Path 3 開視窗，Path 2 貼上內文」，
 不要只標其中一條。
@@ -114,6 +114,17 @@ Path 2 的每一步都要讀回比對，失敗時取消並還原畫面；它的�
 而且要先確認使用者沒有在操作 Mail。新寫的 Path 2 流程另守兩條（#763，2026-11-27 實測後訂）：
 不送鍵盤事件（按鍵會送到有焦點的視窗，不一定是目標），以及 Mail 開著撰寫視窗或其他不相干的視窗時
 事前具名拒絕。既有的寫信流程靠貼上與按鍵運作，不在這兩條的範圍內。
+
+## 存取策略與 Path 4 的狀態變更（#777）
+
+純 Swift 地址解析、長度計算、本工具的設定與診斷不另編號。使用者提供的 `mailbox-roles.json` 只限定 Path 0 查詢，不能當作伺服器操作的授權，也不能當成 Mail 已核實的特殊匣證據。
+
+- `CHE_MAIL_APP_ACCESS=never` 禁止 Path 1、2、3。遇到缺少資料、角色衝突或條件無法判定的情況，應說明原因，避免把無法確認說成查無結果。
+- 在 Path 0 讀取身分、Path 4 更新狀態時，要核對帳號、完整信箱、UID、UIDVALIDITY 和唯一 Message-ID。只有兩種旗標工具可以藉由明確提供的完整伺服器草稿收據取代本機定位，仍須核實草稿匣及草稿旗標。禁止把本機列號當作 UID。
+- 已讀、旗標等現有郵件狀態不可直接修改 SQLite。證據見 [本機寫入實驗](../../docs/path0-write-evidence.md)。尚未證明能處理同步、衝突和還原的寫入不得由另一種操作的成功類推。
+- 每項工具在 `MailToolRoute` 中恰有一種分類。可選用兩個寫入路徑的工具要保留原預設，遇到未支援或拼錯的選擇時必須在執行前拒絕。結果不明時不重試，也不交給別的路徑重做。
+
+- 智慧型信箱：`list_smart_mailbox_messages` 先用 `mailbox-roles.json` 設定的垃圾郵件、垃圾桶與寄件備份信箱，缺的角色才以 Path 1 問 Mail；`never` 下不問，缺角色就回 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`。`create_smart_mailbox`、`update_smart_mailbox` 只有 Path 2a，`never` 下回 `MAIL_APP_DISABLED`。
 
 ## 為什麼
 

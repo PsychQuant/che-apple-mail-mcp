@@ -8,9 +8,11 @@ Resolution contract for macOS Mail special mailboxes (drafts / sent / trash / ju
 
 ### Requirement: Per-account special-mailbox name resolution
 
-The `get_special_mailboxes` tool SHALL accept optional `account_id` and `account_name` parameters. When neither is supplied, it SHALL return the application-level unified special-mailbox names unchanged. When an account selector is supplied, it SHALL return that account's per-account special-mailbox real (localized / provider) names — inbox, drafts, sent, trash, and junk — resolved via the unified special mailbox's per-account child mailboxes (`inbox` resolution was deferred until a live multi-account check confirmed `every mailbox of inbox` exposes per-account children; the 2026-07-14 check (#249) confirmed it on 7/7 accounts, including a localized Exchange inbox name).
+The `get_special_mailboxes` tool SHALL accept optional `account_id` and `account_name` parameters. A user-supplied mapping verified by local-mail-readers SHALL take precedence for that account and report only its configured, verified rows with `source: "configured"`. A failed proof of a configured path SHALL stop the call. If native access is prohibited and no mapping resolves the requested roles, the tool SHALL report local data unavailable.
 
-Special-mailbox names are Mail's AppleScript-model metadata; resolution SHALL be AppleScript-based (not the SQLite Envelope Index).
+The following native behavior and scenarios apply in auto mode without an applicable configured read scope. When neither selector is supplied, it SHALL return the application-level unified special-mailbox names unchanged. When an account selector is supplied, it SHALL return that account's per-account special-mailbox real (localized / provider) names — inbox, drafts, sent, trash, and junk — resolved via the unified special mailbox's per-account child mailboxes (`inbox` resolution was deferred until a live multi-account check confirmed `every mailbox of inbox` exposes per-account children; the 2026-07-14 check (#249) confirmed it on 7/7 accounts, including a localized Exchange inbox name).
+
+Native special-mailbox names are Mail's AppleScript-model metadata. Native resolution SHALL use AppleScript. A directory name or a configured read scope SHALL NOT serve as a native role proof.
 
 #### Scenario: No account selector returns unified names unchanged
 
@@ -65,3 +67,81 @@ Special-mailbox names are Mail's AppleScript-model metadata; resolution SHALL be
 
 - **WHEN** an account selector is supplied
 - **THEN** the per-account result SHALL NOT include a per-account `outbox` (the outbox is an application-level transient send queue with no per-account child)
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->

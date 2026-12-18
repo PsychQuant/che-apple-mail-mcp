@@ -28,12 +28,21 @@ actor AccountIdentityCache {
         self.loader = loader
     }
 
+    /// A regular export must never start a Mail request or wait for another
+    /// caller's request. In particular, do not use an invalidated snapshot.
+    func cachedLookup() -> AccountIdentityLookup {
+        freshSnapshot(at: clock()) ?? .unavailable("no current account identity snapshot")
+    }
+
+    private func freshSnapshot(at now: TimeInterval) -> AccountIdentityLookup? {
+        guard let cached, now - loadedAt < ttl else { return nil }
+        return AccountIdentityLookup(snapshot: cached, ageSeconds: Int(max(0, now - loadedAt)), error: nil)
+    }
+
     func get(forceRefresh: Bool = false) async -> AccountIdentityLookup {
         if Task.isCancelled { return .unavailable("account identity request cancelled") }
         let now = clock()
-        if !forceRefresh, let cached, now - loadedAt < ttl {
-            return AccountIdentityLookup(snapshot: cached, ageSeconds: Int(max(0, now - loadedAt)), error: nil)
-        }
+        if !forceRefresh, let hit = freshSnapshot(at: now) { return hit }
         if flightID == nil {
             if !forceRefresh, now < retryAfter { return .unavailable(lastError) }
             startRefresh()

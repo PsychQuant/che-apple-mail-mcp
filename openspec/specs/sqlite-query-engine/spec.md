@@ -19,6 +19,12 @@ A failure to open the Envelope Index SHALL NOT be final for the process. The sys
 - **WHEN** the MCP server initializes and the Envelope Index database is accessible
 - **THEN** the system opens a read-only SQLite connection in serialized mode with a busy timeout, ready to serve queries from concurrent request handlers
 
+##### Example: An independent local read
+
+- **GIVEN** the injected index contains one mailbox with an unread count of 7
+- **WHEN** a `never` server starts and handles `get_unread_count` without filters
+- **THEN** it reports 7 without invoking a script or requesting a sync
+
 #### Scenario: Concurrent read tools share the connection safely
 
 - **WHEN** two or more read tools (for example `get_special_mailboxes`, `search_emails`, `list_mailboxes`) run at the same time against the same server process
@@ -29,10 +35,16 @@ A failure to open the Envelope Index SHALL NOT be final for the process. The sys
 - **WHEN** the MCP server attempts to open the Envelope Index and the file does not exist or access is denied
 - **THEN** the system returns an error indicating Full Disk Access permission is required for the terminal application
 
+##### Example: Missing test index
+
+- **GIVEN** the index path points to a missing file in a temporary directory
+- **WHEN** the server in `never` handles `get_unread_count` without filters
+- **THEN** it reports `LOCAL_DATA_UNAVAILABLE` with Full Disk Access guidance, and the index file remains absent
+
 #### Scenario: Index unavailable at startup becomes available later
 
 - **WHEN** the Envelope Index cannot be opened when the MCP server starts, and can be opened 30 or more seconds later
-- **THEN** the first read tool that runs after that moment opens the reader, takes the SQLite fast path, and logs that the reader recovered; read tools before that moment used the AppleScript fallback
+- **THEN** the first read tool that needs the index after that moment opens the reader, takes the SQLite fast path, and logs that the reader recovered. During the outage only tools with an existing Mail fallback in the `auto` policy can use that fallback. In `never` the server SHALL NOT invoke Mail.
 
 #### Scenario: A repeated identical failure is logged once
 
@@ -51,283 +63,34 @@ A failure to open the Envelope Index SHALL NOT be final for the process. The sys
 
 
 <!-- @trace
-source: sqlite-search-engine
-updated: 2026-04-01
+source: path0-first-mail-access
+updated: 2026-12-14
 code:
-  - .remember/logs/autonomous/save-000640.log
-  - .remember/logs/autonomous/save-053348.log
-  - .remember/logs/autonomous/save-002310.log
-  - .remember/logs/autonomous/save-002351.log
-  - .remember/logs/autonomous/save-001649.log
-  - .remember/logs/autonomous/save-053413.log
-  - .remember/logs/autonomous/save-002438.log
-  - .remember/logs/autonomous/save-053450.log
-  - .remember/logs/autonomous/save-002236.log
-  - .remember/logs/autonomous/save-053342.log
-  - .remember/tmp/save-session.pid
-  - .remember/logs/autonomous/save-000421.log
-  - .remember/logs/autonomous/save-000520.log
-  - Tests/MailSQLiteTests/EmlxFormatTests.swift
-  - .remember/logs/autonomous/save-053405.log
-  - .agents/skills/spectra-ingest/SKILL.md
-  - .remember/logs/autonomous/save-053523.log
-  - logs/mcptools/debug/debug-report-20260316-001500.md
-  - .remember/logs/autonomous/save-001229.log
-  - Tests/MailSQLiteTests/SearchTests.swift
-  - .remember/logs/autonomous/save-002340.log
-  - .remember/logs/autonomous/save-001250.log
-  - .remember/logs/autonomous/save-002328.log
-  - .remember/logs/autonomous/save-003320.log
-  - .remember/logs/autonomous/save-003259.log
-  - .remember/logs/autonomous/save-001939.log
-  - .remember/logs/autonomous/save-001502.log
-  - .agents/skills/spectra-ask/SKILL.md
-  - .remember/logs/autonomous/save-002847.log
-  - .remember/logs/autonomous/save-001309.log
-  - .remember/logs/autonomous/save-002345.log
-  - .remember/logs/autonomous/save-001425.log
-  - .remember/logs/autonomous/save-053406.log
-  - .remember/logs/autonomous/save-001555.log
-  - .remember/logs/autonomous/save-001418.log
-  - .remember/logs/autonomous/save-002232.log
-  - .remember/logs/autonomous/save-001455.log
-  - .remember/logs/autonomous/save-001834.log
-  - Tests/MailSQLiteTests/MailboxURLTests.swift
-  - .remember/logs/autonomous/save-001432.log
-  - .remember/logs/autonomous/save-053728.log
-  - .remember/logs/autonomous/save-005259.log
-  - .remember/logs/autonomous/save-001901.log
-  - .remember/logs/autonomous/save-001543.log
-  - .remember/logs/autonomous/save-001304.log
-  - .remember/logs/autonomous/save-002244.log
-  - .remember/logs/autonomous/save-053218.log
-  - .remember/logs/autonomous/save-053433.log
-  - .remember/logs/autonomous/save-054753.log
-  - Sources/MailSQLite/RFC822Parser.swift
-  - .remember/logs/autonomous/save-053416.log
-  - .remember/logs/autonomous/save-003428.log
-  - .remember/logs/autonomous/save-053341.log
-  - .remember/logs/autonomous/save-000627.log
-  - .remember/logs/autonomous/save-002359.log
-  - .remember/logs/autonomous/save-002229.log
-  - .remember/logs/autonomous/save-053445.log
-  - Sources/MailSQLite/SearchResult.swift
-  - .remember/logs/autonomous/save-005355.log
-  - .remember/logs/autonomous/save-003351.log
-  - .remember/logs/autonomous/save-001029.log
-  - Tests/MailSQLiteTests/EmailContentTests.swift
-  - .remember/logs/autonomous/save-000614.log
-  - .remember/logs/autonomous/save-002046.log
-  - .remember/logs/autonomous/save-002713.log
-  - .remember/logs/autonomous/save-001534.log
-  - .remember/logs/autonomous/save-053517.log
-  - Tests/MailSQLiteTests/HeaderParserTests.swift
-  - .remember/logs/autonomous/save-001520.log
-  - .remember/logs/autonomous/save-002612.log
-  - .remember/logs/autonomous/save-003306.log
-  - .remember/logs/autonomous/save-053441.log
-  - .remember/logs/autonomous/save-001622.log
-  - .remember/logs/autonomous/save-000601.log
-  - .remember/logs/autonomous/save-001311.log
-  - .remember/logs/autonomous/save-053736.log
-  - .remember/logs/autonomous/save-001725.log
-  - Tests/MailSQLiteTests/BatchOperationTests.swift
-  - .remember/logs/autonomous/save-053259.log
-  - .remember/logs/autonomous/save-053332.log
-  - .remember/logs/autonomous/save-001804.log
-  - .remember/logs/autonomous/save-001337.log
-  - .remember/logs/autonomous/save-054754.log
-  - .remember/logs/autonomous/save-053415.log
-  - .remember/logs/autonomous/save-053457.log
-  - .remember/logs/autonomous/save-000442.log
-  - .remember/logs/autonomous/save-003252.log
-  - .remember/logs/autonomous/save-002558.log
-  - .remember/logs/autonomous/save-053715.log
-  - .remember/logs/autonomous/save-005655.log
-  - .remember/logs/autonomous/save-003502.log
-  - .remember/logs/autonomous/save-002645.log
-  - .remember/logs/autonomous/save-000528.log
-  - Sources/MailSQLite/MailSQLiteError.swift
-  - .remember/logs/autonomous/save-002400.log
-  - .remember/logs/autonomous/save-001315.log
-  - .remember/logs/autonomous/save-005635.log
-  - .remember/logs/autonomous/save-002003.log
-  - .remember/logs/autonomous/save-053512.log
-  - .remember/logs/autonomous/save-003407.log
-  - .remember/logs/autonomous/save-002235.log
-  - .remember/logs/autonomous/save-002941.log
-  - .remember/logs/autonomous/save-001451.log
-  - .remember/logs/autonomous/save-053550.log
-  - .remember/logs/autonomous/save-001828.log
-  - .remember/logs/autonomous/save-000536.log
-  - .remember/logs/autonomous/save-000602.log
-  - Sources/MailSQLite/BatchValidator.swift
-  - .remember/logs/autonomous/save-053409.log
-  - .remember/logs/autonomous/save-005354.log
-  - .remember/logs/autonomous/save-002420.log
-  - .remember/logs/autonomous/save-053354.log
-  - .remember/logs/autonomous/save-053157.log
-  - Tests/MailSQLiteTests/EmlxPathTests.swift
-  - .remember/logs/autonomous/save-053249.log
-  - .remember/logs/autonomous/save-005601.log
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - README_zh-TW.md
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - mcpb/manifest.json
   - Sources/CheAppleMailMCP/Server.swift
-  - .remember/logs/autonomous/save-053350.log
-  - .remember/logs/autonomous/save-000429.log
-  - .agents/skills/spectra-propose/SKILL.md
-  - .remember/logs/autonomous/save-002658.log
-  - .remember/logs/autonomous/save-053355.log
-  - .agents/skills/spectra-archive/SKILL.md
-  - .remember/logs/autonomous/save-003020.log
-  - .remember/logs/autonomous/save-001908.log
-  - .remember/logs/autonomous/save-000834.log
-  - .remember/logs/autonomous/save-053611.log
-  - .remember/logs/autonomous/save-002228.log
-  - .remember/logs/autonomous/save-002039.log
-  - .remember/logs/autonomous/save-053338.log
-  - .remember/logs/autonomous/save-002118.log
-  - .remember/logs/autonomous/save-001019.log
-  - .agents/skills/spectra-apply/SKILL.md
-  - Tests/MailSQLiteTests/FallbackTests.swift
-  - .remember/logs/autonomous/save-000420.log
-  - .remember/logs/autonomous/save-002030.log
-  - .remember/logs/autonomous/save-053424.log
-  - .remember/logs/autonomous/save-000427.log
-  - Sources/MailSQLite/EmlxFormat.swift
-  - .remember/logs/autonomous/save-001627.log
-  - .remember/logs/autonomous/save-001928.log
-  - .remember/logs/autonomous/save-005252.log
-  - Tests/MailSQLiteTests/BatchEmptyTests.swift
-  - .remember/logs/autonomous/save-001001.log
-  - Tests/MailSQLiteTests/SearchIntegrationTests.swift
-  - .remember/logs/autonomous/save-053220.log
-  - .remember/logs/autonomous/save-001024.log
-  - .remember/logs/autonomous/save-001119.log
-  - .remember/logs/autonomous/save-002620.log
-  - .remember/logs/autonomous/save-003509.log
-  - .agents/skills/spectra-debug/SKILL.md
-  - .remember/logs/autonomous/save-001921.log
-  - .remember/logs/autonomous/save-053650.log
-  - Sources/MailSQLite/MIMEParser.swift
-  - .remember/logs/autonomous/save-003455.log
-  - .remember/logs/autonomous/save-003102.log
-  - .remember/logs/autonomous/save-053700.log
-  - .remember/logs/autonomous/save-053422.log
-  - AGENTS.md
-  - .remember/logs/autonomous/save-002706.log
-  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
-  - .remember/logs/autonomous/save-000458.log
-  - .remember/logs/autonomous/save-054747.log
-  - .remember/logs/autonomous/save-001234.log
-  - .remember/logs/autonomous/save-000547.log
-  - .remember/logs/autonomous/save-005611.log
-  - .remember/logs/autonomous/save-005626.log
-  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
-  - Sources/MailSQLite/MailboxURL.swift
-  - .remember/logs/autonomous/save-003313.log
-  - .remember/logs/autonomous/save-001159.log
-  - .remember/logs/autonomous/save-000923.log
-  - .remember/logs/autonomous/save-003120.log
-  - .remember/logs/autonomous/save-001414.log
-  - .remember/logs/autonomous/save-053404.log
-  - .remember/logs/autonomous/save-001352.log
-  - .remember/logs/autonomous/save-000508.log
-  - .remember/logs/autonomous/save-001655.log
-  - .remember/logs/autonomous/save-002300.log
-  - .remember/logs/autonomous/save-000409.log
-  - .remember/logs/autonomous/save-000705.log
-  - .remember/logs/autonomous/save-001732.log
-  - .remember/logs/autonomous/save-002447.log
-  - .remember/logs/autonomous/save-003524.log
-  - .remember/logs/autonomous/save-003445.log
-  - .remember/logs/autonomous/save-001747.log
-  - .remember/logs/autonomous/save-053401.log
-  - .remember/logs/autonomous/save-000535.log
-  - .remember/logs/autonomous/save-000634.log
-  - .remember/logs/autonomous/save-003335.log
-  - Tests/MailSQLiteTests/BatchPartialFailureTests.swift
-  - .remember/logs/autonomous/save-002414.log
-  - .remember/logs/autonomous/save-002133.log
-  - .remember/logs/autonomous/save-001133.log
-  - .remember/logs/autonomous/save-000434.log
-  - .remember/logs/autonomous/save-053234.log
-  - .remember/logs/autonomous/save-053426.log
-  - .remember/logs/autonomous/save-001550.log
-  - .remember/logs/autonomous/save-002426.log
-  - .remember/logs/autonomous/save-000613.log
-  - .remember/logs/autonomous/save-002152.log
-  - .remember/logs/autonomous/save-002737.log
-  - .remember/logs/autonomous/save-053707.log
-  - .remember/logs/autonomous/save-001336.log
-  - .remember/logs/autonomous/save-005400.log
-  - CLAUDE.md
-  - .remember/logs/autonomous/save-000410.log
-  - .remember/logs/autonomous/save-000527.log
-  - .remember/logs/autonomous/save-001218.log
-  - .remember/logs/autonomous/save-001223.log
-  - .remember/logs/autonomous/save-001847.log
-  - .remember/logs/autonomous/save-001755.log
-  - .remember/logs/autonomous/save-000545.log
-  - .remember/logs/autonomous/save-002729.log
-  - .remember/logs/autonomous/save-002322.log
-  - .remember/logs/autonomous/save-003010.log
-  - .remember/logs/autonomous/save-002125.log
-  - .remember/logs/autonomous/save-002224.log
-  - .remember/logs/autonomous/save-053434.log
-  - Package.swift
-  - .remember/logs/autonomous/save-001812.log
-  - Sources/MailSQLite/EmlxParser.swift
-  - .remember/logs/autonomous/save-002933.log
-  - .remember/logs/autonomous/save-000440.log
-  - .remember/logs/autonomous/save-005711.log
-  - .remember/logs/autonomous/save-003247.log
-  - .remember/logs/autonomous/save-000459.log
-  - .remember/logs/autonomous/save-000518.log
-  - .remember/logs/autonomous/save-001508.log
-  - .remember/logs/autonomous/save-003038.log
-  - .remember/logs/autonomous/save-002249.log
-  - .remember/logs/autonomous/save-002522.log
-  - .remember/logs/autonomous/save-053356.log
-  - .remember/logs/autonomous/save-001610.log
-  - .remember/logs/autonomous/save-001212.log
-  - .remember/logs/autonomous/save-001949.log
-  - .remember/logs/autonomous/save-002951.log
-  - .remember/logs/autonomous/save-053410.log
-  - .remember/logs/autonomous/save-002334.log
-  - .remember/logs/autonomous/save-002830.log
-  - .remember/logs/autonomous/save-002256.log
-  - .remember/logs/autonomous/save-005610.log
-  - .remember/logs/autonomous/save-003532.log
-  - .remember/logs/autonomous/save-001853.log
-  - .remember/logs/autonomous/save-001603.log
-  - .remember/logs/autonomous/save-000652.log
-  - .remember/logs/autonomous/save-054739.log
-  - .remember/logs/autonomous/save-053400.log
-  - .remember/logs/autonomous/save-003045.log
-  - .remember/logs/autonomous/save-005705.log
-  - .remember/logs/autonomous/save-002914.log
-  - .remember/logs/autonomous/save-053331.log
-  - .remember/logs/autonomous/save-053208.log
-  - Sources/MailSQLite/EmailContent.swift
-  - .remember/logs/autonomous/save-002408.log
-  - .agents/skills/spectra-audit/SKILL.md
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - README.md
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
   - Sources/MailSQLite/EnvelopeIndexReader.swift
-  - .remember/logs/autonomous/save-002501.log
-  - .remember/logs/autonomous/save-053357.log
-  - .remember/logs/autonomous/save-053557.log
-  - .remember/logs/autonomous/save-001636.log
-  - Tests/MailSQLiteTests/MIMEParserTests.swift
-  - .remember/logs/autonomous/save-000841.log
-  - .remember/logs/autonomous/save-003109.log
-  - .spectra.yaml
-  - .remember/logs/autonomous/save-000456.log
-  - .remember/logs/autonomous/save-000510.log
-  - .remember/logs/autonomous/save-053639.log
-  - .remember/logs/autonomous/save-001205.log
-  - .remember/logs/autonomous/save-001320.log
-  - .remember/logs/autonomous/save-001151.log
-  - .remember/logs/autonomous/save-001709.log
-  - .remember/logs/autonomous/save-002837.log
-  - .agents/skills/spectra-discuss/SKILL.md
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - CHANGELOG.md
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
 -->
 
 ---
@@ -2163,26 +1926,71 @@ code:
 ---
 ### Requirement: List accounts via filesystem
 
-The system SHALL provide account listing by scanning `~/Library/Mail/V10/` for UUID-formatted subdirectories and reading `AccountsMap.plist` for account details. The system SHALL NOT use AppleScript for listing accounts.
+By default `list_accounts` SHALL enumerate UUID-named directories in `~/Library/Mail/V10/` and resolve account names from `MailData/Signatures/AccountsMap.plist` without requiring an open Envelope Index. It SHALL distinguish an unreadable directory from a successful scan with no accounts. A file or symbolic link with a UUID name SHALL NOT count as an account directory. Injected test storage and mappings SHALL replace the production sources.
+
+For local rows the server SHALL keep `id` and `uuid` equal to the directory UUID, use the resolved primary address as `name`, `display_name`, `user_name` and the sole `email_addresses` entry when known, and report `account_source: "local"`, `identity_complete: false`, and JSON null for `enabled`. For a missing or opaque mapping it SHALL use the UUID as both names, an empty `user_name` and an empty address list. It SHALL NOT disclose an opaque account URL as a local address. The local row returned by `get_account_info` SHALL follow the same field semantics.
+
+In `auto`, if scanning fails or any local row lacks a primary address, the default listing SHALL try the existing native listing once. It SHALL return native rows annotated with `account_source: "mail"` on success. If native listing fails, it SHALL retain the local results from a successful scan or report an error if neither source succeeded. In `never` the default listing SHALL use local results only and report `LOCAL_DATA_UNAVAILABLE` for a failed scan. The server SHALL accept an optional boolean `include_configured`, default false. True in `auto` SHALL require the native listing and propagate its failure. True in `never` SHALL fail with `MAIL_APP_DISABLED`. An explicitly supplied non-boolean SHALL fail before requesting account data.
 
 #### Scenario: List all accounts
 
-- **WHEN** `list_accounts` is called
-- **THEN** the system returns an array of accounts, each containing `name` (email address from AccountsMap.plist) and the UUID, derived entirely from filesystem scanning
+- **WHEN** `list_accounts` is called with default arguments, the account directories all have mapped addresses, and the index is unavailable
+- **THEN** the system returns the locally derived array with UUIDs and primary addresses without requesting Mail or connecting to a server
+
+##### Example: One mapped account
+
+- **GIVEN** directory `11111111-1111-4111-8111-111111111111` has mapped address `owner@example.invalid`
+- **WHEN** the caller requests the default list
+- **THEN** the only row has that UUID as `id`, name `owner@example.invalid`, `enabled: null`, `account_source: "local"` and `identity_complete: false`
+
+#### Scenario: Missing address in the local mapping
+
+- **WHEN** an opaque Exchange account is present and `auto` cannot fetch the native listing
+- **THEN** the result keeps that account's UUID and empty addresses without asserting an enabled state
+- **AND** the same scan in `never` returns the local rows without any native attempt
+
+#### Scenario: Configured aliases or enabled state requested
+
+- **WHEN** the caller specifies `include_configured: true` in `auto`
+- **THEN** the server returns the native list with configured addresses and boolean enabled state or reports the native failure
+- **AND** in `never` the call is refused before dispatch
+
+#### Scenario: Empty directory and inaccessible directory
+
+- **WHEN** the directory is readable but has no account directories
+- **THEN** default listing returns an empty array without asking Mail
+- **AND** an unreadable directory in `never` produces a named error instead of an empty array
 
 
 <!-- @trace
-source: filesystem-only-reads
-updated: 2026-04-02
+source: path0-first-mail-access
+updated: 2026-12-14
 code:
-  - Tests/MailSQLiteTests/FilesystemQueryTests.swift
-  - Sources/MailSQLite/EmlxParser.swift
-  - Tests/MailSQLiteTests/StartupTests.swift
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - README_zh-TW.md
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - mcpb/manifest.json
   - Sources/CheAppleMailMCP/Server.swift
-  - Sources/MailSQLite/AccountMapper.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - README.md
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
   - Sources/MailSQLite/EnvelopeIndexReader.swift
-  - Tests/MailSQLiteTests/AccountMapperTests.swift
-  - Tests/MailSQLiteTests/EmlxReadersTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - CHANGELOG.md
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
 -->
 
 ---
@@ -2573,3 +2381,38 @@ A row SHALL never be dropped, and its other fields SHALL not change, because its
 - **GIVEN** a message whose header block ends after about 140 bytes with `\n\n`, `\r\n\n` or `\r\n\r\n`, followed by 400,000 bytes of body
 - **WHEN** it is read in 64-byte chunks
 - **THEN** the value is returned and no more than the chunk that holds the blank line is read after the first 4,096-byte read of the file; the same holds when the blank line straddles a chunk boundary, for chunk sizes 1 to 6 and every position of the blank line in them
+
+---
+### Requirement: list_emails and get_unread_count scope the local read by account_id
+
+When `list_emails` or `get_unread_count` is given a non-empty `account_id`, the local read SHALL return only rows of the account with exactly that identifier, whatever `account_name` says and whichever accounts share that display name. The identifier SHALL be compared as written with the account part of the mailbox URL, the text between `://` and the next `/`: `%` and `_` in it SHALL NOT match other characters, another letter case is another identifier, and an identifier whose bytes hold a `/` names no account, also when a combining mark follows the slash. A mailbox whose URL has no `://`, and a mailbox of the On My Mac store (URL scheme `local` in any letter case) that carries the identifier, are not mailboxes of the account. An empty or absent `account_id` SHALL leave the scope to `account_name`, as before: the account it resolves to is matched as it was before this requirement, ASCII case folded. `list_mailboxes` follows the same two rules: an `account_id` the caller gave is compared exactly, and one the server resolved from `account_name` is matched as before. When the mailbox is not found in the account that `account_id` names, `list_emails` SHALL report that from the local read and SHALL NOT ask Mail for the same mailbox.
+
+#### Scenario: Two accounts share a display name
+
+- **WHEN** two accounts have the same display name and the call carries the `account_id` of one of them
+- **THEN** the result holds only that account's messages or unread count
+
+##### Example: Same display name, two accounts
+
+- **GIVEN** accounts `UUID-A` and `UUID-B`, both shown as `Shared`, each with an `INBOX`: `UUID-A` holds the message with subject `from A` and 3 unread, `UUID-B` holds `from B` and 5 unread
+
+| Read | `account_name` | `account_id` | Result |
+| --- | --- | --- | --- |
+| messages of `INBOX` | `Shared` | `UUID-A` | `from A` only |
+| messages of `INBOX` | `Shared` | `UUID-B` | `from B` only |
+| messages of `INBOX` | `Other name` | `UUID-B` | `from B` only |
+| unread of `INBOX` | `Shared` | `UUID-A` | 3 |
+| unread of `INBOX` | `Shared` | `UUID-B` | 5 |
+| unread, no mailbox | `Shared` | `UUID-B` | 5 |
+| messages of `INBOX` | `Shared` | `UUID-_` | no message of either account |
+| unread of `INBOX` | `Shared` | `UUID-%` | not 3, not 5 and not 8 |
+
+- **WHEN** the local read runs with the row's arguments
+- **THEN** the result is the one in the last column
+
+<!-- @trace
+source: idd-777-fix5
+updated: 2026-12-18
+code:
+  - .spectra.yaml
+-->

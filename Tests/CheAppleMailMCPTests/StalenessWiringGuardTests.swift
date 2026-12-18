@@ -34,6 +34,8 @@ final class StalenessWiringGuardTests: XCTestCase {
     /// This cannot be satisfied by a decoy string, by commented-out code, or by
     /// a guard keyed on a test seam — there is no seam, and nothing but the
     /// production path can produce the output being asserted.
+    // spectra-scenario: mail-access-policy / Version warning without a startup sync
+    // spectra-scenario: mail-access-policy / Version warning without a startup sync / A newer binary has been installed
     func testRealBinary_withDriftedSidecar_warnsOnRealStderr() throws {
         let products = try builtProductsDir()
         let server = products.appendingPathComponent("CheAppleMailMCP")
@@ -55,7 +57,7 @@ final class StalenessWiringGuardTests: XCTestCase {
 
         XCTAssertTrue(stderr.contains("stale binary"),
             "a real drifted sidecar must produce the warning through the production path. "
-            + "Empty means the wiring is gone from preflightAutomation(), the reader is "
+            + "Empty means the startup wiring is gone, the reader is "
             + "broken, or the sink is not writing.\nstderr was:\n\(stderr)")
         XCTAssertTrue(stderr.contains("99.0.0"), "must name the on-disk version")
         XCTAssertTrue(stderr.lowercased().contains("restart"), "must be actionable")
@@ -63,6 +65,7 @@ final class StalenessWiringGuardTests: XCTestCase {
 
     /// The negative half — without which the test above could pass on a server
     /// that warns unconditionally.
+    // spectra-scenario: mail-access-policy / Version warning without a startup sync
     func testRealBinary_withMatchingSidecar_staysSilent() throws {
         let products = try builtProductsDir()
         let server = products.appendingPathComponent("CheAppleMailMCP")
@@ -84,13 +87,13 @@ final class StalenessWiringGuardTests: XCTestCase {
                        "no drift → no warning. stderr was:\n\(stderr)")
     }
 
-    /// Run the server just long enough for its startup path to reach the
-    /// preflight, then terminate it and return whatever it wrote to stderr.
+    /// Even with application access disabled the local version check must run.
     /// stdin is held open briefly because the server exits as soon as stdin
     /// closes — which would race the fire-and-forget startup task.
     private func runBriefly(_ exe: URL, seconds: TimeInterval = 6) throws -> String {
         let p = Process()
         p.executableURL = exe
+        p.environment = ProcessInfo.processInfo.environment.merging(["CHE_MAIL_APP_ACCESS": "never"]) { _, new in new }
         let err = Pipe(), inp = Pipe(), out = Pipe()
         p.standardError = err; p.standardInput = inp; p.standardOutput = out
 

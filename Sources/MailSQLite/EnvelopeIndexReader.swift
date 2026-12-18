@@ -532,57 +532,58 @@ public final class EnvelopeIndexReader {
         return rev
     }
 
-    /// Build account mapping by scanning the mail storage directory
-    /// for UUID-formatted subdirectories. This is a filesystem-only
-    /// fallback that uses UUIDs as names.
-    public static func scanAccountUUIDs(
-        storagePath: String? = nil
-    ) -> [String] {
-        let basePath = storagePath ?? mailStoragePath
+    /// A readable empty directory is meaningful. Preserve errors for callers
+    /// deciding whether they need a native listing. attributesOfItem returns
+    /// the link's own type, so a UUID-named symlink never becomes an account.
+    private static func accountDirectoryIDs(at path: String) throws -> [String] {
         let fm = FileManager.default
-        guard let contents = try? fm.contentsOfDirectory(atPath: basePath) else {
-            return []
-        }
-        // Account directories are UUID-formatted (8-4-4-4-12)
-        return contents.filter { name in
-            name.count == 36
-            && name.split(separator: "-").count == 5
-            && name.allSatisfy { $0.isHexDigit || $0 == "-" }
-        }
+        return try fm.contentsOfDirectory(atPath: path).filter { name in
+            guard name.utf8.count == 36, UUID(uuidString: name) != nil else { return false }
+            let attributes = try fm.attributesOfItem(atPath: (path as NSString).appendingPathComponent(name))
+            return attributes[.type] as? FileAttributeType == .typeDirectory
+        }.sorted()
+    }
+
+    public static func scanAccountUUIDs(storagePath: String? = nil) -> [String] {
+        (try? accountDirectoryIDs(at: storagePath ?? mailStoragePath)) ?? []
     }
 
     // MARK: - Account & Mailbox Queries
 
-    /// List accounts from the filesystem (AccountsMap.plist).
-    ///
-    /// Fallback path for `list_accounts` when Mail.app is unavailable. Because
-    /// the plist has no `user_name` or `email_addresses` field, EWS accounts
-    /// resolve to UUID-as-display-name (see #9 and #11). Use the AppleScript
-    /// path in `MailController.listAccounts` as the primary resolver for
-    /// accurate EWS email addresses.
-    ///
-    /// Returns the same JSON schema as `MailController.listAccounts` so callers
-    /// can consume either path uniformly. Fields that cannot be resolved from
-    /// the filesystem (`user_name`, `email_addresses`) are empty for EWS.
-    public func listAccounts() -> [[String: Any]] {
-        let uuids = Self.scanAccountUUIDs()
-        return uuids.map { uuid in
-            let mappedName = accountName(for: uuid)
-            // Honest about filesystem-only limits: if AccountMapper could parse
-            // an email out of AccountURL (IMAP style), surface it in both `name`
-            // and `display_name`. For EWS, mappedName == uuid per #9's fallback,
-            // so user_name and email_addresses stay empty.
-            let hasEmail = mappedName.contains("@")
-            return [
-                "name": mappedName,
-                "user_name": hasEmail ? mappedName : "",
-                "id": uuid,
-                "email_addresses": hasEmail ? [mappedName] : [],
-                "display_name": mappedName,
-                "enabled": true,
-                "uuid": uuid  // legacy field, keep for backward compat
-            ]
+    /// A directory proves neither that the account is enabled nor that its
+    /// configured addresses consist solely of the one in AccountsMap.plist.
+    public struct LocalAccount: Sendable {
+        public let id: String
+        public let address: String?
+        public var name: String { address ?? id }
+
+        fileprivate init(id: String, mapped: String?) {
+            self.id = id
+            if let mapped, !mapped.contains("://"), EmailAddress.singleCanonical(mapped) == mapped.lowercased() {
+                address = mapped
+            } else {
+                address = nil
+            }
         }
+
+        public var fields: [String: Any] {
+            ["id": id, "uuid": id, "name": name, "display_name": name,
+             "user_name": address ?? "", "email_addresses": address.map { [$0] } ?? [],
+             "enabled": NSNull(), "account_source": "local", "identity_complete": false]
+        }
+    }
+
+    /// Account enumeration only needs the directory and the plist, even
+    /// while the Envelope Index is locked or unavailable.
+    public static func localAccounts(mapping: [String: String]? = nil) throws -> [LocalAccount] {
+        let ids = try accountDirectoryIDs(at: mailStoragePath)
+        let names = mapping ?? AccountMapper.buildMapping()
+        return ids.map { LocalAccount(id: $0, mapped: names[$0]) }
+    }
+
+    /// Best-effort identity evidence for exports from an open reader.
+    public func listAccounts() -> [[String: Any]] {
+        Self.scanAccountUUIDs().map { LocalAccount(id: $0, mapped: accountName(for: $0)).fields }
     }
 
     /// List mailboxes from the SQLite mailboxes table.
@@ -594,7 +595,10 @@ public final class EnvelopeIndexReader {
     /// - Throws: `MailSQLiteError.accountNotResolvable` if a non-empty
     ///   `accountName` resolves to no configured account (never silently returns
     ///   every account's mailboxes — the #202 latent bug).
-    public func listMailboxes(accountName: String? = nil, accountId: String? = nil) throws -> [[String: Any]] {
+    /// `exactAccountId`: whether `accountId` is one the caller gave (#739: compared exactly) or one
+    /// resolved from `accountName` (matched as before).
+    public func listMailboxes(accountName: String? = nil, accountId: String? = nil,
+                              exactAccountId: Bool = true) throws -> [[String: Any]] {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         var sql = "SELECT url, total_count, unread_count FROM mailboxes"
@@ -605,8 +609,9 @@ public final class EnvelopeIndexReader {
         // UUID — if it doesn't, THROW rather than silently dropping the WHERE
         // clause (which returned *every* account's mailboxes). No selector → all.
         if let accountId = accountId, !accountId.isEmpty {
-            sql += " WHERE url LIKE ?"
-            bindings.append("%://\(accountId)/%")
+            let scope = Self.scopeCondition("url", accountId, explicit: exactAccountId)
+            sql += " WHERE " + scope.sql
+            bindings.append(contentsOf: scope.bindings)
         } else if let accountName = accountName, !accountName.isEmpty {
             guard let uuid = accountUUIDs(forName: accountName).first else {
                 throw MailSQLiteError.accountNotResolvable(name: accountName)
@@ -652,7 +657,12 @@ public final class EnvelopeIndexReader {
     /// List emails in a mailbox via SQLite.
     /// List with truncation detection: fetches up to `limit + 1` rows so the
     /// caller can tell whether more existed than were returned (#204).
-    public func listEmailsPage(mailbox: String, accountName: String, limit rawLimit: Int = 50) throws -> (results: [[String: Any]], truncated: Bool) {
+    ///
+    /// - Parameter accountId: The account's UUID (#739). Non-empty wins over
+    ///   `accountName`, so a caller can choose between accounts that share a
+    ///   display name; the name alone resolves to an unspecified one of them.
+    public func listEmailsPage(mailbox: String, accountName: String, accountId: String? = nil,
+                               limit rawLimit: Int = 50) throws -> (results: [[String: Any]], truncated: Bool) {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         // Clamp limit: negative would trap `prefix()`, above Int32.max-1 would
@@ -663,10 +673,11 @@ public final class EnvelopeIndexReader {
         var bindings: [String] = []
 
         // Account filter
-        let accountUUID = accountUUIDs(forName: accountName).first
+        let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
         if let uuid = accountUUID {
-            conditions.append("mb.url LIKE ?")
-            bindings.append("%://\(uuid)/%")
+            let scope = Self.scopeCondition("mb.url", uuid, explicit: !(accountId ?? "").isEmpty)
+            conditions.append(scope.sql)
+            bindings.append(contentsOf: scope.bindings)
         }
 
         // Mailbox filter (#317): decode-side ROWID resolution, not encode+LIKE.
@@ -719,23 +730,70 @@ public final class EnvelopeIndexReader {
 
     /// Backward-compatible array form — returns at most `limit` results without
     /// the truncation flag. Prefer `listEmailsPage` when truncation matters (#204).
-    public func listEmails(mailbox: String, accountName: String, limit: Int = 50) throws -> [[String: Any]] {
-        try listEmailsPage(mailbox: mailbox, accountName: accountName, limit: limit).results
+    public func listEmails(mailbox: String, accountName: String, accountId: String? = nil,
+                           limit: Int = 50) throws -> [[String: Any]] {
+        try listEmailsPage(mailbox: mailbox, accountName: accountName, accountId: accountId, limit: limit).results
+    }
+
+    /// The account a read is scoped to (#739): a non-empty `accountId` as
+    /// written, else the first account with that display name, else none.
+    private func scopedAccountUUID(accountId: String?, accountName: String?) -> String? {
+        if let accountId, !accountId.isEmpty { return accountId }
+        guard let accountName else { return nil }
+        return accountUUIDs(forName: accountName).first
+    }
+
+    /// The condition that a mailbox URL in `column` belongs to exactly this account (#739): the
+    /// text between `://` and the next `/` equals the identifier, compared by SQLite's binary
+    /// collation, so `%`, `_`, letter case and combining marks are all taken as written. An
+    /// identifier that holds a `/` names no account: a path under an account is not one. A
+    /// `local` row with the identifier is not the account's mailbox either.
+    /// `LIKE` could not say this: it folds ASCII case and matches `UUID/Parent` against
+    /// `scheme://UUID/Parent/Child`.
+    static func accountCondition(_ column: String, _ uuid: String) -> (sql: String, bindings: [String]) {
+        // By bytes: `contains("/")` compares graphemes, and a `/` followed by a combining mark
+        // is one grapheme that is not "/".
+        guard !uuid.utf8.contains(0x2F) else { return ("0", []) }
+        // The URL has to have an account part at all (`instr` is 0 without `://`, and `substr`
+        // would then read from the third character), and a `local` URL is an On My Mac mailbox
+        // even when it carries this identifier.
+        return ("(instr(\(column), '://') > 0 AND lower(substr(\(column), 1, 8)) <> 'local://' AND "
+                + "substr(\(column), instr(\(column), '://') + 3, length(?) + 1) = (? || '/'))", [uuid, uuid])
+    }
+
+    /// The `url LIKE` pattern the name-only scope has always used: an account resolved from
+    /// `account_name` keeps that scope unchanged (#739 changes only an explicit `account_id`).
+    static func accountURLPattern(_ uuid: String) -> String {
+        var literal = ""
+        for character in uuid {
+            if character == "%" || character == "_" || character == "\\" { literal.append("\\") }
+            literal.append(character)
+        }
+        return "%://\(literal)/%"
+    }
+
+    /// The condition for the scope of a local read: exact for an explicit `account_id`, the
+    /// earlier `LIKE` for an account resolved from its name.
+    static func scopeCondition(_ column: String, _ uuid: String, explicit: Bool) -> (sql: String, bindings: [String]) {
+        explicit ? accountCondition(column, uuid) : ("\(column) LIKE ? ESCAPE '\\'", [accountURLPattern(uuid)])
     }
 
     /// Get unread count via SQLite mailboxes table.
-    public func getUnreadCount(mailbox: String? = nil, accountName: String? = nil) throws -> Int {
+    ///
+    /// - Parameter accountId: The account's UUID (#739). Non-empty wins over `accountName`.
+    public func getUnreadCount(mailbox: String? = nil, accountName: String? = nil,
+                               accountId: String? = nil) throws -> Int {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         var sql = "SELECT SUM(unread_count) FROM mailboxes"
         var conditions: [String] = []
         var bindings: [String] = []
 
-        var accountUUID: String?
-        if let accountName = accountName, let uuid = accountUUIDs(forName: accountName).first {
-            accountUUID = uuid
-            conditions.append("url LIKE ?")
-            bindings.append("%://\(uuid)/%")
+        let accountUUID = scopedAccountUUID(accountId: accountId, accountName: accountName)
+        if let uuid = accountUUID {
+            let scope = Self.scopeCondition("url", uuid, explicit: !(accountId ?? "").isEmpty)
+            conditions.append(scope.sql)
+            bindings.append(contentsOf: scope.bindings)
         }
         if let mailbox = mailbox {
             // #317: decode-side ROWID resolution, not encode+LIKE. This query

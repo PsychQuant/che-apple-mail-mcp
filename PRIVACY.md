@@ -1,97 +1,32 @@
-# Privacy Policy - che-apple-mail-mcp
+# Data access and privacy for che-apple-mail-mcp
 
-## Overview
+This MCP server runs on your Mac. Your MCP client sends tool requests and receives results over standard input and output. Results may include message bodies, headers, addresses, filenames, attachments and account details. Check how your client handles those results, including any history or model service it uses.
 
-che-apple-mail-mcp is a local MCP (Model Context Protocol) server that provides email management capabilities through native AppleScript integration with Apple Mail. This document explains how your data is handled.
+## Local mail and files
 
-## Data Access
+- The server reads Mail’s local SQLite index, message files, cached attachments and supported settings. It can also read smart mailbox definitions, rules, signatures and account information. These files reflect the most recent local sync.
+- The log tool reads Mail events from the macOS unified log. Detailed output can contain private message fragments, addresses and account or mailbox names. Review it before sharing.
+- Saving attachments and exporting messages creates files in the selected destination. A folder shared or synced by another application may make those files available elsewhere.
+- The optional experimental local draft writer can change Mail’s local store. It requires Mail access and is unavailable under `never`.
 
-This MCP server accesses the following data on your Mac:
+## Mail and network access
 
-- **Emails**: Read, compose, reply, forward, delete emails in Mail.app
-- **Mailboxes**: Read, create, delete mailboxes (folders)
-- **Attachments**: List and save email attachments
-- **Mail Rules**: Read, create, enable/disable, delete mail rules
-- **Signatures**: Read email signatures
-- **Accounts**: Read mail account information
-- **VIP Senders**: Read VIP sender list
-- **Mail's unified log** (`get_mail_log_events`, read-only): recent entries that Mail itself wrote to the macOS unified log, read with `/usr/bin/log`. In the default `brief` detail only static event templates, integers and per-response account letters are returned; `detailed` returns the raw log lines, which contain account and mailbox names, addresses and fragments of received mail. Nothing is stored or transmitted; the result goes only to the MCP client that asked for it.
+The bundle’s **Mail application access** setting maps to `CHE_MAIL_APP_ACCESS`. The server does not ask Mail to check for new messages at startup.
 
-## Data Storage
+- `auto` prefers local reads. Where supported it may ask Mail for missing data. Mail operations can create or change messages, folders and rules, download data, sync with providers and send mail. Some compose operations use windows, the system clipboard or a `mailto:` handoff. Other clipboard software or synced devices may see clipboard data.
+- `never` blocks the server from controlling Mail through AppleScript, driving its windows or opening mail links. Mail may still sync on its own. **Explicit IMAP and SMTP operations remain available** for configured accounts.
+- `append_draft` and `create_draft` with `transport: "imap"` upload drafts to the selected account’s mail server. A draft may include recipients, body text and, where supported, file attachments. Creating it does not send it to the recipients.
+- `mark_read`, `flag_email`, `copy_email`, `move_email` and `delete_email` with `transport: "imap"` exchange mailbox and message identifiers, headers and state with that server. They can change flags, copy or move a message, or move it to Trash.
+- `send_draft` retrieves a server draft using IMAP and can submit its contents and recipient addresses through SMTP, save a sent copy and remove the draft. The direct connections use TLS. A failed local read does not automatically start a direct connection.
 
-**No data is stored** outside of Apple Mail.
+## Local settings and records
 
-- All email data remains in your Mail.app
-- No data is written to external files, databases, or caches
-- No data is transmitted to external servers or cloud services
-- All operations are performed locally on your Mac via AppleScript
+The server uses `~/.claude/.mail/` for local configuration and action records. Depending on the tools used, these include mailbox roles, classification policy and audit records, server settings in `direct-transport.json`, and submission history in `direct-transport-sent.json`. That history can contain Message-IDs, account and server identifiers, timestamps, mailbox names, a draft digest, submission status and server replies. It helps prevent duplicate submissions. Removing it can defeat that protection.
 
-## Data Transmission
+Direct transport uses separate credentials stored in macOS Keychain through the command-line setup. No MCP tool returns the password. Removing the executable does not erase exported files, configuration, action records, Keychain items or provider copies.
 
-**No data is transmitted** to external services.
+## Controls
 
-- che-apple-mail-mcp operates entirely offline
-- All communication happens locally via MCP protocol (stdin/stdout)
-- No network connections are made by this server
-- No analytics, telemetry, or usage tracking
+Use System Settings → Privacy & Security to manage Full Disk Access for local mail, Automation for Mail control and Accessibility for interface automation. Limit save and export destinations in the bundle settings. Remove the relevant direct transport account configuration to disable direct access for that account. To prevent Mail control, set **Mail application access** to `never` and restart the server.
 
-## Required Permissions
-
-To function, che-apple-mail-mcp requires the following macOS permissions:
-
-### Automation (AppleScript)
-- **Purpose**: Control Mail.app application
-- **Permission**: Allow automation of Mail
-- **Grant via**: System Settings > Privacy & Security > Automation
-
-On first use, macOS will automatically prompt for this permission.
-
-## How to Grant Permissions
-
-1. The first time you use a tool, macOS will prompt for **Automation** permission
-2. Click "Allow" to enable AppleScript control of Mail.app
-3. Alternatively, grant permissions manually:
-   - Open **System Settings**
-   - Navigate to **Privacy & Security** → **Automation**
-   - Enable Mail access for the MCP server binary or Terminal/iTerm
-
-## How to Revoke Access
-
-If you wish to revoke access:
-
-1. Open **System Settings**
-2. Navigate to **Privacy & Security** → **Automation**
-3. Disable Mail access for the MCP server
-
-Alternatively, you can delete the MCP server binary from your system.
-
-## Third-Party Services
-
-This server does **not** connect to any third-party services:
-
-- No cloud sync services
-- No API calls to external servers
-- No integration with non-local services
-- No data sharing with third parties
-
-## Open Source
-
-che-apple-mail-mcp is open source software licensed under the MIT License. You can review the source code to verify these privacy practices:
-
-- Repository: https://github.com/PsychQuant/che-apple-mail-mcp
-- All code is available for inspection
-- No hidden functionality
-- No obfuscated network calls
-
-## Updates to This Policy
-
-This privacy policy may be updated as the software evolves. Any changes will be documented in the project's CHANGELOG.
-
-## Contact
-
-For questions or concerns about privacy, please open an issue on the project's GitHub repository.
-
----
-
-*Last updated: 2026-01-15*
-*Version: 1.0.0*
+[Project and contact](https://github.com/PsychQuant/che-apple-mail-mcp) · Updated 2026-12-14

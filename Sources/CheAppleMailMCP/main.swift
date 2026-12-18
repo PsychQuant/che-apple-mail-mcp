@@ -28,8 +28,13 @@ case .server:
     } catch {
         MailController.emitDiagnostic("wrapper runtime state update failed: \(error.localizedDescription)")
     }
-    let server = try await CheAppleMailMCPServer()
-    try await server.run()
+    do {
+        let server = try await CheAppleMailMCPServer()
+        try await server.run()
+    } catch let error as MailAccessPolicy.InvalidSetting {
+        Diagnostics.emit(error.localizedDescription + "\n")
+        exit(2)
+    }
 case .checkFDA:
     exit(SetupCLI.runCheckFDA())
 case .checkFDAQuiet:

@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The MCPB bundle exposes **Mail application access** alongside export roots.
+  Its privacy notice now covers local reads, file exports, optional Mail
+  automation, explicit IMAP and SMTP operations, and local submission records.
+- The MCP server no longer checks for new mail at startup. Local reads reflect
+  Mail's last sync. In the default `auto` mode, use `check_for_new_mail` or
+  `synchronize_account` to request an update.
+- `list_accounts` reads local account directories and `AccountsMap.plist` even
+  without a usable SQLite index. Local account rows, including those from
+  `get_account_info`, now have **`enabled: null`** (unknown),
+  `identity_complete: false` and `account_source: "local"`. In `auto`, a failed
+  scan or an unresolved primary address can trigger a Mail lookup. Set
+  `include_configured: true` to require Mail's aliases and enabled states.
+- Both Markdown export names use local addresses or an existing, unexpired
+  snapshot. Only `opts.refresh_identity: true` in `auto` requests addresses from
+  Mail. Check `direction_inferred` before relying on a message's direction.
+
 ### Added
 
 - **Smart mailboxes: list them, list their messages, create and replace them**
@@ -100,6 +118,115 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     remove buttons are found by nib identifiers that another Mail version may
     renumber, in which case the tools stop and cancel instead of guessing.
     There is no delete tool.
+- A verified, account-scoped `mailbox-roles.json` can supply read-only
+  exclusions, special mailbox names and draft listings. The smart mailbox
+  tools take part in the Mail access policy: `list_smart_mailbox_messages`
+  uses the junk, trash and sent mailboxes configured there first, asks Mail
+  only for the roles they leave open, and under `CHE_MAIL_APP_ACCESS=never`
+  fails with `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED` instead of asking. Its
+  result carries `exclusion_source`: `local`, `configured`, `mail` or `mixed`.
+  `create_smart_mailbox` and `update_smart_mailbox` need Mail and return
+  `MAIL_APP_DISABLED` under `never`. Missing proof never broadens a smart
+  mailbox search.
+- Both address helpers now parse a single mailbox in Swift. Supported rule,
+  signature, SMTP and app metadata are read locally first. Dynamic app
+  fields are null when only the local version is available.
+- `transport: "imap"` on `mark_read`, `flag_email`, `move_email`, `copy_email`
+  and `delete_email` verifies the configured account, exact mailbox, UID,
+  UIDVALIDITY and Message-ID. Flag tools also accept an explicit, complete
+  `draft_receipt` for a new server draft. A transfer requires COPYUID proof.
+  Trash is a native move to a uniquely marked mailbox. These tools now
+  declare their potential external effects. Uncertain writes are never retried.
+- IMAP `create_draft` builds a MIME draft with recipient names, reply
+  references, plain text, HTML or inline Markdown and bounded attachments.
+  Submission remains a separate call. Mail's compose paths still accept
+  only plain text. Omit `transport` to keep the existing Mail behavior.
+- `CHE_MAIL_APP_ACCESS=never` prevents AppleScript, GUI automation and
+  `mailto:` handoffs even when Mail is running. App-only calls return
+  `MAIL_APP_DISABLED`. Unavailable local data that would require Mail returns
+  `LOCAL_DATA_UNAVAILABLE`. Partial content and successful batch items survive.
+  The explicitly requested `append_draft` and `send_draft` transports remain
+  available for configured accounts. Mail sees these changes on its next sync.
+  An empty or unrecognized setting fails startup.
+
+### Fixed
+
+- `delete_email` with `transport: "imap"` now judges the unique Trash mailbox on
+  both mailbox listings. On a server that advertises SPECIAL-USE, the mailboxes
+  marked `\Trash` in the plain listing and in the special-use listing are taken
+  together; more than one distinct mailbox is refused before any write. Until
+  now the special-use listing was read only when the plain listing marked
+  none, so a second Trash marked only there went unseen. A deletion is now
+  also refused when the capabilities cannot be read, or when the server
+  advertises SPECIAL-USE and its special-use listing cannot be read, even if
+  the plain listing marks exactly one Trash (#778).
+- `list_emails` and `get_unread_count` now honour `account_id` on the local
+  read. With two accounts sharing a display name, the local read used the
+  first one whichever `account_id` the caller gave, so the list or the unread
+  count could be the other account's. `%` and `_` in the identifier are
+  compared as written. `list_emails` no longer asks Mail for a mailbox the
+  local read did not find in the account that `account_id` names (#739).
+- The plain-text alternative that `create_draft` with `transport: "imap"` and
+  `format: "html"` derives from the HTML body no longer shows part of a
+  comment that holds `>`, no longer loses the text after a comment that holds
+  an apostrophe, and leaves out the content of `template` elements. The
+  content of `script` and `style` now ends at that element's end tag, whatever
+  `<` and quote characters it holds (#785).
+- A server whose capabilities hold SPECIAL-USE only in a letter case other
+  than `SPECIAL-USE` is no longer asked for its special-use mailboxes. The IMAP
+  library sends that query only for the exact spelling and otherwise infers
+  roles from mailbox names, so a mailbox named Trash or Drafts could be chosen
+  by its name. `delete_email` with `transport: "imap"` now refuses on such a
+  server and says why. The drafts and sent mailbox lookups of `send_draft`,
+  `append_draft` and the IMAP `create_draft` refuse the same way when the
+  plain mailbox listing does not mark the mailbox; a listing that marks it
+  still decides. A server that also lists the exact spelling is asked as
+  before (#781).
+
+- A local read scoped by `account_id` now matches the account part of the
+  mailbox URL exactly. An On My Mac mailbox that carries the identifier,
+  and a row whose URL has no account part, are not counted for the account;
+  an identifier holding `/` by bytes names no account. A scope from
+  `account_name` alone is matched as before, in `list_mailboxes` too. Until now a path under an account (`UUID/Parent`),
+  another letter case, or `%` and `_` followed by a combining mark could match
+  another account's mailboxes. `list_mailboxes` uses the same condition (#739).
+- A role configured in `mailbox-roles.json` is looked up among the account's
+  own mailboxes: an On My Mac mailbox that carries the account's id is not
+  taken for it. Two roles may name paths that differ only in Unicode spelling.
+- `list_smart_mailbox_messages` with configured roles: once Mail's account
+  list has been read it is applied to every indexed account, so the mailboxes
+  of an account Mail no longer has are left out even when its roles are all
+  configured; a configured path is compared as written; one mailbox
+  established for two roles fails the call; and mailboxes left out on the
+  strength of Mail's account list are reported as `exclusion_source: "mail"`.
+- The plain-text alternative of an IMAP HTML draft keeps the visible text when
+  `</head>` and `<body>` are left out (the scan is linear in the body's length), when an unquoted attribute value holds
+  an apostrophe, and when a `textarea` holds `</template>` (#785).
+  It also keeps it when an unquoted value holds a second `=`, when a
+  `textarea` has no end tag, and when a declaration stands in an unclosed
+  `head`. `get_signature` keeps the text of nested `template` elements hidden,
+  also when a `script`, `style` or `textarea` in them holds `</template>`, and
+  reads `<script/>` as a script; a template inside `head` is counted, and a
+  visible `textarea` shows its text as written. Batch reads check each item's message id
+  first, in `auto` too, so a malformed id never reaches a Mail script.
+- A flag tool called with a `draft_receipt` now reports the drafts lookup's own
+  refusal, for example a SPECIAL-USE capability in another letter case,
+  instead of a failed session (#781).
+- `get_account_info` in `auto` asks Mail again when no local account directory
+  carries the requested name, as it did before the local account scan. Under
+  `never` it answers `LOCAL_DATA_UNAVAILABLE` when a directory without a mapped
+  address means the name cannot be told, and a malformed message `id` is a
+  parameter error whether or not the index can be opened.
+
+### Tests
+
+- Properties of the Mail access policy and of the direct IMAP operations that
+  were checked only by reading the code are now held by tests: the exit status
+  of the executable on an invalid `CHE_MAIL_APP_ACCESS`, the refusals when the
+  account, mailbox or Message-ID of a direct mutation disagree with the local
+  row, a held submission lock, a draft receipt used to move or copy, the single
+  flag of a `STORE`, and the README's list of tools that stay available under
+  `never` against the route table. No behaviour changes (#798).
 
 ## [5.0.0] - 2026-11-23
 

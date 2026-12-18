@@ -1,5 +1,14 @@
 # 直接傳送（send_draft、append_draft）：不經 Mail 寫到伺服器，以這些保證為準（#742、#744）
 
+## 明確選用 IMAP 的操作
+
+`transport: "imap"` 僅適用於 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email` 和 `delete_email`。省略或傳入 `"mail"` 時沿用 Mail 流程。要求 IMAP 後不改走其他路徑。與原有兩個工具共用帳號設定、獨立憑證、TLS 與跨行程鎖。
+
+- 使用本機編號時必須核對帳號、完整信箱、遠端 UID、UIDVALIDITY 和 Message-ID。寫入前再讀一次本機證據。旗標工具也可選用完整的已建立草稿收據，必須驗證伺服器草稿匣、世代及草稿旗標，不可混用本機編號。
+- 旗標只增減指定的單一位元，變更後查回新值。搬移及移到垃圾桶必須使用原生 UID MOVE 並關閉備援，複製使用 UID COPY。只認伺服器標記的唯一垃圾桶。所有轉移須核對 COPYUID、目的信件及來源狀態。禁止整個信箱的 EXPUNGE。
+- IMAP 草稿先驗證所有收件人及附件，使用現有安全限制，只允許已下載且不經連結的一般檔案。純文字、HTML 與行內 Markdown 都由本程式編碼。只發一次 APPEND，寄出仍須明確呼叫 `send_draft`。
+- 若伺服器可能已完成操作，沒有足夠的確認證據即回報 `unknown`。不要跨路徑重做或根據落後的本機索引判斷失敗。
+
 ## 規則
 
 `send_draft`（`Sources/CheAppleMailMCP/DirectTransport/`）不經 Mail，直接用 IMAP 與 SMTP 對伺服器讀寫。
@@ -55,6 +64,7 @@
    名稱只在維護者自己寫進設定檔時才算數。伺服器沒宣告 `SPECIAL-USE` 時**不得**呼叫 SwiftMail 的
    `listSpecialUseMailboxes()`：它在那種情況會用信匣名稱推測。能力清單只在一般清單沒有標記時才取，取不到不能推翻伺服器已經給的標記。設定的名稱逐個 scalar 比對（不是 Swift 的 `==`），用伺服器列出的那個寫法。伺服器標的信匣若是 `\Noselect` 就拒絕，不改用設定的名稱；能力清單讀不到也拒絕。寄件備份匣與草稿匣可能是同一個時（名稱相同、Unicode 正規化等價或只差 ASCII 大小寫都算，寧可多判，多判只會讓階段留 pending），寄件副本留 pending、草稿不刪。已寄出紀錄記下送出時的草稿匣，只剩收尾時草稿匣換了、或紀錄沒記草稿匣，就拒絕，不把「找不到草稿」當成已移除：寄件副本與草稿的 Message-ID、位元組都一樣。2026-11-22 的 iCloud：登入前的能力清單沒有 `SPECIAL-USE`、一般 `LIST` 沒有標 `\Drafts`；登入後的情形還沒觀察到。
    拒絕與結果的 notes 只寫數量與「有／沒有宣告」，不寫信匣名稱或能力清單。
+   「宣告」與「可以問專用清單」是兩件事（#781）：能力清單裡有正好寫成 `SPECIAL-USE` 的一項才問（同時列了別的寫法也照問）。這次查找需要專用清單、而能力清單裡只有別的大小寫（例如 `Special-Use`）時，SwiftMail 不會送出查詢、會改憑名稱推測，所以**不得**呼叫它，在寫入前拒絕並說明是能力字串的大小寫。刪除每次都需要專用清單；草稿匣與寄件備份匣只在一般清單沒有標記時才需要，一般清單已標記時不讀能力。能力清單讀不到是另一個原因，不說成大小寫。判斷集中在 `SwiftMailSession.SpecialUseAdvertisement`。
 
 ## append_draft（#744）
 
@@ -85,7 +95,7 @@
 - `timeout-outcome-boundary.md`：那裡禁止的 sent／not-sent 判決，前提是交給 Mail 的 Apple Event 沒有任何
   關聯標記可查。SMTP 的 `not_sent` 是伺服器對這一筆交易的直接答覆，第 7 條把它限縮在 SwiftMail 能證明的情況；
   這不是那份封閉列舉的例外，也不得拿來在 GUI 路徑上加判決。
-- `deferred-live-verification.md`：`send_draft` 與 `append_draft` 都還沒對真實伺服器跑過（後者追蹤在 #744，規則相同）。在結果記到 #742 之前，#742 保持 OPEN 並
+- `deferred-live-verification.md`：`send_draft` 與 `append_draft` 的完整 MCP 呼叫仍待實機驗證。#744 的底層 `AppendDraftFlow` 已用三封本人草稿完成 [iCloud 試驗](../../docs/path0-write-evidence.md)，不涵蓋 SMTP。在結果記到 #742 之前，#742 保持 OPEN 並
   貼 `blocked-on-setup`，工具說明保留「NOT YET RUN AGAINST A REAL MAIL SERVER」那一句（`SendDraftToolTests` 釘住）。
   live 測試只能寄給維護者自己（`CLAUDE.md` 的測試收件人規則）。
 

@@ -1,4 +1,6 @@
+import MCP
 import XCTest
+@testable import CheAppleMailMCP
 
 /// #237/#304 — source-invariant guard on what the compose_email / create_draft
 /// schemas TELL a calling agent. #237 installed it to make the legacy path's
@@ -37,24 +39,26 @@ final class ComposeDisclosureGuardTests: XCTestCase {
         }
     }
 
-    /// The `format` description must say plain is the only value and must not
-    /// go on advertising markdown/html as usable. Pinned as a source invariant
-    /// because the schema text is what a calling agent reads BEFORE it calls —
-    /// the same reasoning #237 used, applied to the removal.
-    func testFormatDescriptions_advertisePlainOnly() throws {
-        let source = try serverSwiftSource()
-        let lines = source.components(separatedBy: "\n")
-        let formatLines = lines.filter { $0.contains("\"format\": .object") && $0.contains("enum") }
-        XCTAssertGreaterThanOrEqual(formatLines.count, 5,
-            "expected format schema entries for the five composing tools")
-        for line in formatLines {
-            XCTAssertTrue(line.contains(".string(\"plain\")"), line.prefix(160).description)
-            XCTAssertFalse(line.contains(".string(\"markdown\")"),
-                "format enum must no longer offer markdown (#304): \(line.prefix(160))")
-            XCTAssertFalse(line.contains(".string(\"html\")"),
-                "format enum must no longer offer html (#304): \(line.prefix(160))")
-            XCTAssertTrue(line.contains("ONLY supported"),
-                "the description must say plain is the only supported value: \(line.prefix(160))")
+    /// #304 still applies to Mail's editor. Inspect the actual tool definitions
+    /// so a rich format on a Mail-only tool cannot be hidden by reformatting.
+    // spectra-scenario: message-composition / Schema advertises the single permitted format
+    func testFormatDescriptionsLimitRichTextToExplicitIMAPDrafts() throws {
+        let tools = CheAppleMailMCPServer.defineTools()
+        for name in ["compose_email", "create_draft", "reply_email", "forward_email", "update_draft"] {
+            let tool = try XCTUnwrap(tools.first { $0.name == name })
+            guard case .object(let schema) = tool.inputSchema,
+                  case .object(let props)? = schema["properties"],
+                  case .object(let format)? = props["format"],
+                  case .string(let description)? = format["description"] else {
+                return XCTFail("missing format description for \(name)")
+            }
+            XCTAssertTrue(description.contains("ONLY supported"), description)
+            if name == "create_draft" {
+                XCTAssertTrue(description.contains("transport=imap"))
+                XCTAssertEqual(format["enum"], .array([.string("plain"), .string("html"), .string("markdown")]))
+            } else {
+                XCTAssertEqual(format["enum"], .array([.string("plain")]), name)
+            }
         }
     }
 

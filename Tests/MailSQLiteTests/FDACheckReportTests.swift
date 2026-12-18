@@ -17,6 +17,7 @@ final class FDACheckReportTests: XCTestCase {
 
     // MARK: - granted
 
+    // spectra-scenario: sqlite-query-engine / check_fda reports the server's actual state
     func testGrantedWithOpenReaderSaysTheFastPathIsAvailableWithoutPromising() {
         let text = FDACheckReport.text(probe: .granted, index: .alreadyAvailable)
         XCTAssertTrue(text.contains("GRANTED"))
@@ -24,6 +25,7 @@ final class FDACheckReportTests: XCTestCase {
         XCTAssertFalse(text.contains("should now work"), "the old unconditional promise must be gone; got: \(text)")
     }
 
+    // spectra-scenario: sqlite-query-engine / check_fda reports the server's actual state
     func testGrantedAfterRecoveryNamesTheEarlierFailureAndTheTruncatedCaveat() {
         let text = FDACheckReport.text(probe: .granted, index: .recovered(priorFailure: failure))
         XCTAssertTrue(text.contains("✅"))
@@ -39,6 +41,7 @@ final class FDACheckReportTests: XCTestCase {
         XCTAssertFalse(text.contains("()"), "no empty parenthetical when there is no prior failure; got: \(text)")
     }
 
+    // spectra-scenario: sqlite-query-engine / check_fda reports the server's actual state
     func testGrantedButReaderStillUnavailableIsAWarningWithTheRealErrorAndTheFix() {
         let text = FDACheckReport.text(probe: .granted, index: .stillUnavailable(failure))
         XCTAssertTrue(text.contains("⚠️"))

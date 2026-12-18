@@ -1,6 +1,126 @@
 import Foundation
 import SwiftMail
 
+/// A fresh IMAP connection is used for each operation, under the direct
+/// transport lock. No command here opens SMTP or expunges a mailbox.
+extension SwiftMailSession: VerifiedIMAPSession {
+    func mutationMailboxes(needTrash: Bool) async throws -> IMAPMutationMailboxes {
+        try await guarded {
+            let listed = try await imap.listMailboxes()
+            let namespace = await imap.namespaces
+            // Listing a mailbox by its display name is insufficient if the SDK
+            // would add a namespace prefix or change a path when selecting it.
+            let selectable = listed.filter { box in
+                let resolved = namespace?.resolveMailboxPath(box.name) ?? box.name
+                return !box.attributes.contains(.noSelect) && box.name.utf8.elementsEqual(resolved.utf8)
+                    && (!box.name.utf8.contains(0x2F) || box.hierarchyDelimiter == "/")
+            }.map(\.name)
+            var trash = listed.filter { $0.attributes.contains(.trash) }.map(\.name)
+            if needTrash {
+                let capabilities: [String]
+                do {
+                    capabilities = try await imap.fetchCapabilities()
+                        .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }
+                } catch {
+                    // Its own reason, with no server text (#781).
+                    throw CapabilitiesUnreadable()
+                }
+                if try specialUseMayBeAsked(capabilities) {
+                    // The special-use listing is the other half of the uniqueness
+                    // check, not a fallback: a server may mark a second Trash only
+                    // there (#778). Without an explicit SPECIAL-USE capability it is
+                    // not asked, because SwiftMail then infers roles from names,
+                    // which can never authorize a deletion.
+                    let onRequest = try await imap.listSpecialUseMailboxes()
+                        .filter { $0.attributes.contains(.trash) }.map(\.name)
+                    trash = Self.distinctNames(trash + onRequest)
+                }
+            }
+            let move = await imap.supportsMove
+            let uidPlus = await imap.supportsUIDPlus
+            return IMAPMutationMailboxes(selectable: selectable, trash: trash, move: move, uidPlus: uidPlus)
+        }
+    }
+
+    func selectForMutation(_ name: String) async throws -> UInt32 {
+        try await guarded {
+            let selected = try await imap.selectMailbox(name)
+            guard !selected.isReadOnly, selected.uidValidity.value != 0 else {
+                throw Failure(description: "Mailbox is read-only or lacks UIDVALIDITY.")
+            }
+            return selected.uidValidity.value
+        }
+    }
+
+    func mutationMatches(_ messageID: String) async throws -> [IMAPMutationMessage] {
+        try await guarded {
+            let hits = try await searchUIDs([Self.messageIDCriterion(for: messageID)])
+            guard hits.count <= 64 else { throw Failure(description: "Too many Message-ID candidates.") }
+            var result: [IMAPMutationMessage] = []
+            for uid in hits.toArray() {
+                // Ask for UID, FLAGS and ENVELOPE only. Fetching the body could
+                // itself set Seen, including during a read-back after clearing it.
+                guard let info = try await imap.fetchMessageInfo(for: uid, options: [.flags, .envelope]),
+                      info.uid?.value == uid.value, let id = info.messageId?.description else {
+                    throw Failure(description: "An IMAP identity could not be read back.")
+                }
+                guard id.utf8.elementsEqual(messageID.utf8) else { continue }
+                // SwiftMail also returns [] when the server omits FLAGS.
+                // Require positive evidence before interpreting that as
+                // unread, unflagged, undeleted and not a draft.
+                if info.flags.isEmpty {
+                    let proof = try await searchUIDs([.uid(Int(uid.value)), .unseen, .unflagged, .undeleted, .undraft])
+                    guard proof.count == 1, proof.toArray().first?.value == uid.value else {
+                        throw Failure(description: "The server did not confirm the empty flag state.")
+                    }
+                }
+                var message = IMAPMutationMessage(uid: uid.value, messageID: id, seen: false,
+                                                  flagged: false, deleted: false)
+                for flag in info.flags {
+                    switch flag {
+                    case .seen: message.seen = true
+                    case .flagged: message.flagged = true
+                    case .deleted: message.deleted = true
+                    case .draft: message.draft = true
+                    default: break
+                    }
+                }
+                result.append(message)
+            }
+            return result
+        }
+    }
+
+    func mutationContainsUID(_ uid: UInt32) async throws -> Bool {
+        try await guarded {
+            let matches = try await searchUIDs([.uid(Int(uid))])
+            return !matches.isEmpty
+        }
+    }
+
+    func changeFlag(_ flag: IMAPMutationFlag, value: Bool, uid: UInt32) async throws {
+        try await guarded {
+            try await imap.store(flags: [flag == .seen ? .seen : .flagged], on: UIDSet(UID(uid)),
+                                 operation: value ? .add : .remove)
+        }
+    }
+
+    func transferUID(_ uid: UInt32, destination name: String, move: Bool) async throws -> IMAPTransferReceipt? {
+        try await guarded {
+            let one = UIDSet(UID(uid))
+            let mapping: CopyUID?
+            if move {
+                mapping = try await imap.move(messages: one, to: name, fallback: .disabled)
+            } else {
+                mapping = try await imap.copy(messages: one, to: name)
+            }
+            guard let mapping, mapping.mapping.count == 1, let pair = mapping.mapping.first else { return nil }
+            return IMAPTransferReceipt(sourceUID: pair.source.value, destinationUID: pair.destination.value,
+                                       destinationValidity: mapping.destinationUIDValidity.value)
+        }
+    }
+}
+
 /// `DirectTransportSession` over SwiftMail (#742). The IMAP connection is opened
 /// and logged in by `open`; the SMTP connection only by `prepareSubmission`, so
 /// a call that completes pending stages never needs the SMTP server.
@@ -9,8 +129,8 @@ import SwiftMail
 /// `redact`, which removes the password and the encodings a login sends it in:
 /// a server that has received the password could echo it back.
 ///
-/// Not covered by the unit tests beyond its pure helpers: this file is
-/// exercised only against a real server (task 5 of the change).
+/// VerifiedIMAPWireTests exercises the mutation commands against a local
+/// protocol fixture. The production factory always enforces TLS.
 final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
     private let account: DirectTransportConfig.Account
     private let password: String
@@ -20,7 +140,7 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
     /// Where each mailbox this session looked up came from (#748).
     private var lookupNotes: [String] = []
 
-    private init(account: DirectTransportConfig.Account, password: String, imap: IMAPServer) {
+    init(account: DirectTransportConfig.Account, password: String, imap: IMAPServer) {
         self.account = account
         self.password = password
         self.imap = imap
@@ -108,9 +228,21 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
             return try await body()
         } catch let refusal as SendDraftRefusal {
             throw refusal
+        } catch let refusal as SpecialUseSpellingRefusal {
+            // A fixed reason with no server text: the caller words it.
+            throw refusal
+        } catch let unreadable as CapabilitiesUnreadable {
+            throw unreadable
         } catch {
             throw Failure(description: Self.clip(redact(Self.describe(error))))
         }
+    }
+
+    /// Keep the UID SEARCH command used by the direct transport. SwiftMail's
+    /// extendedSearch negotiates ESEARCH and has different result semantics
+    /// for an absent ALL field. Never interpret a partial result as absence.
+    private func searchUIDs(_ criteria: [SearchCriteria]) async throws -> MessageIdentifierSet<UID> {
+        try await imap.search(criteria: criteria)
     }
 
     func draftsMailbox() async throws -> String {
@@ -154,7 +286,16 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
                 // Fetched after login: the capabilities a server gives before
                 // login can differ. `fetchCapabilities` also updates the set
                 // SwiftMail's special-use listing reads, so the two agree.
-                try await self.guarded { try await server.fetchCapabilities() }.contains { Self.isSpecialUse($0.name) }
+                // A failed read stays a failed read (`resolve` words it). Only
+                // an advertisement SwiftMail would not match is refused here,
+                // with its own reason: `resolve` passes a refusal through.
+                let texts = try await self.guarded { try await server.fetchCapabilities() }
+                    .map { capability in capability.value.map { "\(capability.name)=\($0)" } ?? capability.name }
+                do {
+                    return try self.specialUseMayBeAsked(texts)
+                } catch is SpecialUseSpellingRefusal {
+                    throw SendDraftRefusal(description: "\(SpecialUseSpellingRefusal.reason); \(role.consequence)")
+                }
             },
             markedOnRequest: {
                 try await self.guarded { try await server.listSpecialUseMailboxes() }
@@ -168,10 +309,61 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
         MailboxLookup.Listed(name: info.name, selectable: !info.attributes.contains(.noSelect))
     }
 
-    /// Whether a capability's text is SPECIAL-USE (RFC 6154). Capability names
-    /// are case-insensitive.
-    static func isSpecialUse(_ capability: String) -> Bool {
-        DirectTransportConfig.equalIgnoringASCIICase(capability, "SPECIAL-USE")
+    /// The names with repeats removed, in their first order, up to the second
+    /// distinct one: the caller only asks whether there is none, one or more,
+    /// and a server may list many. Compared scalar by scalar
+    /// (`MailboxLookup.sameName`): two listings that name one mailbox count
+    /// once, and names that only look alike stay distinct.
+    static func distinctNames(_ names: [String]) -> [String] {
+        var kept: [String] = []
+        for name in names where !kept.contains(where: { MailboxLookup.sameName($0, name) }) {
+            kept.append(name)
+            if kept.count == 2 { break }
+        }
+        return kept
+    }
+
+    /// How a server advertises SPECIAL-USE (RFC 6154), as the two layers see it
+    /// (#781). Capability names are case-insensitive, so any letter case
+    /// advertises it. SwiftMail's `listSpecialUseMailboxes()` sends the query
+    /// only when its capability set holds the exact text `SPECIAL-USE`
+    /// (swift-nio-imap keeps the server's spelling), and otherwise infers roles
+    /// from mailbox names. Asking it in the `inAnotherSpelling` state would
+    /// return guesses, so that state is refused.
+    enum SpecialUseAdvertisement: Equatable, Sendable {
+        /// Not advertised: the listing is not asked.
+        case absent
+        /// Advertised as `SPECIAL-USE`: the library sends the query.
+        case asLibraryMatches
+        /// Advertised in another letter case: the library would guess from names.
+        case inAnotherSpelling
+
+        /// - Parameter capabilities: each capability's whole text, as the server
+        ///   spelled it (`AUTH=PLAIN`, not `AUTH`).
+        init(capabilities: [String]) {
+            if capabilities.contains(where: { $0.utf8.elementsEqual("SPECIAL-USE".utf8) }) {
+                self = .asLibraryMatches
+            } else if capabilities.contains(where: { DirectTransportConfig.equalIgnoringASCIICase($0, "SPECIAL-USE") }) {
+                self = .inAnotherSpelling
+            } else {
+                self = .absent
+            }
+        }
+    }
+
+    /// Whether the special-use listing may be asked for, given the capabilities
+    /// just fetched. False when SPECIAL-USE is not advertised. Throws
+    /// `SpecialUseSpellingRefusal` when it is advertised only in a spelling
+    /// SwiftMail does not match: calling the listing then would return roles
+    /// inferred from mailbox names (#781).
+    /// - Parameter capabilities: each capability's whole text as the server
+    ///   spelled it (`AUTH=PLAIN`, not `AUTH`).
+    func specialUseMayBeAsked(_ capabilities: [String]) throws -> Bool {
+        switch SpecialUseAdvertisement(capabilities: capabilities) {
+        case .absent: return false
+        case .asLibraryMatches: return true
+        case .inAnotherSpelling: throw SpecialUseSpellingRefusal()
+        }
     }
 
     func drafts(withMessageID messageID: String, in mailbox: String) async throws -> [DraftSummary] {
@@ -203,7 +395,7 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
     private func summaries(matching criteria: [SearchCriteria], in mailbox: String) async throws -> [DraftSummary] {
         try await guarded {
             let selection = try await imap.selectMailbox(mailbox)
-            let found: MessageIdentifierSet<UID> = try await imap.search(criteria: criteria)
+            let found = try await searchUIDs(criteria)
             var result: [DraftSummary] = []
             for uid in found.toArray() {
                 // A hit whose envelope cannot be read might be the second match:
@@ -294,7 +486,7 @@ final class SwiftMailSession: DirectTransportSession, @unchecked Sendable {
         try await guarded {
             try await imap.selectMailbox(mailbox)
             // SEARCH HEADER is a substring search: each hit's own Message-ID must equal it.
-            let found: MessageIdentifierSet<UID> = try await imap.search(criteria: [Self.messageIDCriterion(for: messageID)])
+            let found = try await searchUIDs([Self.messageIDCriterion(for: messageID)])
             for uid in found.toArray() {
                 guard let info = try await imap.fetchMessageInfo(for: uid) else {
                     throw Failure(description: "the server found a message in the sent mailbox whose envelope it then did not return")

@@ -444,7 +444,7 @@ final class ComposeRefusalTests: XCTestCase {
         }
     }
 
-    func testSchema_formatEnumIsPlainOnly() throws {
+    func testSchemaOnlyExplicitIMAPDraftsAdvertiseRichFormats() throws {
         for name in ["compose_email", "create_draft", "reply_email", "forward_email", "update_draft"] {
             let tool = CheAppleMailMCPServer.defineTools().first { $0.name == name }
             let t = try XCTUnwrap(tool, "\(name) must exist")
@@ -454,8 +454,8 @@ final class ComposeRefusalTests: XCTestCase {
                   case .array(let values)? = format["enum"] else {
                 return XCTFail("\(name) must expose format with an enum")
             }
-            XCTAssertEqual(values.compactMap { $0.stringValue }, ["plain"],
-                           "\(name) format enum must be plain-only (#304)")
+            let expected = name == "create_draft" ? ["plain", "html", "markdown"] : ["plain"]
+            XCTAssertEqual(values.compactMap { $0.stringValue }, expected, name)
         }
     }
 

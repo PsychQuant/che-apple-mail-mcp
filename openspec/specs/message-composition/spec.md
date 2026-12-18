@@ -8,9 +8,11 @@ TBD - created by archiving change 'compose-tools-format-parameter'. Update Purpo
 
 ### Requirement: Composing tools accept a format parameter
 
-The system SHALL provide four composing MCP tools — `compose_email`, `create_draft`, `reply_email`, and `forward_email` — each accepting an optional `format` parameter whose only permitted value is `"plain"`. When `format` is omitted or null, the system SHALL treat the request as `format: "plain"`.
+The Mail-backed operations of `compose_email`, `create_draft`, `reply_email` and `forward_email` SHALL accept an optional `format`. Mail accepts only `plain` and treats omission or null as plain. It SHALL reject HTML and Markdown by name without assigning body content via AppleScript. The format scenarios below refer to Mail-backed operations.
 
-The system SHALL reject `format: "markdown"` and `format: "html"` with an error that names the removal and directs the caller to `"plain"`. Rich-text bodies are not representable on any non-injecting path, and every injecting path has been removed.
+Only `create_draft` with explicit `transport: "imap"` SHALL also accept HTML and inline Markdown. It SHALL build MIME according to the imap-mime-drafts capability, without invoking the Mail composer, GUI fallback, local store writer or Mail signature selection. It SHALL default to plain text on omission and reject null or unsupported formats.
+
+The requirements for Mail windows, AX recipient fields, clipboard use, Mail receipts, and the experimental local direct-write path apply only to Mail-backed operations. An explicit IMAP draft SHALL take precedence over `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`. The direct transport rules for MIME recipients, attachment checks and the APPEND receipt apply to that request.
 
 #### Scenario: Format parameter omitted defaults to plain
 
@@ -34,37 +36,278 @@ The system SHALL reject `format: "markdown"` and `format: "html"` with an error 
 - **WHEN** a caller invokes any composing tool with `format: "rtf"`
 - **THEN** the tool SHALL fail with a validation error naming the permitted value
 
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->
+
 ---
 ### Requirement: Plain mode preserves existing behavior
 
-When `format` is `"plain"`, the system SHALL deliver the `body` parameter verbatim: HTML tags SHALL appear literally in the delivered email and no HTML rendering SHALL occur. The body SHALL reach the message through one of the two sources in Requirement: Composing tools never inject a body via AppleScript — Mail's own editor (the `mailto:` hand-off or the native reply/forward verb plus paste), or, for `create_draft` under Requirement: Direct-write draft path, a MIME message the system builds with the body HTML-escaped; on that path the `text/plain` part is empty and the body is carried in `text/html`, as in drafts Mail saves itself, and Mail's auto-inserted signature is not added — and SHALL NOT be assigned through the AppleScript `content` property, which is what produces the `<blockquote type="cite">` wrapper.
+With `format: "plain"` the system SHALL preserve literal text including HTML tags. It SHALL use one of the permitted sources in Requirement: Composing tools never inject a body via AppleScript. The Mail editor receives plain text. The experimental local direct-write draft has an empty `text/plain` part and carries escaped text in `text/html`, without Mail's auto-inserted signature. The explicit IMAP draft uses `text/plain` with standard MIME line endings and no HTML body.
 
 #### Scenario: Plain body is delivered literally
 
 - **WHEN** a caller invokes `compose_email` with `body: "<b>bold</b>"` and `format: "plain"`
-- **THEN** the delivered email SHALL show the characters `<b>bold</b>` literally
+- **THEN** the Mail editor receives the literal characters `<b>bold</b>` as plain text
 
 #### Scenario: Plain body written directly is escaped
 
-- **WHEN** `create_draft` creates a draft through the direct-write path with `body: "<b>bold</b>"`
-- **THEN** the draft's HTML part SHALL contain `&lt;b&gt;bold&lt;/b&gt;`, so the characters `<b>bold</b>` are shown literally
+- **WHEN** `create_draft` creates a draft through the local direct-write path with `body: "<b>bold</b>"`
+- **THEN** the draft's HTML part contains `&lt;b&gt;bold&lt;/b&gt;`, so the characters `<b>bold</b>` are shown literally
 
 #### Scenario: Plain body is not assigned via AppleScript content
 
 - **WHEN** the AppleScript emitted for a plain compose is inspected
 - **THEN** it SHALL NOT assign the body through `content` or `html content`
 
+#### Scenario: Plain IMAP draft keeps tags literal
+
+- **WHEN** an IMAP draft is created with a plain body of `<b>bold</b>` and no attachments
+- **THEN** its only content part is plain text that decodes to the supplied literal followed by CRLF
+
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->
+
 ---
 ### Requirement: Signature preservation is out of scope
 
-Apple Mail.app automatically inserts the user's signature into a newly-composed outgoing message's body. The system SHALL NOT attempt to preserve this auto-inserted signature when `format` is `"markdown"` or `"html"`, because the system overwrites the `html content` property with the user-supplied body (rendered per format rules). Callers requiring signature preservation SHALL either use `format: "plain"` (which does not overwrite `html content`) or explicitly include the signature HTML in the `body` parameter when using `markdown` / `html` mode. This limitation stems from the same AppleScript read restriction documented below — the system cannot read Mail.app's auto-inserted signature HTML to append user content to it, only overwrite the entire `html content`. Issue #15's "Required Support #3 (signature / rich-text reply)" is therefore addressed only for the plain-mode backwards-compatible path; full rich-text signature preservation requires a different mechanism (e.g., MailKit extension) outside this capability's scope.
+Mail-backed composing tools SHALL reject HTML and Markdown before invoking the editor. Existing Mail signature selection rules apply to native plain-text operations. An explicit IMAP draft SHALL accept only an omitted signature or mode `none` and SHALL NOT select, copy or add a Mail signature.
 
 #### Scenario: Markdown-mode compose does not claim signature preservation
 
-- **WHEN** a caller invokes `compose_email` with `body: "Hi"` and `format: "markdown"` while the user has a Mail.app signature configured
-- **THEN** the delivered email's HTML body SHALL contain the rendered markdown
-- **AND** the system SHALL NOT make any guarantee about whether the user's Mail.app signature appears before, after, or at all in the delivered email
-- **AND** the tool's description SHALL NOT advertise signature preservation for non-plain modes
+- **WHEN** a caller invokes `compose_email` with `format: "markdown"`
+- **THEN** the tool refuses the format before signature selection or delivery
+- **AND** an explicit IMAP draft with Markdown and a requested Mail signature also fails before connecting
+
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->
 
 ---
 ### Requirement: AppleScript html content read is denied on messages
@@ -81,13 +324,92 @@ On macOS 13+ (including macOS 26), Mail.app's AppleScript scripting interface de
 ---
 ### Requirement: Composing tools input schema exposes format parameter
 
-Each composing tool's input schema SHALL expose `format` as an optional string with an enum of exactly `["plain"]`, and SHALL describe it as the only supported body format. The schema SHALL NOT expose `require_wrapper_free`.
+Each composing tool SHALL expose optional `format` and SHALL NOT expose `require_wrapper_free`. Mail-only tools SHALL advertise exactly `["plain"]`. The `create_draft` schema SHALL advertise `["plain", "html", "markdown"]` and identify explicit IMAP as the only transport supporting the additional formats.
 
 #### Scenario: Schema advertises the single permitted format
 
-- **WHEN** any composing tool's schema is inspected
+- **WHEN** a Mail-only composing tool's schema is inspected
 - **THEN** `format` SHALL be present with enum `["plain"]`
 - **AND** `require_wrapper_free` SHALL be absent
+
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->
 
 ---
 ### Requirement: From-scratch composing tools accept cc and bcc recipients
@@ -119,10 +441,11 @@ Bare addr-specs in `cc` / `bcc` SHALL ride the `mailto:` URL on both tools. A di
 
 The system SHALL NOT assign an outgoing message's body through the AppleScript `content` property, the `html content` property, or a `content:` entry in `make new outgoing message with properties`. Apple Mail wraps any AppleScript-assigned body in `<blockquote type="cite">` at MIME serialization, which several mail clients render as a quotation of the sender's own text and which the sender cannot observe locally.
 
-Every composing tool SHALL obtain its body from exactly one of two sources:
+Every composing tool SHALL obtain its body from exactly one of three sources:
 
 1. Mail's own editor — via the `mailto:` hand-off for `compose_email` / `create_draft`, and via the native reply/forward verb plus paste for `reply_email` / `forward_email`.
 2. For `create_draft` only, and only under the conditions of Requirement: Direct-write draft path, a MIME message the system builds itself and writes into Mail's local store. This source SHALL NOT pass the body through any AppleScript property; the only AppleScript it runs on the draft changes the draft's read status.
+3. For `create_draft` with explicit IMAP transport only, a MIME message built by the server and appended directly to the configured drafts mailbox. This source SHALL NOT use any Mail automation.
 
 No other body source is permitted.
 
@@ -133,13 +456,92 @@ No other body source is permitted.
 
 #### Scenario: A successful compose produces an unwrapped body
 
-- **WHEN** `create_draft` succeeds with `format: "plain"` through either body source
+- **WHEN** `create_draft` succeeds with `format: "plain"` through any of these sources
 - **THEN** the saved draft's source SHALL NOT contain `<blockquote type="cite">` wrapping the supplied body
 
 #### Scenario: The direct-write source is unavailable to the other composing tools
 
 - **WHEN** `compose_email`, `reply_email`, or `forward_email` is invoked with `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1` set
 - **THEN** the tool SHALL obtain its body from Mail's own editor exactly as it does with the variable unset
+
+
+<!-- @trace
+source: extend-path0-and-verified-imap
+updated: 2026-12-14
+code:
+  - Sources/MailSQLite/FDACheckReport.swift
+  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
+  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
+  - plugin/rules/compose-signature.md
+  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
+  - plugin/CLAUDE.md
+  - Sources/MailSQLite/SmartMailboxModel.swift
+  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
+  - Sources/MailSQLite/LocalMailFile.swift
+  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
+  - Sources/MailSQLite/SmartMailboxQuery.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
+  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
+  - mcpb/PRIVACY.md
+  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
+  - Sources/CheAppleMailMCP/main.swift
+  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
+  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
+  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
+  - docs/path0-write-evidence.md
+  - Sources/MailSQLite/IndexReaderProvider.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
+  - Sources/MailSQLite/SmartMailboxStore.swift
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
+  - Experiments/Path0Flags/verify.py
+  - Sources/CheAppleMailMCP/LocalMailReaders.swift
+  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
+  - Sources/MailSQLite/SmartMailboxIndex.swift
+  - Sources/CheAppleMailMCP/LocalAddressParser.swift
+  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
+  - PRIVACY.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
+  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
+  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
+  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
+  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
+  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
+  - server.json
+  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
+  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
+  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
+  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
+  - Sources/CheAppleMailMCP/Server.swift
+  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
+  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
+  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
+  - Tests/MailSQLiteTests/FDACheckReportTests.swift
+  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
+  - Sources/MailSQLite/LocalIMAPIdentity.swift
+  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
+  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
+  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
+  - mcpb/manifest.json
+  - CHANGELOG.md
+  - README.md
+  - README_zh-TW.md
+  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
+  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
+  - Sources/CheAppleMailMCP/ToolAccess.swift
+  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
+  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
+  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
+  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
+  - Sources/MailSQLite/EnvelopeIndexReader.swift
+-->
 
 ---
 ### Requirement: Ineligible composing calls fail without side effects

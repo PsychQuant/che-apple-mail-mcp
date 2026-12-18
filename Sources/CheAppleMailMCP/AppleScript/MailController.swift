@@ -569,16 +569,7 @@ actor MailController {
     ///   timeout message so it never blames TCC when TCC was verified fine.
     @discardableResult
     private func preflightAutomation() throws -> Bool {
-        // #303: surface staleness before any AppleScript work — warn ONCE, but
-        // keep checking until there is something to warn about (verify B2).
-        // Never throws / never refuses: #297's guard already makes a stale
-        // ≥v2.24.0 server safe for execution, so refusing would break a working
-        // session; this only nudges a restart. The read itself is bounded at
-        // the syscall (verify B1) because this point is OUTSIDE that guard.
-        MailController.stalenessWarnOnce(
-            state: &didWarnStaleness,
-            reader: MailController.readVersionSidecar,
-            emit: { MailController.emitDiagnostic("⚠ " + $0) })
+        warnIfStale()
         switch AutomationStatus.probe() {
         case .denied:
             throw MailError.scriptFailed(
@@ -593,16 +584,16 @@ actor MailController {
         }
     }
 
-    /// #303 — "已經警告過了嗎", NOT "已經檢查過了嗎" (verify B2).
-    ///
-    /// The original spelling (`didCheckStaleness`) consumed the gate on the
-    /// FIRST call regardless of outcome. `Server.swift`'s startup
-    /// `checkForNewMail()` reaches `preflightAutomation()` during `init()`,
-    /// before the transport starts — at which point the sidecar necessarily
-    /// still matches the running binary, so it burned the gate on a guaranteed
-    /// no-drift result and every later call short-circuited. That killed the
-    /// feature in exactly the long-lived-window scenario #303 exists for.
+    /// #303: startup and subsequent preflights share a single successful
+    /// delivery. Checking the bounded local sidecar does not require Mail.
     private var didWarnStaleness = false
+
+    func warnIfStale() {
+        MailController.stalenessWarnOnce(
+            state: &didWarnStaleness,
+            reader: MailController.readVersionSidecar,
+            emit: { MailController.emitDiagnostic("⚠ " + $0) })
+    }
 
     /// #303 — testable warn-once gate. Consumes `state` **only when a warning
     /// is actually produced**, so a no-drift result leaves the gate armed and a
@@ -3181,28 +3172,6 @@ actor MailController {
             "junk": try runScript(junkScript),
             "outbox": try runScript(outboxScript)
         ]
-    }
-
-    // MARK: - Address Operations
-
-    /// Extract name from email address
-    func extractNameFromAddress(address: String) throws -> String {
-        let script = """
-        tell application "Mail"
-            extract name from "\(appleScriptEscape(address))"
-        end tell
-        """
-        return try runScript(script)
-    }
-
-    /// Extract email address from full address string
-    func extractAddressFrom(address: String) throws -> String {
-        let script = """
-        tell application "Mail"
-            extract address from "\(appleScriptEscape(address))"
-        end tell
-        """
-        return try runScript(script)
     }
 
     // MARK: - Application Operations

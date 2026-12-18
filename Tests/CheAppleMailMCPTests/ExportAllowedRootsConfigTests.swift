@@ -23,13 +23,14 @@ final class ExportAllowedRootsConfigTests: XCTestCase {
         let m = try manifest()
         let env = try XCTUnwrap(((m["server"] as? [String: Any])?["mcp_config"] as? [String: Any])?["env"] as? [String: String])
         XCTAssertEqual(env["CHE_MAIL_EXPORT_ALLOWED_ROOTS"], "${user_config.export_allowed_roots}")
-        XCTAssertEqual(env.count, 1, "no other variable is set by the bundle")
+        XCTAssertEqual(env[MailAccessPolicy.key], "${user_config.mail_app_access}")
+        XCTAssertEqual(env.count, 2, "only export roots and application access are set by the bundle")
     }
 
     func testTheSettingIsAnOptionalStringWithAnEmptyDefault() throws {
         let config = try XCTUnwrap(try manifest()["user_config"] as? [String: Any])
-        // Every `${user_config.KEY}` the env uses must exist, and only this one.
-        XCTAssertEqual(Set(config.keys), ["export_allowed_roots"])
+        // Each environment placeholder must have a matching setting.
+        XCTAssertEqual(Set(config.keys), ["export_allowed_roots", "mail_app_access"])
         let entry = try XCTUnwrap(config["export_allowed_roots"] as? [String: Any])
         // A string, not `directory` + `multiple`: the spec defines array
         // expansion only for `args`, and the server needs one `:`-joined value.
@@ -39,6 +40,28 @@ final class ExportAllowedRootsConfigTests: XCTestCase {
         let description = try XCTUnwrap(entry["description"] as? String)
         XCTAssertTrue(description.contains("REPLACE"), "the replace-home semantics must be stated")
         XCTAssertNotNil(entry["title"] as? String)
+    }
+
+    // spectra-scenario: mail-access-policy / Bundle selection
+    func testBundleCanDisableMailIndependentlyOfExportRoots() throws {
+        let m = try manifest()
+        let config = try XCTUnwrap(m["user_config"] as? [String: Any])
+        let setting = try XCTUnwrap(config["mail_app_access"] as? [String: Any])
+        XCTAssertEqual(setting["type"] as? String, "string")
+        XCTAssertEqual(setting["default"] as? String, MailAccessPolicy.auto.rawValue)
+        XCTAssertEqual(setting["required"] as? Bool, true)
+        let explanation = try XCTUnwrap(setting["description"] as? String)
+        for term in ["auto", "never", "IMAP", "SMTP"] { XCTAssertTrue(explanation.contains(term), term) }
+        let env = try XCTUnwrap(((m["server"] as? [String: Any])?["mcp_config"] as? [String: Any])?["env"] as? [String: String])
+        let values = env.mapValues {
+            $0.replacingOccurrences(of: "${user_config.mail_app_access}", with: "never")
+              .replacingOccurrences(of: "${user_config.export_allowed_roots}", with: "/Volumes/Archive/Mail")
+        }
+        XCTAssertEqual(values, ["CHE_MAIL_APP_ACCESS": "never", "CHE_MAIL_EXPORT_ALLOWED_ROOTS": "/Volumes/Archive/Mail"])
+        let privacy = try String(contentsOf: Self.repoRoot.appendingPathComponent("mcpb/PRIVACY.md"), encoding: .utf8)
+        for term in ["IMAP", "SMTP", "CHE_MAIL_APP_ACCESS", "Keychain", "direct-transport-sent.json"] {
+            XCTAssertTrue(privacy.contains(term), term)
+        }
     }
 
     // MARK: - KNOWN GATE (deferred-live-verification.md)

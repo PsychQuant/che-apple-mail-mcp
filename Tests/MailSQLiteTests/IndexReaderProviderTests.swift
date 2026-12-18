@@ -125,6 +125,7 @@ final class IndexReaderProviderTests: XCTestCase {
 
     // MARK: - 3. recovery
 
+    // spectra-scenario: sqlite-query-engine / Index unavailable at startup becomes available later
     func testRetryAfterTheIntervalRecoversAndSaysSo() throws {
         let h = try makeHarness { $0 == 1 ? "authorization denied" : nil }
         XCTAssertNil(h.provider.current())
@@ -159,6 +160,7 @@ final class IndexReaderProviderTests: XCTestCase {
 
     // MARK: - 5. a permanent failure does not flood the log
 
+    // spectra-scenario: sqlite-query-engine / A repeated identical failure is logged once
     func testPersistentIdenticalFailureIsLoggedOnce() throws {
         let h = try makeHarness { _ in "Database does not exist" }
         for _ in 0..<10 {
@@ -211,6 +213,7 @@ final class IndexReaderProviderTests: XCTestCase {
         XCTAssertEqual(h.opens.count, 1)
     }
 
+    // spectra-scenario: sqlite-query-engine / check_fda reports the server's actual state
     func testForceRetryBypassesTheIntervalAndReportsRecovery() throws {
         let h = try makeHarness { $0 == 1 ? "authorization denied" : nil }
         XCTAssertNil(h.provider.current())
@@ -224,6 +227,8 @@ final class IndexReaderProviderTests: XCTestCase {
         XCTAssertEqual(h.opens.count, 2)
     }
 
+    // spectra-scenario: sqlite-query-engine / A repeated identical failure is logged once
+    // spectra-scenario: sqlite-query-engine / check_fda reports the server's actual state
     func testForceRetryReportsAFailureAndAlwaysLogsIt() throws {
         let h = try makeHarness { _ in "authorization denied" }
         XCTAssertNil(h.provider.current())

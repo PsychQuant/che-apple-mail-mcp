@@ -16,9 +16,8 @@ import XCTest
 /// default reports every message as unknown), the helper tests would stay green
 /// and these would not.
 ///
-/// Nothing here reaches Mail: the script-runner seam throws, so the identity
-/// refresh fails at once and the handler falls back to the SQLite account list.
-/// The only files read are the ones each test creates.
+/// Nothing here reaches Mail. The script seams either fail or return a test
+/// identity snapshot. The only files read are the ones each test creates.
 final class ExportHandlerTests: XCTestCase {
     private static let toolNames = ["batch_export_emails_markdown", "export_emails_markdown"]
 
@@ -86,7 +85,8 @@ final class ExportHandlerTests: XCTestCase {
 
     /// A server over the fixture index, with every piece of process-global
     /// state it reads set for this test and restored afterwards.
-    private func makeServer() async throws -> (server: CheAppleMailMCPServer, root: URL) {
+    private func makeServer(identityRequests: ManagedAtomicCounter? = nil, access: MailAccessPolicy = .auto) async throws
+        -> (server: CheAppleMailMCPServer, root: URL) {
         let root = try makeRoot()
         let indexPath = root.appendingPathComponent("Envelope Index").path
         try writeIndex(at: indexPath)
@@ -115,8 +115,14 @@ final class ExportHandlerTests: XCTestCase {
         // stubbed too: if an export path ever calls it, it fails here instead of
         // reaching Mail (#581 verify).
         await MailController.shared.setTestSeams(scriptRunner: { _ in
+            if let identityRequests {
+                identityRequests.increment()
+                // The sender of message 7 is a configured alias absent from the local mapping.
+                return #"{"version":1,"count":1,"accounts":[{"id":"UUID-A","addresses":["owner@example.test","sender@example.test"],"available":true}]}"#
+            }
             throw MailError.operationFailed("ExportHandlerTests: no Mail in this test")
         }, refusal: nil, scriptListRunner: { _ in
+            identityRequests?.increment()
             throw MailError.operationFailed("ExportHandlerTests: no Mail in this test")
         }, automationGranted: false)
         addTeardownBlock { await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil) }
@@ -124,7 +130,7 @@ final class ExportHandlerTests: XCTestCase {
         let server = try await CheAppleMailMCPServer(
             databasePath: indexPath, initialSync: false,
             classificationDirectory: root.appendingPathComponent("classification", isDirectory: true),
-            accountMapping: ["UUID-A": "Fixture"])
+            accountMapping: ["UUID-A": "Fixture"], appAccess: access)
         return (server, root)
     }
 
@@ -149,6 +155,91 @@ final class ExportHandlerTests: XCTestCase {
     private func items(_ manifest: [String: Any]) throws -> [String: [String: Any]] {
         let list = try XCTUnwrap(manifest["items"] as? [[String: Any]])
         return Dictionary(uniqueKeysWithValues: list.map { ($0["id"] as? String ?? "", $0) })
+    }
+
+    // MARK: - Identity source
+
+    private static let forceRefresh: [String: Value] = ["opts": .object(["refresh_identity": .bool(true)])]
+
+    // spectra-scenario: mail-access-policy / Cold and expired cache
+    func testColdExportDoesNotLoadIdentitiesUnderEitherToolName() async throws {
+        let requests = ManagedAtomicCounter()
+        let (server, root) = try await makeServer(identityRequests: requests)
+        for tool in Self.toolNames {
+            let options: [[String: Value]] = [[:], ["opts": .object(["refresh_identity": .bool(false)])]]
+            for (index, extra) in options.enumerated() {
+                let manifest = try await export(server, tool: tool, ids: ["7"],
+                                                outputDir: root.appendingPathComponent("cold-\(tool)-\(index)"), extra: extra)
+                XCTAssertEqual(requests.value, 0, tool)
+                XCTAssertEqual(manifest["identity_source"] as? String, "sqlite_primary_fallback", tool)
+                XCTAssertEqual(manifest["identity_complete"] as? Bool, false, tool)
+                XCTAssertNil(manifest["identity_cache_age_seconds"], tool)
+                XCTAssertEqual(try items(manifest)["7"]?["direction_inferred"] as? Bool, true, tool)
+            }
+        }
+    }
+
+    // spectra-scenario: mail-access-policy / Explicit refresh
+    func testExplicitRefreshSuppliesBothExportNamesWithoutAnotherLookup() async throws {
+        let requests = ManagedAtomicCounter()
+        let (server, root) = try await makeServer(identityRequests: requests)
+        for (index, tool) in Self.toolNames.enumerated() {
+            let forced = try await export(server, tool: tool, ids: ["7"],
+                                          outputDir: root.appendingPathComponent("force-\(tool)"), extra: Self.forceRefresh)
+            XCTAssertEqual(requests.value, index + 1, tool)
+            let other = Self.toolNames[1 - index]
+            let hit = try await export(server, tool: other, ids: ["7"],
+                                       outputDir: root.appendingPathComponent("cached-\(other)"))
+            XCTAssertEqual(requests.value, index + 1, other)
+            for manifest in [forced, hit] {
+                XCTAssertEqual(manifest["identity_source"] as? String, "mail_account_cache")
+                XCTAssertEqual(manifest["identity_complete"] as? Bool, true)
+                XCTAssertNotNil(manifest["identity_cache_age_seconds"] as? Int)
+                let item = try XCTUnwrap(try items(manifest)["7"])
+                XCTAssertNil(item["direction_inferred"])
+                let path = try XCTUnwrap(item["written_path"] as? String)
+                let markdown = try String(contentsOfFile: path, encoding: .utf8)
+                XCTAssertTrue(markdown.split(separator: "\n").contains("direction: sent"))
+            }
+        }
+    }
+
+    // spectra-scenario: mail-access-policy / Explicit refresh
+    func testNeverUsesLocalIdentityAndRefusesRefreshBeforeCreatingOutput() async throws {
+        let requests = ManagedAtomicCounter()
+        let (server, root) = try await makeServer(identityRequests: requests, access: .never)
+        for tool in Self.toolNames {
+            let local = try await export(server, tool: tool, ids: ["7"], outputDir: root.appendingPathComponent("local-\(tool)"))
+            XCTAssertEqual(local["identity_source"] as? String, "sqlite_primary_fallback", tool)
+            XCTAssertEqual(local["identity_complete"] as? Bool, false, tool)
+            XCTAssertEqual(try items(local)["7"]?["direction_inferred"] as? Bool, true, tool)
+            let refused = root.appendingPathComponent("refused-\(tool)")
+            do {
+                _ = try await export(server, tool: tool, ids: ["7"], outputDir: refused, extra: Self.forceRefresh)
+                XCTFail("unexpected identity refresh for \(tool)")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains("MAIL_APP_DISABLED"), "\(tool): \(error)")
+                XCTAssertTrue(error.localizedDescription.contains(tool), "\(tool): \(error)")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath: refused.path), tool)
+            XCTAssertEqual(requests.value, 0, tool)
+        }
+    }
+
+    func testCancelledExportDoesNotRefreshOrWrite() async throws {
+        let requests = ManagedAtomicCounter()
+        let (server, root) = try await makeServer(identityRequests: requests)
+        let output = root.appendingPathComponent("cancelled")
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            _ = try await export(server, ids: ["7"], outputDir: output, extra: Self.forceRefresh)
+        }
+        do {
+            try await task.value
+            XCTFail("cancelled export completed")
+        } catch is CancellationError {}
+        XCTAssertEqual(requests.value, 0)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))
     }
 
     // MARK: - Draft lookup

@@ -3,15 +3,34 @@ import Logging
 import MCP
 import MailSQLite
 
+/// The two direct tools must use the same state directory (including the
+/// submission lock), credential source and transport. Never supplied by MCP.
+struct DirectTransportServices: Sendable {
+    let stateDirectory: URL
+    let password: @Sendable (String) throws -> String?
+    let openSession: @Sendable (DirectTransportConfig.Account, String) async throws -> DirectTransportSession
+
+    static let live = Self(
+        stateDirectory: ClassificationPolicyStore.defaultDirectory,
+        password: { try DirectTransportCredential.read(address: $0) },
+        openSession: { try await SwiftMailSession.open(account: $0, password: $1) })
+}
+
 /// MCP Server for Apple Mail
 class CheAppleMailMCPServer {
     private let server: Server
     private let transport: ShutdownOnWriteFailureTransport
+    private let appAccess: MailAccessPolicy
+    private let directTransport: DirectTransportServices
+    private let localMailReaders: LocalMailReaders
+    private let rolesDirectory: URL
     private let mailController = MailController.shared
     private let accountIdentityCache = AccountIdentityCache {
         try await MailController.shared.configuredAccountIdentities()
     }
     private let tools: [Tool]
+    /// The tools this instance answers `tools/list` with. For tests.
+    var registeredTools: [Tool] { tools }
     /// Owns the Envelope Index reader and retries the open when it failed (#537).
     private let indexProvider: IndexReaderProvider
     /// The reader, or `nil` while it cannot be opened. Asked on every use, so a
@@ -40,15 +59,22 @@ class CheAppleMailMCPServer {
     private let smartMailboxControl: (any SmartMailboxMailControl)?
 
     init(databasePath: String = EnvelopeIndexReader.defaultDatabasePath,
-         initialSync: Bool = true,
+         initialSync: Bool = false,
          classificationDirectory: URL = ClassificationPolicyStore.defaultDirectory,
          classificationLoader: (@Sendable (String) async throws -> ClassificationMessage)? = nil,
          accountMapping: [String: String]? = nil,
          vipMailboxesPath: String? = nil,
          messageIDLookupFactory: (@Sendable () -> MessageIDLookup)? = nil,
+         appAccess: MailAccessPolicy? = nil,
+         directTransport: DirectTransportServices = .live,
+         localMailReaders: LocalMailReaders = .live,
          smartMailboxDirectory: String? = nil,
          smartMailboxMailAppPath: String? = nil,
          smartMailboxControl: (any SmartMailboxMailControl)? = nil) async throws {
+        self.appAccess = try appAccess ?? MailAccessPolicy.configured()
+        self.directTransport = directTransport
+        self.localMailReaders = localMailReaders
+        self.rolesDirectory = classificationDirectory
         self.accountMapping = accountMapping
         self.smartMailboxDirectory = smartMailboxDirectory
         self.smartMailboxMailAppPath = smartMailboxMailAppPath
@@ -68,8 +94,8 @@ class CheAppleMailMCPServer {
         self.transport = ShutdownOnWriteFailureTransport(
             wrapping: StdioTransport(), logger: Logger(label: "che-apple-mail-mcp"))
 
-        // SQLite reader (optional — read tools fall back to AppleScript while it
-        // is unavailable). The provider makes the first attempt right here, so a
+        // The SQLite reader is optional. Only auto permits native fallback
+        // when it is unavailable. The provider first tries to open here, so a
         // startup failure is logged as before (now with the FDA probe result
         // added); it keeps retrying after that (#537). Unless a test passes
         // `accountMapping` (#612), the account mapping is read from AccountsMap.plist
@@ -90,9 +116,13 @@ class CheAppleMailMCPServer {
 
         await registerHandlers()
 
-        // Fire-and-forget: trigger Mail.app sync so Envelope Index is fresh.
-        // If Mail.app isn't running, this starts it. IDLE/fetch takes over after.
-        if initialSync { Task { try? await mailController.checkForNewMail() } }
+        // Startup checks our own version file only. Keep the explicit sync
+        // option for the stdio probe that simulates a blocked Mail actor.
+        let requestSync = initialSync && self.appAccess == .auto
+        Task { [mailController] in
+            await mailController.warnIfStale()
+            if requestSync { _ = try? await mailController.checkForNewMail() }
+        }
     }
 
     func run() async throws {
@@ -105,32 +135,99 @@ class CheAppleMailMCPServer {
     // MARK: - Index read failures (#549)
 
     /// A read the Envelope Index could not complete (prepare or step failure,
-    /// database not open). These fall back to AppleScript; resolution answers
+    /// database not open). Auto can fall back for these. Resolution answers
     /// such as `accountNotResolvable` and `mailboxNotResolvable` do not.
     static func isIndexReadFailure(_ error: Error) -> Bool {
         if case MailSQLiteError.queryFailed = error { return true }
         return false
     }
 
-    static func logIndexFallback(_ tool: String, _ error: Error) {
+    /// Only auto can return nil to a read handler with a Mail fallback.
+    private func readIndex(for tool: String) throws -> EnvelopeIndexReader? {
+        let reader = indexReader
+        if reader == nil, appAccess == .never {
+            throw MailAccessPolicy.unavailable(tool, Self.missingIndex)
+        }
+        return reader
+    }
+
+    private static let missingIndex = "The Envelope Index is unavailable. Check Full Disk Access with check_fda."
+
+    private func logIndexFallback(_ tool: String, _ error: Error) throws {
+        if appAccess == .never {
+            throw MailAccessPolicy.unavailable(tool, "The local index query failed.")
+        }
         Diagnostics.emit("SQLite \(tool) fast path failed: \(error.localizedDescription); "
             + "falling through to AppleScript\n")
     }
 
-    /// `list_attachments`' two index reads, or `nil` (logged) when the index
-    /// could not complete them, so the tool falls back to AppleScript (#549).
-    static func indexAttachmentRows(_ reader: EnvelopeIndexReader,
-                                    rowId: Int) -> ([[String: Any]], String?)? {
+    /// An absent row and an unreadable file each allow auto to ask Mail.
+    /// Keep local paths and raw SQLite errors out of the tool response.
+    private func readLocalMessage<T>(_ tool: String, id: String, perItem: Bool = false,
+                                     read: (EnvelopeIndexReader, Int) throws -> T?) throws -> T? {
+        // The parameter is judged before the index: under `never` a malformed id is a parameter
+        // error whether or not the index can be opened.
+        if appAccess == .never, Int(id) == nil { throw MailError.invalidParameter("id must be a numeric message id") }
+        guard let reader = try readIndex(for: tool) else { return nil }
+        guard let rowID = Int(id) else { return nil }
+        let cause: FastPathFallthrough
         do {
-            return (try reader.listAttachments(messageId: rowId),
-                    try reader.mailboxURL(forMessageId: rowId))
+            if let value = try read(reader, rowID) { return value }
+            cause = .rowIdNotIndexed
         } catch {
-            logIndexFallback("list_attachments", error)
-            return nil
+            if appAccess == .never {
+                let reason = Self.isIndexReadFailure(error)
+                    ? "The message could not be read from the local index."
+                    : "The local .emlx is missing or unreadable. Check the download and Full Disk Access."
+                throw MailAccessPolicy.unavailable(tool, reason)
+            }
+            cause = .error(error.localizedDescription)
+        }
+        if appAccess == .never {
+            throw MailAccessPolicy.unavailable(tool, "The message has no matching local mailbox row.")
+        }
+        logFastPathFallthrough(tool: tool, rowId: rowID, reason: cause, perItem: perItem)
+        return nil
+    }
+
+    /// A query that found no attachments is only conclusive for a known
+    /// message. In auto preserve the historical, unvalidated metadata result.
+    private func indexAttachmentRows(_ tool: String, id: String, perItem: Bool = false) throws
+        -> (Int, [[String: Any]], String?)? {
+        try readLocalMessage(tool, id: id, perItem: perItem) { reader, rowID in
+            let rows = try reader.listAttachments(messageId: rowID)
+            let url = try reader.mailboxURL(forMessageId: rowID)
+            if url == nil, appAccess == .never { return nil }
+            return (rowID, rows, url)
         }
     }
 
     // MARK: - Tool Definitions
+
+    private static let transportOption: Value = .object([
+        "type": .string("string"), "enum": .array([.string("mail"), .string("imap")]),
+        "default": .string("mail"),
+        "description": .string("mail uses the original Mail operation. imap explicitly requests a configured server account, with no fallback to Mail. Never repeat an unknown result automatically.")
+    ])
+    private static let expectedMessageIDOption: Value = .object([
+        "type": .string("string"),
+        "description": .string("IMAP only. If provided, require this exact Message-ID including angle brackets in addition to verifying the local row, account, mailbox, UID and UIDVALIDITY.")
+    ])
+    private static let imapChangeNote = " With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync."
+    private static let draftReceiptNote = " For an unindexed server draft only, replace id with a complete draft_receipt from append_draft or IMAP create_draft and supply account_id. The server rechecks the drafts mailbox and Draft flag."
+    private static let draftReceiptOption: Value = .object([
+        "type": .string("object"), "description": .string("IMAP only. Original appended result with UID and UIDVALIDITY. Do not combine with id or expected_message_id."),
+        "additionalProperties": .bool(false),
+        "properties": .object([
+            "outcome": .object(["type": .string("string"), "enum": .array([.string("appended")])]),
+            "message_id": .object(["type": .string("string")]),
+            "mailbox": .object(["type": .string("string")]),
+            "uid": .object(["type": .string("integer"), "minimum": .int(1), "maximum": .int(4294967294)]),
+            "uid_validity": .object(["type": .string("integer"), "minimum": .int(1), "maximum": .int(4294967295)]),
+            "notes": .object(["type": .string("array"), "items": .object(["type": .string("string")])])
+        ]),
+        "required": .array([.string("outcome"), .string("message_id"), .string("mailbox"), .string("uid"), .string("uid_validity")])
+    ])
 
     static func defineTools() -> [Tool] {
         definedTools().map { tool in
@@ -146,8 +243,11 @@ class CheAppleMailMCPServer {
             // Account Tools
             Tool(
                 name: "list_accounts",
-                description: "List all mail accounts configured in Apple Mail",
-                inputSchema: .object(["type": .string("object"), "properties": .object([:])])
+                description: "List accounts from local Mail directories and AccountsMap.plist. Local rows have account_source=local, enabled=null and identity_complete=false. An unknown address leaves the UUID as the name. If the directory cannot be read or a primary address is missing, auto tries Mail for the configured list (account_source=mail).",
+                inputSchema: .object(["type": .string("object"), "properties": .object([
+                    "include_configured": .object(["type": .string("boolean"), "default": .bool(false),
+                        "description": .string("Require Mail's configured aliases and enabled states. Fails if unavailable or CHE_MAIL_APP_ACCESS=never.")])
+                ])])
             ),
             Tool(
                 name: "check_fda",
@@ -168,7 +268,7 @@ class CheAppleMailMCPServer {
             MailLogTool.definition,
             Tool(
                 name: "get_account_info",
-                description: "Get detailed information about a specific mail account",
+                description: "Look up a local mail account. Local enabled state is unknown (null) and addresses omit aliases. For configured addresses and enabled state use list_accounts with include_configured=true in auto mode.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -227,7 +327,7 @@ class CheAppleMailMCPServer {
                     "properties": .object([
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name (e.g., 'INBOX')")]),
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account")]),
-                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). Used only by the AppleScript fallback path; the SQLite fast path is account-agnostic (#180).")]),
+                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). When not empty it selects the account on the local read and on the Mail fallback alike, ahead of account_name (#739).")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Maximum number of emails to return (default: 50)")])
                     ]),
                     "required": .array([.string("mailbox"), .string("account_name")])
@@ -235,7 +335,7 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "get_email",
-                description: "Get full content of a specific email. Returns HTML by default (preserving links), or plain text/raw source with format parameter. Caveat (#561): the decoding of malformed mail (raw 8-bit bytes in a quoted-printable part, non-ASCII bytes under a us-ascii label) was tested on synthetic messages and has not been compared against a real mailbox.",
+                description: "Get full content of a specific email. Reads the local .emlx first. In CHE_MAIL_APP_ACCESS=never a header-only partial message returns body_downloaded=false and nudge_delivered=false without asking Mail to download it. Returns HTML by default (preserving links), or plain text/raw source with format parameter. Caveat (#561): the decoding of malformed mail (raw 8-bit bytes in a quoted-printable part, non-ASCII bytes under a us-ascii label) was tested on synthetic messages and has not been compared against a real mailbox.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -278,7 +378,7 @@ class CheAppleMailMCPServer {
                     "properties": .object([
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name (optional)")]),
                         "account_name": .object(["type": .string("string"), "description": .string("Account name (optional)")]),
-                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). Used only by the AppleScript fallback path; the SQLite fast path is account-agnostic (#180).")])
+                        "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID (from search_emails / list_accounts) to disambiguate accounts that share a display_name (#101). When not empty it selects the account on the local read and on the Mail fallback alike, ahead of account_name (#739).")])
                     ])
                 ])
             ),
@@ -286,40 +386,48 @@ class CheAppleMailMCPServer {
             // Email Action Tools
             Tool(
                 name: "mark_read",
-                description: "Mark an email as read or unread",
+                description: "Mark an email as read or unread" + Self.imapChangeNote + Self.draftReceiptNote,
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "draft_receipt": Self.draftReceiptOption,
+                        "expected_message_id": Self.expectedMessageIDOption,
                         "id": .object(["type": .string("string"), "description": .string("The email ID")]),
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name")]),
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account (display_name)")]),
                         "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID for disambiguation when multiple accounts share a display_name (see #101). From search_emails results.")]),
                         "read": .object(["type": .string("boolean"), "description": .string("true=read, false=unread")])
                     ]),
-                    "required": .array([.string("id"), .string("mailbox"), .string("account_name"), .string("read")])
+                    "required": .array([.string("mailbox"), .string("account_name"), .string("read")])
                 ])
             ),
             Tool(
                 name: "flag_email",
-                description: "Flag or unflag an email",
+                description: "Flag or unflag an email" + Self.imapChangeNote + Self.draftReceiptNote,
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "draft_receipt": Self.draftReceiptOption,
+                        "expected_message_id": Self.expectedMessageIDOption,
                         "id": .object(["type": .string("string"), "description": .string("The email ID")]),
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name")]),
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account (display_name)")]),
                         "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID for disambiguation when multiple accounts share a display_name (see #101). From search_emails results.")]),
                         "flagged": .object(["type": .string("boolean"), "description": .string("true=flag, false=unflag")])
                     ]),
-                    "required": .array([.string("id"), .string("mailbox"), .string("account_name"), .string("flagged")])
+                    "required": .array([.string("mailbox"), .string("account_name"), .string("flagged")])
                 ])
             ),
             Tool(
                 name: "move_email",
-                description: "Move an email to another mailbox",
+                description: "Move an email to another mailbox" + Self.imapChangeNote,
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "expected_message_id": Self.expectedMessageIDOption,
                         "id": .object(["type": .string("string"), "description": .string("The email ID")]),
                         "from_mailbox": .object(["type": .string("string"), "description": .string("Source mailbox")]),
                         "to_mailbox": .object(["type": .string("string"), "description": .string("Destination mailbox")]),
@@ -331,10 +439,12 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "delete_email",
-                description: "Delete an email (move to trash)",
+                description: "Delete an email (move to trash)" + Self.imapChangeNote,
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "expected_message_id": Self.expectedMessageIDOption,
                         "id": .object(["type": .string("string"), "description": .string("The email ID")]),
                         "mailbox": .object(["type": .string("string"), "description": .string("Mailbox name")]),
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account (display_name)")]),
@@ -409,7 +519,7 @@ class CheAppleMailMCPServer {
             // Draft Tools
             Tool(
                 name: "list_drafts",
-                description: "List all draft emails for one account. Each entry carries `subject` and the draft's current numeric `id` (message ROWID), accepted by update_draft.draft_id and delete_email.id. This is not a stable key: autosave or synchronization can replace the row even before the next call. Use a freshly listed id promptly and handle a stale-id refusal; for an unchanged exact subject that is unique in the same account scope, update_draft.subject_match is an alternative content selector, not a permanent identity. Resolves the account's real drafts mailbox via Mail's unified drafts mailbox (works with localized/provider-specific names like Gmail's [Gmail]/草稿 — no hardcoded 'Drafts' lookup, see #174).",
+                description: "List all draft emails for one account. Each entry carries `subject` and the draft's current numeric `id` (message ROWID), accepted by update_draft.draft_id and delete_email.id. This is not a stable key: autosave or synchronization can replace the row even before the next call. Use a freshly listed id promptly and handle a stale-id refusal; for an unchanged exact subject that is unique in the same account scope, update_draft.subject_match is an alternative content selector, not a permanent identity. Resolves the account's real drafts mailbox via Mail's unified drafts mailbox (works with localized/provider-specific names like Gmail's [Gmail]/草稿 — no hardcoded 'Drafts' lookup, see #174). With mailbox-roles.json, a matching account_id and a verified drafts path, reads the local index and labels each row source=configured. Otherwise the native path requires auto mode.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -421,11 +531,15 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "create_draft",
-                description: composeSignatureToolDescription + " " + "On the GUI path, MAILTO_URL_TOO_LONG refuses encoded URLs above 8000 before any GUI operation; check_compose_length reports exact body/total size. The opt-in direct write has no such limit: when it creates the draft, a long body is written in full (a line over 998 octets makes the html part quoted-printable, #588). Create a short or empty-body draft and manually paste the full body in Mail (keep it where the user chooses), or use separately approved smaller messages. Create a new draft email. On the GUI path, success leaves the compose window open for review, manual edits and attachments; autosave or synchronization may change the saved draft ROWID before a later call. No cross-resave stable selector is exposed: both ROWID and RFC Message-ID changed in a controlled Mail resave (#405); do not treat a draft id as permanent. Display-name recipients (Name <email>) in to, cc AND bcc ride the clean path on DRAFTS: each list carrying a display name is omitted from the mailto URL and filled through the compose window — the field is located by its AXIdentifier (Mail.toField / Mail.ccField / Mail.bccField), focused, pasted from the clipboard, Tab-committed, and its tokens read back (count + display names) before the save (#277 to, #404 cc/bcc; needs Accessibility). A hidden Bcc field is revealed via View ▸ Bcc Address Field and deliberately left visible — the result says bcc_field_revealed: true. After the save — only when cc or bcc carried a display name; a bare-address call gets no recipients_verified — the draft carrying this subject (newest id wins, #409: another same-subject draft can be selected) has its cc/bcc ADDRESSES re-read and compared with the request: the result says recipients_verified: true, or recipients_verified: false with a recipients_diff JSON object, or recipients_receipt: unavailable when the read could not run — the draft is kept in every case, never deleted. Recipient receipt reads stop on the first failure without retry; only successful NOTFOUND reads are polled (at most three reads with 0.4 seconds between reads). Caveat: that receipt scans every account's drafts mailbox through a cancellable osascript subprocess (#406); when it hits the 45 s deadline the result says unavailable (not \"not found\") and the draft is still saved. Caveat (#408): Mail.toField / Mail.ccField / Mail.bccField were observed on Mail for macOS 27 only. One macOS 27 live run covered a mixed named+bare multi-recipient Cc list with named To/Bcc; Contacts-renamed token behavior and macOS 13–26 field identifiers remain unverified. Field lookup/reveal failure paths include FILLFIELD and BCCREVEAL before the explicit save; GUI cleanup can still fail and leave a window or draft. The body comes from Mail's own editor — or, only with CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1 and a call that meets every condition of the experimental direct-write path (the closed lists in the message-composition spec, Requirement: Direct-write draft path; if any condition fails the call takes this GUI path), from a MIME message written straight into Mail's store, which opens no window and needs Full Disk Access and Automation instead of Accessibility (#472/#475) — never from an AppleScript body assignment — that assignment triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\">, which the sender cannot see locally while Gmail and Outlook show it as quoted text (#304). If a preflight eligibility check refuses the call before GUI work starts, it FAILS with a named reason and an alternative and creates/sends nothing. Eight named input/eligibility reasons (these govern the GUI path; when the opt-in direct write creates the draft, Accessibility and the length limit do not apply): encoded mailto URL above 8000 (MAILTO_URL_TOO_LONG); format is not 'plain'; empty subject; Accessibility not granted (grant it, or use open_mailto — zero TCC, no attachments); from_address is not a bare addr-spec; an attachment path contains non-ASCII characters (create the draft without attachments and drag the file in, #220); a to/cc/bcc recipient carries a display name on a SEND — never on a draft, where display names are GUI-filled (#277/#404); signature mode named whose name is missing or not unique in Mail (use list_signatures, or mode none). If a To/Cc/Bcc list contains any display name, that entire list (including bare entries and Bcc addresses) is temporarily written to the system clipboard for GUI filling. Clipboard-reading apps or Universal Clipboard may obtain it depending on system settings. Restoring prior clipboard contents cannot revoke data already read or synced. Use an all-bare list or enter recipients manually in Mail to avoid this named-list clipboard path. Does NOT thread: this tool sets no In-Reply-To/References (the mailto URL it builds adds no header field beyond cc, bcc, subject and body, and the direct-write MIME carries no such headers), so a reply drafted here is a fresh compose — one such draft was observed outside the original conversation (#510). Whether Mail honors an In-Reply-To passed through mailto has not been tested. For a draft whose headers carry the original's In-Reply-To/References, use reply_email with save_as_draft: true — the sender account is chosen by Mail's reply command (no from_address parameter).",
+                description: "transport=imap creates a server draft using the configured sender without opening Mail or sending. Supports named recipients, plain text, HTML, inline Markdown, and local attachments. No Mail signature. Returns message_id and appended, not_appended or unknown. Review before any separate send_draft and never retry unknown automatically. The following applies to transport=mail (default). " + composeSignatureToolDescription + " " + "On the GUI path, MAILTO_URL_TOO_LONG refuses encoded URLs above 8000 before any GUI operation; check_compose_length reports exact body/total size. The opt-in direct write has no such limit: when it creates the draft, a long body is written in full (a line over 998 octets makes the html part quoted-printable, #588). Create a short or empty-body draft and manually paste the full body in Mail (keep it where the user chooses), or use separately approved smaller messages. Create a new draft email. On the GUI path, success leaves the compose window open for review, manual edits and attachments; autosave or synchronization may change the saved draft ROWID before a later call. No cross-resave stable selector is exposed: both ROWID and RFC Message-ID changed in a controlled Mail resave (#405); do not treat a draft id as permanent. Display-name recipients (Name <email>) in to, cc AND bcc ride the clean path on DRAFTS: each list carrying a display name is omitted from the mailto URL and filled through the compose window — the field is located by its AXIdentifier (Mail.toField / Mail.ccField / Mail.bccField), focused, pasted from the clipboard, Tab-committed, and its tokens read back (count + display names) before the save (#277 to, #404 cc/bcc; needs Accessibility). A hidden Bcc field is revealed via View ▸ Bcc Address Field and deliberately left visible — the result says bcc_field_revealed: true. After the save — only when cc or bcc carried a display name; a bare-address call gets no recipients_verified — the draft carrying this subject (newest id wins, #409: another same-subject draft can be selected) has its cc/bcc ADDRESSES re-read and compared with the request: the result says recipients_verified: true, or recipients_verified: false with a recipients_diff JSON object, or recipients_receipt: unavailable when the read could not run — the draft is kept in every case, never deleted. Recipient receipt reads stop on the first failure without retry; only successful NOTFOUND reads are polled (at most three reads with 0.4 seconds between reads). Caveat: that receipt scans every account's drafts mailbox through a cancellable osascript subprocess (#406); when it hits the 45 s deadline the result says unavailable (not \"not found\") and the draft is still saved. Caveat (#408): Mail.toField / Mail.ccField / Mail.bccField were observed on Mail for macOS 27 only. One macOS 27 live run covered a mixed named+bare multi-recipient Cc list with named To/Bcc; Contacts-renamed token behavior and macOS 13–26 field identifiers remain unverified. Field lookup/reveal failure paths include FILLFIELD and BCCREVEAL before the explicit save; GUI cleanup can still fail and leave a window or draft. The body comes from Mail's own editor — or, only with CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1 and a call that meets every condition of the experimental direct-write path (the closed lists in the message-composition spec, Requirement: Direct-write draft path; if any condition fails the call takes this GUI path), from a MIME message written straight into Mail's store, which opens no window and needs Full Disk Access and Automation instead of Accessibility (#472/#475) — never from an AppleScript body assignment — that assignment triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\">, which the sender cannot see locally while Gmail and Outlook show it as quoted text (#304). If a preflight eligibility check refuses the call before GUI work starts, it FAILS with a named reason and an alternative and creates/sends nothing. Eight named input/eligibility reasons (these govern the GUI path; when the opt-in direct write creates the draft, Accessibility and the length limit do not apply): encoded mailto URL above 8000 (MAILTO_URL_TOO_LONG); format is not 'plain'; empty subject; Accessibility not granted (grant it, or use open_mailto — zero TCC, no attachments); from_address is not a bare addr-spec; an attachment path contains non-ASCII characters (create the draft without attachments and drag the file in, #220); a to/cc/bcc recipient carries a display name on a SEND — never on a draft, where display names are GUI-filled (#277/#404); signature mode named whose name is missing or not unique in Mail (use list_signatures, or mode none). If a To/Cc/Bcc list contains any display name, that entire list (including bare entries and Bcc addresses) is temporarily written to the system clipboard for GUI filling. Clipboard-reading apps or Universal Clipboard may obtain it depending on system settings. Restoring prior clipboard contents cannot revoke data already read or synced. Use an all-bare list or enter recipients manually in Mail to avoid this named-list clipboard path. Does NOT thread: this tool sets no In-Reply-To/References (the mailto URL it builds adds no header field beyond cc, bcc, subject and body, and the direct-write MIME carries no such headers), so a reply drafted here is a fresh compose — one such draft was observed outside the original conversation (#510). Whether Mail honors an In-Reply-To passed through mailto has not been tested. For a draft whose headers carry the original's In-Reply-To/References, use reply_email with save_as_draft: true — the sender account is chosen by Mail's reply command (no from_address parameter).",
 
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "account_id": .object(["type": .string("string"), "description": .string("IMAP only. Configured account UUID. Otherwise from_address must select one configured sender.")]),
+                        "from_name": .object(["type": .string("string"), "description": .string("Optional sender display name, IMAP only.")]),
+                        "reply_to_message_id": .object(["type": .string("string"), "description": .string("IMAP only. Set In-Reply-To and References to this parent Message-ID. Recipients remain explicit.")]),
                         "signature": ComposeSignatureSelection.schema,
                         "to": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Recipient email addresses. Accepts bare addresses or RFC 5322 mailbox form (Name <a@b.c>, #251). On a draft a list carrying ANY display name is omitted from the mailto URL and filled through the compose window: the field is located by its AXIdentifier (Mail.toField), focused, pasted, Tab-committed, and its token COUNT is read back before saving (named tokens are also name-checked; a bare address's token is not, since Mail may render a Contacts card name) — #277/#404, needs Accessibility. Without Accessibility the call fails with a named reason (no legacy fallback exists since #304).")]),
                         "cc": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Carbon copy recipients (optional). Accepts bare addresses or RFC 5322 mailbox form (Name <a@b.c>, #251). Bare-address cc rides the mailto URL; a cc list carrying ANY display name is filled through the compose window's Mail.ccField (located by AXIdentifier, focused, pasted, Tab-committed, token count read back) — #404. After the save the draft's cc/bcc ADDRESSES are re-read and compared with the request: the result says recipients_verified: true, or recipients_verified: false with a recipients_diff JSON object, or recipients_receipt: unavailable when that read could not run (#406) — the draft is kept in every case. Needs Accessibility; no legacy fallback exists since #304.")]),
@@ -433,7 +547,7 @@ class CheAppleMailMCPServer {
                         "subject": .object(["type": .string("string"), "description": .string("Email subject")]),
                         "body": .object(["type": .string("string"), "description": .string("Email body content (interpreted according to 'format')")]),
                         "attachments": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Absolute file paths to attach (optional)")]),
-                        "format": .object(["type": .string("string"), "enum": .array([.string("plain")]), "description": .string("Body format. \"plain\" is the ONLY supported value and the default when omitted: the body is delivered verbatim through Mail's own editor. \"markdown\" and \"html\" were removed in #304 — no path this server ships today can deliver rich text without assigning the AppleScript html-content property, and that triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\"> (invisible to the sender, shown as quoted text by Gmail and Outlook). This is a product integration limit, not proof of impossibility: #306 reports rich-paste drafts and HTML-combination Sent/received MIME passing. Those ASCII results do not establish other OS versions, CJK, or sending with every flavor (#310). Passing either value fails with that explanation; see #308 / #309 for alternative rich-text architectures.")]),
+                        "format": .object(["type": .string("string"), "enum": .array([.string("plain"), .string("html"), .string("markdown")]), "description": .string("Default plain. For Mail, plain is the ONLY supported format. HTML and inline Markdown require explicit transport=imap.")]),
                         "from_address": .object(["type": .string("string"), "description": .string("Optional — email address of the account to save the draft UNDER (sender selection). Must match one of your Mail.app accounts' addresses. Omit to use Mail.app's default account. Use list_accounts to discover available email addresses. Clean path supported (#219): the GUI selects this account via the compose window's From popup and READS BACK the selection, comparing addr-spec exactly — any mismatch aborts the call rather than risk sending from the wrong account. On the GUI path this needs Accessibility (the experimental direct-write path requires from_address and needs Full Disk Access and Automation instead), and the address must be a bare addr-spec (a quoted local-part cannot be matched safely, so it is refused).")]),
                     ]),
                     "required": .array([.string("to"), .string("subject"), .string("body")])
@@ -584,7 +698,7 @@ class CheAppleMailMCPServer {
             // Rule Tools
             Tool(
                 name: "list_rules",
-                description: "List all mail rules",
+                description: "List all mail rules Reads a recognized Mail rules plist first. Missing or unsupported local data requires auto mode and Mail.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
             Tool(
@@ -601,7 +715,7 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "get_rule_details",
-                description: "Get detailed information about a mail rule",
+                description: "Get detailed information about a mail rule Reads verified rule and active-state fields locally when available. Only auto mode can request missing data from Mail.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -638,7 +752,7 @@ class CheAppleMailMCPServer {
             // Mail Check & Sync Tools
             Tool(
                 name: "check_for_new_mail",
-                description: "Trigger a check for new email",
+                description: "Explicitly ask Mail to check for new messages. Startup no longer checks for mail. Requires CHE_MAIL_APP_ACCESS=auto (the default).",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -649,7 +763,7 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "synchronize_account",
-                description: "Synchronize an IMAP account with the server. Supply account_name (description) and/or account_id (UUID) — at least one is required.",
+                description: "Ask Mail to synchronize an IMAP account with the server (auto mode only). Local reads reflect the last Mail sync, including after direct writes. Supply account_name (description) and/or account_id (UUID) — at least one is required.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -664,10 +778,12 @@ class CheAppleMailMCPServer {
             // Advanced Email Tools
             Tool(
                 name: "copy_email",
-                description: "Copy an email to another mailbox",
+                description: "Copy an email to another mailbox" + Self.imapChangeNote,
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
+                        "transport": Self.transportOption,
+                        "expected_message_id": Self.expectedMessageIDOption,
                         "id": .object(["type": .string("string"), "description": .string("The email ID")]),
                         "from_mailbox": .object(["type": .string("string"), "description": .string("Source mailbox")]),
                         "to_mailbox": .object(["type": .string("string"), "description": .string("Destination mailbox")]),
@@ -817,12 +933,12 @@ class CheAppleMailMCPServer {
             // Signature Tools
             Tool(
                 name: "list_signatures",
-                description: "List all email signatures",
+                description: "List all email signatures Reads available local and iCloud signature lists without downloading cloud placeholders. Conflicting definitions require Mail in auto mode.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
             Tool(
                 name: "get_signature",
-                description: "Get the content of a signature",
+                description: "Get the content of a signature Looks up a unique signature in Mail's local stores. Local HTML is reduced to visible text without executing it.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -835,14 +951,14 @@ class CheAppleMailMCPServer {
             // SMTP Server Tools
             Tool(
                 name: "list_smtp_servers",
-                description: "List all SMTP servers",
+                description: "List all SMTP servers Local configuration is used when supported. Only server names and hosts are returned. Missing local configuration requires auto mode and Mail.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
 
             // Special Mailboxes
             Tool(
                 name: "get_special_mailboxes",
-                description: "Get special mailbox names. Without an account selector: the app-level unified names (inbox, drafts, sent, trash, junk, outbox). With account_id or account_name: canonical account metadata and that account's real (localized/provider) leaf names for inbox, drafts, sent, trash and junk — e.g. a Gmail account returns drafts \"草稿\", junk \"垃圾郵件\"; an Exchange inbox can localize (收件匣) (#179/#249). outbox stays unified-only. A present type may also carry `<type>_path`, the full mailbox path (e.g. drafts_path \"[Gmail]/草稿\") in the same representation as search_emails' `mailbox` field (requires Full Disk Access). It is returned only when Mail confirms that the exact Envelope Index candidate is the account's native special-mailbox child (#376); shared parent names, a unique leaf and position are not proof. No index, unavailable or ambiguous native evidence, or a slash or control character in a folder name leaves the path absent while the leaf stays present: consumers must keep a leaf-based fallback. A present path equals the leaf exactly when the mailbox is top-level. Path verification is one more bounded, read-only non-GUI query that needs an existing Automation grant. Not yet run on real Mail: a same-account lookalike such as an ordinary Projects/Drafts folder (#376).",
+                description: "Get special mailbox names. Without an account selector: the app-level unified names (inbox, drafts, sent, trash, junk, outbox). With account_id or account_name: canonical account metadata and that account's real (localized/provider) leaf names for inbox, drafts, sent, trash and junk — e.g. a Gmail account returns drafts \"草稿\", junk \"垃圾郵件\"; an Exchange inbox can localize (收件匣) (#179/#249). outbox stays unified-only. A present type may also carry `<type>_path`, the full mailbox path (e.g. drafts_path \"[Gmail]/草稿\") in the same representation as search_emails' `mailbox` field (requires Full Disk Access). It is returned only when Mail confirms that the exact Envelope Index candidate is the account's native special-mailbox child (#376); shared parent names, a unique leaf and position are not proof. No index, unavailable or ambiguous native evidence, or a slash or control character in a folder name leaves the path absent while the leaf stays present: consumers must keep a leaf-based fallback. A present path equals the leaf exactly when the mailbox is top-level. Path verification is one more bounded, read-only non-GUI query that needs an existing Automation grant. Not yet run on real Mail: a same-account lookalike such as an ordinary Projects/Drafts folder (#376). Exception for user-configured reads: a verified per-account mailbox-roles.json mapping returns source=configured and exact path components. Configured roles never authorize writes. Without a mapping, native role lookup requires auto mode.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -855,7 +971,7 @@ class CheAppleMailMCPServer {
             // Address Tools
             Tool(
                 name: "extract_name_from_address",
-                description: "Extract the name from a full email address (e.g., 'John Doe <john@example.com>' -> 'John Doe')",
+                description: "Extract the name from a full email address (e.g., 'John Doe <john@example.com>' -> 'John Doe') Parses one mailbox in Swift without Mail. Returns an empty name for a bare address. Rejects ambiguous lists and control characters.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -866,7 +982,7 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "extract_address",
-                description: "Extract the email address from a full address string (e.g., 'John Doe <john@example.com>' -> 'john@example.com')",
+                description: "Extract the email address from a full address string (e.g., 'John Doe <john@example.com>' -> 'john@example.com') Parses one mailbox in Swift without Mail. Rejects ambiguous lists and control characters.",
                 inputSchema: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -879,7 +995,7 @@ class CheAppleMailMCPServer {
             // Application Tools
             Tool(
                 name: "get_mail_app_info",
-                description: "Get Mail application information (version, fetch interval, background activity)",
+                description: "Get Mail application information (version, fetch interval, background activity) A local report reads the app version without Mail and returns null for unavailable dynamic fields. In auto mode Mail is asked for current activity.",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
             Tool(
@@ -975,6 +1091,7 @@ class CheAppleMailMCPServer {
     /// name and the deprecated alias so the two registrations can never diverge.
     static let exportEmailsMarkdownDescription =
         "Export a batch of emails to verbatim markdown files server-side (frozen 6-field frontmatter + verbatim body), optionally with attachments, into an allowed-roots-validated output_dir. Returns a per-email manifest. Designed for large archive jobs: one call replaces per-email fetch + client-side transcription. Concurrency contract (#236): exports to the SAME output_dir are serialized via an advisory lock (.export.lock) — an overlapping call fails fast with a clear error instead of silently overwriting colliding filenames; wait for the other run and retry. Different output_dirs run freely in parallel. The lock serializes same-host runs on a local filesystem only (flock semantics) — two machines exporting to one cloud-synced folder are not coordinated."
+        + " Uses local identity evidence or a fresh in-memory snapshot. Check direction_inferred on each item. Only opts.refresh_identity=true requests configured addresses from Mail, and CHE_MAIL_APP_ACCESS=never refuses that request before writing files."
 
     /// #233 — the shared input schema (see the description note above).
     static let exportEmailsMarkdownInputSchema: Value = .object([
@@ -994,7 +1111,7 @@ class CheAppleMailMCPServer {
                 "description": .string("Optional export options"),
                 "properties": .object([
                     "include_attachments": .object(["type": .string("boolean"), "description": .string("Also export each email's attachments (data extensions → output_dir/data/, others → output_dir/attachments/<stem>/)")]),
-                    "refresh_identity": .object(["type": .string("boolean"), "description": .string("Default false. True refreshes the in-memory Mail configured-address cache, bypassing its 300s TTL and 60s failure backoff while sharing any active refresh. Caller wait budget is 5s; late completion may populate the cache. Requires an existing Automation grant and running Mail; this does not request a new grant. Failure uses disclosed SQLite-primary fallback. Manifests report identity_source, identity_complete and cache age when available. Only actual booleans are accepted.")]),
+                    "refresh_identity": .object(["type": .string("boolean"), "description": .string("Default false uses a fresh snapshot or local addresses without asking Mail. True requires auto mode and refreshes the in-memory Mail configured-address cache, bypassing its 300s TTL and 60s failure backoff while sharing any active refresh. Caller wait budget is 5s; late completion may populate the cache. Requires an existing Automation grant and running Mail; this does not request a new grant. Failure uses disclosed SQLite-primary fallback. Manifests report identity_source, identity_complete and cache age when available. Only actual booleans are accepted.")]),
                     "skip_drafts": .object(["type": .string("boolean"), "description": .string("Default false preserves existing exports. Set true to exclude known drafts before content/attachment fetch (status draft_skipped, counted in drafts_skipped); a message whose draft status is unknown is a per-item draft_status_unknown error naming the cause. Every manifest item includes is_draft (true, false or null, as in search_emails). Explicit non-boolean values, including null, are rejected; skip_drafts given outside opts, or opts that is neither an object nor null, is rejected too.")]),
                     "skip_partial": .object(["type": .string("boolean"), "description": .string("Opt-in (#283): when an email's on-disk .emlx is a partial (Mail stores it as <rowid>.partial.emlx) AND the body the .md would carry is empty, do NOT write a header-only .md; record it as status 'header_only' with body_downloaded:false instead. Default false = still written but annotated (manifest item gets body_downloaded:false, summary gets body_not_downloaded count) so bulk archives are never silently header-only. With skip_partial:true the clean re-export loop is: re-fetch flagged ids via single get_email (its fallback nudges Mail to download the body), then re-run export for just those ids — nothing stale is on disk and the skipped email's filename slot is reserved, so the re-export lands on its original name. Under the DEFAULT mode that loop is NOT safe as-is: the header-only .md was really written, so a re-export collides into a -N-suffixed duplicate next to the stale file — delete each flagged item's written_path first (or use skip_partial:true from the start).")]),
                     "filename_style": .object([
@@ -1058,7 +1175,88 @@ class CheAppleMailMCPServer {
         }
     }
 
+    /// Directory access and SQLite availability are independent. A successful
+    /// empty scan is conclusive, while an inaccessible directory is not.
+    private func localAccounts(for tool: String) throws -> [EnvelopeIndexReader.LocalAccount]? {
+        do {
+            return try EnvelopeIndexReader.localAccounts(mapping: accountMapping)
+        } catch {
+            if appAccess == .never {
+                throw MailAccessPolicy.unavailable(tool, "Cannot read local account directories. Check Full Disk Access.")
+            }
+            Diagnostics.emit("\(tool): account directory scan failed, asking Mail for account data.\n")
+            return nil
+        }
+    }
+
+    private func listAccounts(includeConfigured: Bool) async throws -> [[String: Any]] {
+        if includeConfigured && appAccess == .never { throw MailAccessPolicy.disabled("list_accounts") }
+        let local = includeConfigured ? nil : try localAccounts(for: "list_accounts")
+        if let local, appAccess == .never || local.allSatisfy({ $0.address != nil }) {
+            return local.map(\.fields)
+        }
+        do {
+            return try await mailController.listAccounts().map { account in
+                var row = account
+                row["account_source"] = "mail"
+                return row
+            }
+        } catch {
+            guard let local else { throw error }
+            Diagnostics.emit("list_accounts: configured addresses unavailable, returning incomplete local identity data.\n")
+            return local.map(\.fields)
+        }
+    }
+
+    /// Only settings that cannot be established locally need Mail. The app's
+    /// activity count is dynamic, so auto requests it even with a known version.
+    private func readSetting(_ tool: String, name: String? = nil,
+                             native: () async throws -> Any) async throws -> String {
+        if let name, name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+            name.utf8.count > 4096 || name.rangeOfCharacter(from: .controlCharacters.union(.newlines)) != nil {
+            throw MailError.invalidParameter("name must be a nonempty, single-line value up to 4096 bytes")
+        }
+        let local: Any
+        do { local = try localMailReaders.read(tool, name: name) }
+        catch {
+            guard appAccess == .auto else { throw error }
+            Diagnostics.emit("\(tool): local settings unavailable, asking Mail.\n")
+            return formatJSON(try await native())
+        }
+        if tool == "get_mail_app_info", appAccess == .auto {
+            do { return formatJSON(try await native()) }
+            catch { Diagnostics.emit("get_mail_app_info: dynamic fields unavailable, returning local version.\n") }
+        }
+        return formatJSON(local)
+    }
+
+    private var localRoles: LocalMailboxRoles {
+        LocalMailboxRoles(directory: rolesDirectory, reader: indexReader, appAccess: appAccess)
+    }
+
     func executeToolCall(name: String, arguments: [String: Value]) async throws -> String {
+        // Decide the route once, before touching any account, GUI or network.
+        // A malformed explicit choice must never reach the Mail default.
+        if let transport = arguments["transport"], let route = MailToolRoute.byName[name] {
+            guard route == .mailOrIMAP, case .string(let selected) = transport,
+                  selected == "mail" || selected == "imap" else {
+                throw MailError.invalidParameter("Invalid transport for \(name). Only tools advertising transport support mail or imap.")
+            }
+            if selected == "imap" {
+                if name == "create_draft" {
+                    return try await IMAPMIMEDraftTool.run(arguments, services: directTransport)
+                }
+                return try await IMAPMutationTool.run(tool: name, arguments: arguments, reader: indexReader,
+                                                      services: directTransport)
+            }
+        }
+        try appAccess.checkTool(name, registered: tools.contains { $0.name == name })
+        if MailToolRoute.byName[name] == .mailOrIMAP {
+            let imapOnly = name == "create_draft" ? ["account_id", "from_name", "reply_to_message_id"] : ["expected_message_id", "draft_receipt"]
+            if let field = imapOnly.first(where: { arguments[$0] != nil }) {
+                throw MailError.invalidParameter("\(field) on \(name) requires transport=imap")
+            }
+        }
         // Stable tool-name capture: several cases rebind `name` as a local
         // (`guard let name = arguments["name"]?...`), so `decodeAccountId`'s
         // diagnostics use `invokedTool` rather than the shadowed parameter.
@@ -1133,22 +1331,8 @@ class CheAppleMailMCPServer {
             return try await MailLogTool.handle(arguments: arguments, source: LogShowRunner())
 
         case "list_accounts":
-            // Primary: AppleScript path — only way to resolve EWS display_name
-            // (AccountsMap.plist has no email field, so SQLite/filesystem
-            // fallback cannot recover the email for Exchange accounts).
-            // See #11 for the full analysis.
-            do {
-                let accounts = try await mailController.listAccounts()
-                return formatJSON(accounts)
-            } catch {
-                // Fallback: SQLite path, only if AppleScript fails (e.g., Mail.app
-                // not running). Returns the same JSON schema but with empty
-                // user_name / email_addresses for EWS accounts.
-                if let reader = indexReader {
-                    return formatJSON(reader.listAccounts())
-                }
-                throw error
-            }
+            let configured = try parseOptionalBoolean(arguments["include_configured"], name: "include_configured")
+            return formatJSON(try await listAccounts(includeConfigured: configured))
 
         case "get_account_info":
             guard let accountName = arguments["account_name"]?.stringValue else {
@@ -1156,19 +1340,33 @@ class CheAppleMailMCPServer {
             }
             // #202: resolve account_id (email→UUID upgrade / ambiguous-throw).
             let accountId = try resolveAccountId(accountId: decodeAccountId(arguments, tool: invokedTool), accountName: accountName, tool: invokedTool)
-            if let reader = indexReader {
-                let accounts = reader.listAccounts()
-                // Match by resolved UUID when known (so an email-form account_name
-                // works), else by name. Neither → the account doesn't exist; throw
-                // rather than falling through to the AppleScript path's -1728.
-                if let aid = accountId, !aid.isEmpty,
-                   let acct = accounts.first(where: { ($0["id"] as? String) == aid }) {
-                    return formatJSON(acct)
+            if let accounts = try localAccounts(for: invokedTool) {
+                // Never substitute a same-named account for a missing explicit UUID.
+                if let account = accounts.first(where: { row in
+                    if let accountId { return row.id == accountId }
+                    return row.name == accountName
+                }) {
+                    return formatJSON(account.fields)
                 }
-                if let acct = accounts.first(where: { ($0["name"] as? String) == accountName }) {
-                    return formatJSON(acct)
+// In `auto` a name the directories do not carry is still asked of Mail: an Exchange
+                // account's directory can map to no address, and Mail knows its display name. An
+                // explicit account_id goes to Mail as that id, so no other account is substituted.
+                guard appAccess == .auto else {
+                    // A directory that maps to no address is listed under its id: its display
+                    // name is unknown locally, so a name that matches nothing may be that
+                    // account's. That is "cannot tell", not "no such account".
+                    // The local directories carry addresses, not Mail's display names: a name that
+                    // matches none of them may still be an account's. That is "cannot tell". An
+                    // explicit account_id that no directory carries is no account.
+                    // Whether the caller gave an id, not whether the name resolved to one: a stale
+                    // address mapping can resolve the name to a UUID that has no directory.
+                    if (decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty {
+                        throw MailAccessPolicy.unavailable(invokedTool, "No local account directory carries this name. The "
+                            + "directories hold addresses, not Mail's display names, so the name cannot be told locally. Pass the account_id.")
+                    }
+                    throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
                 }
-                throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
+                Diagnostics.emit("get_account_info: no local account directory matches the request; asking Mail\n")
             }
             let info = try await mailController.getAccountInfo(accountName: accountName, accountId: accountId)
             return formatJSON(info)
@@ -1179,12 +1377,16 @@ class CheAppleMailMCPServer {
             // #202: resolve account_id; an unresolvable name throws (in the reader
             // / resolveAccountId) instead of returning every account's boxes.
             let accountId = try resolveAccountId(accountId: decodeAccountId(arguments, tool: invokedTool), accountName: accountName ?? "", tool: invokedTool)
-            if let reader = indexReader {
+            if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let mailboxes = try reader.listMailboxes(accountName: accountName, accountId: accountId)
+                    // Only an account_id the caller gave is compared exactly; one resolved from the
+                    // name keeps the earlier scope.
+                    let explicit = !(decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty
+                    let mailboxes = try reader.listMailboxes(accountName: accountName, accountId: accountId,
+                                                             exactAccountId: explicit)
                     return formatJSON(mailboxes)
                 } catch let error where Self.isIndexReadFailure(error) {
-                    Self.logIndexFallback("list_mailboxes", error)
+                    try logIndexFallback(invokedTool, error)
                 }
             }
             let mailboxes = try await mailController.listMailboxes(accountName: accountName, accountId: accountId)
@@ -1230,9 +1432,10 @@ class CheAppleMailMCPServer {
             // (#12) / get_email_metadata (#71) — try SQLite, on throw log
             // to stderr + fall through to AppleScript. Matches the
             // "list_attachments emlx validation failed" pattern (#24).
-            if let reader = indexReader {
+            if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let page = try reader.listEmailsPage(mailbox: mailbox, accountName: accountName, limit: limit)
+                    let page = try reader.listEmailsPage(mailbox: mailbox, accountName: accountName,
+                                                         accountId: decodeAccountId(arguments, tool: invokedTool), limit: limit)
                     return formatJSON(Self.resultEnvelope(results: page.results, limit: limit, truncated: page.truncated))
                 } catch MailSQLiteError.mailboxNotResolvable(let name, let candidates) {
                     // #344 — this catch exists for INFRASTRUCTURE failure
@@ -1243,25 +1446,17 @@ class CheAppleMailMCPServer {
                     // the same name and, on a miss, return the silent zero this
                     // diagnostic exists to abolish.
                     //
-                    // BUT only when AppleScript could not have done better
-                    // (#344 verify round 1). `listEmailsPage` takes no
-                    // `account_id`: it resolves a display name to the FIRST
-                    // matching UUID, so with two accounts sharing a name it can
-                    // scan the wrong one, miss, and report a near-miss for a
-                    // mailbox the caller never asked about — while the
-                    // AppleScript path below, which DOES take `account_id`,
-                    // would have resolved it correctly. Rethrowing there turns a
-                    // working call into an error, so when the caller supplied an
-                    // `account_id` the verdict is logged and the fallback runs.
-                    if (decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty {
-                        throw MailSQLiteError.mailboxNotResolvable(name: name, candidates: candidates)
-                    }
-                    Diagnostics.emit(
-                        "list_emails: SQLite mailbox filter found no match for '\(name)' "
-                        + "(near-miss: \(candidates.joined(separator: ", "))), but an account_id was "
-                        + "supplied and the fast path cannot use it — falling through to "
-                        + "AppleScript, which can (#344)\n")
+                    // The fast path takes `account_id` (#739), so it scanned
+                    // the account the caller named: there is no better-informed
+                    // path left to try, with or without an `account_id`.
+                    throw MailSQLiteError.mailboxNotResolvable(name: name, candidates: candidates)
                 } catch {
+                    if appAccess == .never {
+                        if Self.isIndexReadFailure(error) {
+                            throw MailAccessPolicy.unavailable(invokedTool, "The local mailbox query failed.")
+                        }
+                        throw error
+                    }
                     let message = "SQLite list_emails fast path failed for "
                         + "mailbox='\(mailbox)' account='\(accountName)': "
                         + "\(error.localizedDescription); falling through to AppleScript\n"
@@ -1290,53 +1485,22 @@ class CheAppleMailMCPServer {
             let suppliedMailbox = arguments["mailbox"]?.stringValue
             let suppliedAccountName = arguments["account_name"]?.stringValue
             let format = arguments["format"]?.stringValue ?? "html"
-            // Try SQLite/emlx first, fall back to AppleScript
-
-            // #274: set when the fast path found only a partial .emlx with no
-            // body — the AppleScript fallback below then doubles as the fetch
-            // nudge, and its result is annotated if the body is STILL absent.
-            var partialBodyFallback = false
-            // #299: the rowId-derived addressing pair, captured from the same
-            // index lookup the fast path already performs (no extra query).
+            // #299: capture addressing before parsing the file, even if the
+            // file is unreadable and only Mail can fetch it.
             var derivedLocation: ResolvedMessageLocation?
-            // #299 verify: retain the Tier-1 read so an unaddressable Tier 2
-            // degrades to "headers + body_downloaded:false" instead of losing a
-            // result we already have. Also track whether the rowId was indexed,
-            // so the unaddressable error can name the real cause.
-            var partialContent: EmailContent?
             var rowIdWasIndexed = false
-            if let reader = indexReader, let rowId = Int(id) {
-                do {
-                    if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
-                        rowIdWasIndexed = true
-                        // #299: capture BEFORE the content read — the addressing
-                        // is needed precisely on the path where that read
-                        // succeeds-but-empty (the nudge case).
-                        derivedLocation = resolveMessageLocation(fromMailboxURL: mailboxUrl)
-                        let content = try EmlxParser.readEmail(rowId: rowId, mailboxURL: mailboxUrl, format: format)
-                        if Self.partialBodyNotDownloaded(content: content, format: format) {
-                            // #274: a partial .emlx with an empty body means
-                            // "not downloaded", NOT "empty message" — returning
-                            // it as success was the silent header-only path.
-                            partialBodyFallback = true
-                            partialContent = content
-                            logFastPathFallthrough(tool: "get_email", rowId: rowId,
-                                                   reason: .partialBodyNotDownloaded)
-                        } else {
-                            return formatJSON(Self.emailResultObject(id: id, content: content))
-                        }
-                    } else {
-                        // `mailboxURL` returned nil (rowId not in the Envelope
-                        // Index). #69 only logged the `catch` path — this
-                        // `nil`-return fall-through was silent (#100).
-                        logFastPathFallthrough(tool: "get_email", rowId: rowId, reason: .rowIdNotIndexed)
-                    }
-                } catch {
-                    // Log the cause so silent fallbacks are observable, then
-                    // fall through to AppleScript (#69 — mirrors the
-                    // save_attachment fast-path logging at Server.swift:1003).
-                    logFastPathFallthrough(tool: "get_email", rowId: rowId,
-                                           reason: .error(error.localizedDescription))
+            let partialContent: EmailContent? = try readLocalMessage(invokedTool, id: id) { reader, rowID in
+                guard let url = try reader.mailboxURL(forMessageId: rowID) else { return nil }
+                rowIdWasIndexed = true
+                derivedLocation = resolveMessageLocation(fromMailboxURL: url)
+                return try EmlxParser.readEmail(rowId: rowID, mailboxURL: url, format: format)
+            }
+            if let content = partialContent {
+                guard Self.partialBodyNotDownloaded(content: content, format: format) else {
+                    return formatJSON(Self.emailResultObject(id: id, content: content))
+                }
+                if appAccess == .auto, let rowID = Int(id) {
+                    logFastPathFallthrough(tool: invokedTool, rowId: rowID, reason: .partialBodyNotDownloaded)
                 }
             }
             let accountId = decodeAccountId(arguments, tool: invokedTool)
@@ -1347,7 +1511,7 @@ class CheAppleMailMCPServer {
             let derivedAddressing = Self.resolveFallbackAddressing(
                 suppliedMailbox: nil, suppliedAccountId: nil,
                 suppliedAccountName: nil, derived: derivedLocation)
-            guard let addressing = Self.resolveFallbackAddressing(
+            guard appAccess == .auto, let addressing = Self.resolveFallbackAddressing(
                     suppliedMailbox: suppliedMailbox, suppliedAccountId: accountId,
                     suppliedAccountName: suppliedAccountName, derived: derivedLocation) else {
                 // #299 verify: this input was IMPOSSIBLE before the relaxation
@@ -1411,7 +1575,7 @@ class CheAppleMailMCPServer {
             // decide about it. A caller who scoped the read to a mailbox must be
             // able to tell that the answer came from somewhere else.
             if addressedViaDerived { email["addressed_via"] = "derived_from_rowid" }
-            if partialBodyFallback,
+            if partialContent != nil,
                Self.fallbackBodyStillMissing((email["content"] as? String) ?? "", format: format) {
                 // #274: the store had only a partial file AND the AppleScript
                 // read still carries no body (format-aware: a header-only
@@ -1452,7 +1616,7 @@ class CheAppleMailMCPServer {
                 arguments["include_message_id"], projection: projection)
 
             // Use SQLite search if available
-            if let reader = indexReader {
+            if let reader = try readIndex(for: invokedTool) {
                 let sortOrder = SortOrder(rawValue: sort) ?? .desc
                 let params = SearchParameters(
                     query: query, field: field, accountName: accountName,
@@ -1488,7 +1652,7 @@ class CheAppleMailMCPServer {
                         return formatJSON(Self.resultEnvelope(results: formatted, limit: limit, truncated: page.truncated))
                     }
                 } catch let error where projection == "full" && Self.isIndexReadFailure(error) {
-                    Self.logIndexFallback("search_emails", error)
+                    try logIndexFallback(invokedTool, error)
                 }
             }
 
@@ -1504,12 +1668,13 @@ class CheAppleMailMCPServer {
         case "get_unread_count":
             let mailbox = arguments["mailbox"]?.stringValue
             let accountName = arguments["account_name"]?.stringValue
-            if let reader = indexReader {
+            if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let count = try reader.getUnreadCount(mailbox: mailbox, accountName: accountName)
+                    let count = try reader.getUnreadCount(mailbox: mailbox, accountName: accountName,
+                                                          accountId: decodeAccountId(arguments, tool: invokedTool))
                     return "Unread count: \(count)"
                 } catch let error where Self.isIndexReadFailure(error) {
-                    Self.logIndexFallback("get_unread_count", error)
+                    try logIndexFallback(invokedTool, error)
                 }
             }
             let accountId = decodeAccountId(arguments, tool: invokedTool)
@@ -1616,6 +1781,7 @@ class CheAppleMailMCPServer {
             }
             // #174: optional UUID disambiguation, mirroring the #101 pattern.
             let accountId = try resolveAccountId(accountId: decodeAccountId(arguments, tool: invokedTool), accountName: accountName, tool: invokedTool)
+            if let local = try localRoles.listDrafts(accountId: accountId) { return formatJSON(local) }
             let drafts = try await mailController.listDrafts(accountName: accountName, accountId: accountId)
             return formatJSON(drafts)
 
@@ -1686,8 +1852,7 @@ class CheAppleMailMCPServer {
                   let accountName = arguments["account_name"]?.stringValue else {
                 throw MailError.invalidParameter("mailbox, and account_name are required")
             }
-            if let reader = indexReader, let rowId = Int(id),
-               let (sqliteAttachments, mailboxUrl) = Self.indexAttachmentRows(reader, rowId: rowId) {
+            if let (rowId, sqliteAttachments, mailboxUrl) = try indexAttachmentRows(invokedTool, id: id) {
                 // Cross-validate SQLite metadata against actual .emlx contents
                 // (issue #24): SQLite caches attachment rows even after Mail.app
                 // strips the binary on Sent / IMAP lazy-load, leaving stale
@@ -1780,7 +1945,9 @@ class CheAppleMailMCPServer {
             let destination = try AttachmentDestination(savePath: savePath)
             var localCopyConfirmedMissing = false
             var localCopyNotDownloaded = false
+            var localFailure = Self.missingIndex
             if let reader = indexReader, let rowId = Int(id) {
+                localFailure = "The message has no matching local mailbox row."
                 var localData: Data?
                 do {
                     if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
@@ -1812,6 +1979,23 @@ class CheAppleMailMCPServer {
                         "save_attachment: '\(name)' is an empty MIME part; writing 0 bytes "
                         + "under allow_empty (#347)\n")
                 } catch {
+                    if appAccess == .never {
+                        // Only return the type of failure. An extractor error
+                        // can carry a local path or an untrusted filename.
+                        switch error {
+                        case MailSQLiteError.attachmentNotDownloaded:
+                            localFailure = "The attachment is not downloaded (not_downloaded)."
+                        case MailSQLiteError.attachmentEmpty:
+                            localFailure = "The MIME part is empty. Use allow_empty to save an attested empty part."
+                        case MailSQLiteError.attachmentTooLarge:
+                            localFailure = "The attachment exceeds the local extraction size limit."
+                        case MailSQLiteError.attachmentNotFound:
+                            localFailure = "The requested attachment is missing from the local message."
+                        default:
+                            localFailure = "Cannot read the local attachment. Check Full Disk Access and the local copy."
+                        }
+                        throw MailAccessPolicy.unavailable(invokedTool, localFailure)
+                    }
                     if case MailSQLiteError.attachmentNotFound = error {
                         localCopyConfirmedMissing = true
                     }
@@ -1840,10 +2024,14 @@ class CheAppleMailMCPServer {
                     if AttachmentDestination.tier1BytesArePublishable(localData, allowEmpty: allowEmpty) {
                         return try destination.publish(localData, allowEmpty: allowEmpty)
                     }
+                    if appAccess == .never {
+                        throw MailAccessPolicy.unavailable(invokedTool, "The local attachment cache returned no bytes.")
+                    }
                     Diagnostics.emit("SQLite save_attachment fast path read 0 bytes "
                         + "(stale cache, #314), falling through to AppleScript\n")
                 }
             }
+            guard appAccess == .auto else { throw MailAccessPolicy.unavailable(invokedTool, localFailure) }
             // Tier 2: AppleScript fallback. Use the #101 6-arg overload (preferring
             // account_id when provided) — when account_id is nil/empty, behavior
             // is identical to the legacy 5-arg path (display_name selector).
@@ -1930,7 +2118,7 @@ class CheAppleMailMCPServer {
 
         // VIP Tools
         case "list_vip_senders":
-            if let reader = indexReader {
+            if let reader = try readIndex(for: invokedTool) {
                 let vips = reader.listVIPSenders()
                 return formatJSON(vips)
             }
@@ -1947,9 +2135,15 @@ class CheAppleMailMCPServer {
                 throw MailError.invalidParameter("id is required (a smart mailbox id from list_smart_mailboxes)")
             }
             let smartLimit = try SmartMailboxMessages.limit(from: arguments["limit"])
-            let smartMessages = SmartMailboxMessages(
+            var smartMessages = SmartMailboxMessages(
                 store: SmartMailboxStore(directory: smartMailboxDirectory ?? SmartMailboxStore.defaultDirectory),
                 reader: indexReader, control: mailController)
+            // #777: roles from mailbox-roles.json come first; `never` does not ask Mail for the rest.
+            smartMessages.appAccess = appAccess
+            if let reader = indexReader {
+                let roles = LocalMailboxRoles(directory: rolesDirectory, reader: reader, appAccess: appAccess)
+                smartMessages.configuredRoles = { try roles.configuration() }
+            }
             return formatJSON(try await smartMessages.run(id: smartId, limit: smartLimit))
 
         case "create_smart_mailbox", "update_smart_mailbox":
@@ -1961,8 +2155,7 @@ class CheAppleMailMCPServer {
 
         // Rule Tools
         case "list_rules":
-            let rules = try await mailController.listRules()
-            return formatJSON(rules)
+            return try await readSetting(invokedTool) { try await mailController.listRules() }
 
         case "enable_rule":
             guard let name = arguments["name"]?.stringValue,
@@ -1975,8 +2168,7 @@ class CheAppleMailMCPServer {
             guard let name = arguments["name"]?.stringValue else {
                 throw MailError.invalidParameter("name is required")
             }
-            let details = try await mailController.getRuleDetails(name: name)
-            return formatJSON(details)
+            return try await readSetting(invokedTool, name: name) { try await mailController.getRuleDetails(name: name) }
 
         case "create_rule":
             guard let name = arguments["name"]?.stringValue else {
@@ -2098,23 +2290,11 @@ class CheAppleMailMCPServer {
                   let accountName = arguments["account_name"]?.stringValue else {
                 throw MailError.invalidParameter("mailbox, and account_name are required")
             }
-            // Convert nested `try?` to do/catch so SQLite-path failures are
-            // observable on stderr (#69 — pre-fix `try?` swallowed the cause
-            // silently). Behavior is unchanged: any error still falls through
-            // to AppleScript.
-            if let reader = indexReader, let rowId = Int(id) {
-                do {
-                    if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
-                        let headers = try EmlxParser.readHeaders(rowId: rowId, mailboxURL: mailboxUrl)
-                        return headers
-                    }
-                } catch {
-                    let message = "SQLite get_email_headers fast path failed for "
-                        + "rowId=\(rowId): \(error.localizedDescription); "
-                        + "falling through to AppleScript\n"
-                    Diagnostics.emit(message)
-                }
+            let headers: String? = try readLocalMessage(invokedTool, id: id) { reader, rowID in
+                guard let url = try reader.mailboxURL(forMessageId: rowID) else { return nil }
+                return try EmlxParser.readHeaders(rowId: rowID, mailboxURL: url)
             }
+            if let headers { return headers }
             let accountId = decodeAccountId(arguments, tool: invokedTool)
             return try await mailController.getEmailHeaders(id: id, mailbox: mailbox, accountName: accountName, accountId: accountId)
 
@@ -2124,37 +2304,27 @@ class CheAppleMailMCPServer {
                   let accountName = arguments["account_name"]?.stringValue else {
                 throw MailError.invalidParameter("mailbox, and account_name are required")
             }
-            // See get_email_headers above for #69 context — same try?-to-catch
-            // refactor for stderr observability.
-            if let reader = indexReader, let rowId = Int(id) {
-                do {
-                    if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
-                        let source = try EmlxParser.readSource(rowId: rowId, mailboxURL: mailboxUrl)
-                        return source
-                    }
-                } catch {
-                    let message = "SQLite get_email_source fast path failed for "
-                        + "rowId=\(rowId): \(error.localizedDescription); "
-                        + "falling through to AppleScript\n"
-                    Diagnostics.emit(message)
-                }
+            let source: String? = try readLocalMessage(invokedTool, id: id) { reader, rowID in
+                guard let url = try reader.mailboxURL(forMessageId: rowID) else { return nil }
+                return try EmlxParser.readSource(rowId: rowID, mailboxURL: url)
             }
+            if let source { return source }
             let accountId = decodeAccountId(arguments, tool: invokedTool)
             return try await mailController.getEmailSource(id: id, mailbox: mailbox, accountName: accountName, accountId: accountId)
 
         case SendDraftTool.name:
             return try await SendDraftTool.run(arguments, SendDraftTool.Environment(
-                stateDirectory: ClassificationPolicyStore.defaultDirectory,
-                password: { try DirectTransportCredential.read(address: $0) },
-                openSession: { try await SwiftMailSession.open(account: $0, password: $1) },
+                stateDirectory: directTransport.stateDirectory,
+                password: directTransport.password,
+                openSession: directTransport.openSession,
                 localMessageID: { [self] row in try localDraftMessageID(row) },
                 now: Date.init))
 
         case AppendDraftTool.name:
             return try await AppendDraftTool.run(arguments, AppendDraftTool.Environment(
-                stateDirectory: ClassificationPolicyStore.defaultDirectory,
-                password: { try DirectTransportCredential.read(address: $0) },
-                openSession: { try await SwiftMailSession.open(account: $0, password: $1) },
+                stateDirectory: directTransport.stateDirectory,
+                password: directTransport.password,
+                openSession: directTransport.openSession,
                 now: Date.init,
                 newID: UUID.init))
 
@@ -2175,43 +2345,27 @@ class CheAppleMailMCPServer {
                   let accountName = arguments["account_name"]?.stringValue else {
                 throw MailError.invalidParameter("mailbox, and account_name are required")
             }
-            // Issue #71: hybrid fallback parity with the other 7 read tools.
-            // Pre-fix, SQLite path throw escaped to caller without falling
-            // through to AppleScript — the only read tool with this gap.
-            // Surfaced by #69 (PR #70) verify (Codex CLI + Devil's Advocate
-            // both flagged independently). Mirror canonical pattern from
-            // save_attachment (#12) and the 6 other read tools.
-            if let reader = indexReader, let rowId = Int(id) {
-                do {
-                    let metadata = try reader.getEmailMetadata(messageId: rowId)
-                    return formatJSON(metadata)
-                } catch {
-                    let message = "SQLite get_email_metadata fast path failed for "
-                        + "rowId=\(rowId): \(error.localizedDescription); "
-                        + "falling through to AppleScript\n"
-                    Diagnostics.emit(message)
-                }
+            let local = try readLocalMessage(invokedTool, id: id) { reader, rowID in
+                try reader.getEmailMetadata(messageId: rowID)
             }
+            if let local { return formatJSON(local) }
             let accountId = decodeAccountId(arguments, tool: invokedTool)
             let metadata = try await mailController.getEmailMetadata(id: id, mailbox: mailbox, accountName: accountName, accountId: accountId)
             return formatJSON(metadata)
 
         // Signature Tools
         case "list_signatures":
-            let signatures = try await mailController.listSignatures()
-            return formatJSON(signatures)
+            return try await readSetting(invokedTool) { try await mailController.listSignatures() }
 
         case "get_signature":
             guard let name = arguments["name"]?.stringValue else {
                 throw MailError.invalidParameter("name is required")
             }
-            let signature = try await mailController.getSignature(name: name)
-            return formatJSON(signature)
+            return try await readSetting(invokedTool, name: name) { try await mailController.getSignature(name: name) }
 
         // SMTP Server Tools
         case "list_smtp_servers":
-            let servers = try await mailController.listSMTPServers()
-            return formatJSON(servers)
+            return try await readSetting(invokedTool) { try await mailController.listSMTPServers() }
 
         // Special Mailboxes
         case "get_special_mailboxes":
@@ -2234,6 +2388,7 @@ class CheAppleMailMCPServer {
             // account_name in the hint; otherwise reference the account_name the user
             // typed (preserving the email→UUID non-laundering fix).
             let hintAccountName = specialMailboxesHintAccountName(explicitAccountId: explicitAccountId, accountName: accountName)
+            if let local = try localRoles.getSpecialMailboxes(accountId: resolvedAccountId) { return formatJSON(local) }
             var mailboxes = try await mailController.getSpecialMailboxes(accountId: resolvedAccountId, accountName: hintAccountName)
             // #376: `<type>_path` comes from Envelope Index candidates (the same
             // representation `search_emails`'s `mailbox` field carries) and is
@@ -2276,19 +2431,17 @@ class CheAppleMailMCPServer {
             guard let address = arguments["address"]?.stringValue else {
                 throw MailError.invalidParameter("address is required")
             }
-            let name = try await mailController.extractNameFromAddress(address: address)
-            return name
+            return try LocalAddressParser.parse(address).name
 
         case "extract_address":
             guard let address = arguments["address"]?.stringValue else {
                 throw MailError.invalidParameter("address is required")
             }
-            return try await mailController.extractAddressFrom(address: address)
+            return try LocalAddressParser.parse(address).address
 
         // Application Tools
         case "get_mail_app_info":
-            let info = try await mailController.getMailAppInfo()
-            return formatJSON(info)
+            return try await readSetting(invokedTool) { try await mailController.getMailAppInfo() }
 
         case "open_mailto":
             guard let url = arguments["url"]?.stringValue else {
@@ -2324,20 +2477,23 @@ class CheAppleMailMCPServer {
             guard let outputDir = arguments["output_dir"]?.stringValue else {
                 throw MailError.invalidParameter("output_dir is required")
             }
+            let exportOpts = try Self.exportOptions(from: arguments)
+            let refreshIdentity = try parseRefreshIdentityOption(exportOpts["refresh_identity"])
+            if refreshIdentity && appAccess == .never {
+                throw MailAccessPolicy.disabled(invokedTool)
+            }
             guard let exportReader = indexReader else {
                 throw MailError.invalidParameter("batch_export_emails_markdown (alias: export_emails_markdown) requires the SQLite envelope index, which is unavailable. " + FullDiskAccessHelp.unavailableSuffix())
             }
             let exportMailbox = arguments["mailbox"]?.stringValue ?? ""
             let exportFallbackDirection = (exportMailbox.range(of: "sent", options: .caseInsensitive) != nil
                 || exportMailbox.contains("寄件")) ? "sent" : "received"
-            let exportOpts = try Self.exportOptions(from: arguments)
             let includeAttachments = exportOpts["include_attachments"]?.boolValue ?? false
             // #283: opt-in — keep header-only (partial-.emlx, body absent)
             // emails OUT of the corpus (status "header_only", not written)
             // instead of the default annotate-and-write.
             let skipPartial = exportOpts["skip_partial"]?.boolValue ?? false
             let skipDrafts = try parseSkipDraftsOption(exportOpts["skip_drafts"])
-            let refreshIdentity = try parseRefreshIdentityOption(exportOpts["refresh_identity"])
             let filenameStyle = try parseExportFilenameStyle(exportOpts["filename_style"])
             let filenameTemplate = exportOpts["filename_template"]?.stringValue
             var filenameOverrides: [String: String] = [:]
@@ -2395,7 +2551,14 @@ class CheAppleMailMCPServer {
                 }
             }
             try Task.checkCancellation()
-            let identityLookup = await accountIdentityCache.get(forceRefresh: refreshIdentity)
+            let identityLookup: AccountIdentityLookup
+            if appAccess == .never {
+                identityLookup = .unavailable("Mail access disabled")
+            } else if refreshIdentity {
+                identityLookup = await accountIdentityCache.get(forceRefresh: true)
+            } else {
+                identityLookup = await accountIdentityCache.cachedLookup()
+            }
             try Task.checkCancellation()
             let fallbackAccounts = identityLookup.snapshot == nil ? exportReader.listAccounts() : []
             let exportIdentity = ExportAccountIdentity(lookup: identityLookup, sqliteAccounts: fallbackAccounts)
@@ -2476,6 +2639,12 @@ class CheAppleMailMCPServer {
                     results.append(["error": "Missing required fields (id, mailbox, account_name)"])
                     continue
                 }
+                // The id is checked first, under either policy: it would otherwise reach a Mail
+                // script as an object reference.
+                guard Int(id) != nil else {
+                    results.append(["id": id, "error": "id must be a numeric message id"])
+                    continue
+                }
                 // #180: per-item account_id (UUID) threads into the AppleScript
                 // fallback so a Gmail / ambiguous display_name resolves via the
                 // `account id` selector. Empty/absent → resolveAccountRef falls
@@ -2485,51 +2654,20 @@ class CheAppleMailMCPServer {
                 // tools (verify #192 LOW: warning parity) — `obj` is the per-item
                 // [String: Value] dict, the shape decodeAccountId expects.
                 let accountId = decodeAccountId(obj, tool: invokedTool)
-                // Try SQLite/emlx first; on any failure, fall through to
-                // AppleScript — mirrors the structure of `get_email` so both
-                // tools behave identically when the filesystem-fast-path is
-                // unavailable. See #9.
-                if let reader = indexReader, let rowId = Int(id) {
-                    do {
-                        if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
-                            let content = try EmlxParser.readEmail(rowId: rowId, mailboxURL: mailboxUrl, format: format)
-                            var entry: [String: Any] = [
-                                "id": id, "subject": content.subject, "sender": content.sender,
-                                "date": content.date, "to": content.toRecipients, "cc": content.ccRecipients,
-                                "message_id": content.messageId   // #177: parity with single get_email
-                            ]
-                            if let text = content.textBody { entry["text_body"] = text }
-                            if let html = content.htmlBody { entry["html_body"] = html }
-                            if let source = content.rawSource { entry["source"] = String(data: source, encoding: .utf8) ?? "" }
-                            if Self.partialBodyNotDownloaded(content: content, format: format) {
-                                // #274: batch stays on the direct-read fast path
-                                // (a per-item AppleScript fallback would cost one
-                                // Mail IPC round-trip per message) — annotate
-                                // instead, so batch callers can re-fetch flagged
-                                // ids via the single get_email (whose fallback
-                                // nudges the download).
-                                entry["body_downloaded"] = false
-                            }
-                            results.append(entry)
-                            continue
-                        } else {
-                            // `mailboxURL` nil — same silent `nil`-return
-                            // fall-through #69 missed, per item (#100).
-                            logFastPathFallthrough(tool: "get_emails_batch", rowId: rowId,
-                                                   reason: .rowIdNotIndexed, perItem: true)
-                        }
-                    } catch {
-                        // Log per-item failure with rowId so partial-failure
-                        // diagnostics are observable in batch fetches (#69 —
-                        // an archive of N emails may have M legitimate EWS
-                        // fallbacks vs K silent Gmail failures; without rowId
-                        // logging users can't tell them apart).
-                        logFastPathFallthrough(tool: "get_emails_batch", rowId: rowId,
-                                               reason: .error(error.localizedDescription), perItem: true)
-                    }
-                }
-                // Fallback to AppleScript
                 do {
+                    let content: EmailContent? = try readLocalMessage(invokedTool, id: id, perItem: true) { reader, rowID in
+                        guard let url = try reader.mailboxURL(forMessageId: rowID) else { return nil }
+                        return try EmlxParser.readEmail(rowId: rowID, mailboxURL: url, format: format)
+                    }
+                    if let content {
+                        var entry = Self.emailResultObject(id: id, content: content)
+                        // #274: the batch never requests a download for a partial body.
+                        if Self.partialBodyNotDownloaded(content: content, format: format) {
+                            entry["body_downloaded"] = false
+                        }
+                        results.append(entry)
+                        continue
+                    }
                     let email = try await mailController.getEmail(id: id, mailbox: mailbox, accountName: accountName, accountId: accountId, format: format)
                     results.append(email)
                 } catch {
@@ -2554,6 +2692,12 @@ class CheAppleMailMCPServer {
                     results.append(["error": "Missing required fields (id, mailbox, account_name)"])
                     continue
                 }
+                // The id is checked first, under either policy: it would otherwise reach a Mail
+                // script as an object reference.
+                guard Int(id) != nil else {
+                    results.append(["id": id, "error": "id must be a numeric message id"])
+                    continue
+                }
                 // #180: per-item account_id (UUID) threads into the AppleScript
                 // fallback so a Gmail / ambiguous display_name resolves via the
                 // `account id` selector. Empty/absent → resolveAccountRef falls
@@ -2563,18 +2707,11 @@ class CheAppleMailMCPServer {
                 // tools (verify #192 LOW: warning parity) — `obj` is the per-item
                 // [String: Value] dict, the shape decodeAccountId expects.
                 let accountId = decodeAccountId(obj, tool: invokedTool)
-                // SQLite + .emlx fast path with #24 cross-validation: filter
-                // out stale SQLite attachment rows that don't actually exist
-                // in the .emlx body. Mirrors the single-message handler at
-                // `case "list_attachments"` above. Per-message graceful
-                // degradation — if .emlx parse fails for one message, fall
-                // through to AppleScript for THAT message only, preserving
-                // the rest of the batch (issue #25).
-                if let reader = indexReader, let rowId = Int(id) {
-                    do {
-                        let sqliteAttachments = try reader.listAttachments(messageId: rowId)
+                do {
+                    if let (rowId, sqliteAttachments, mailboxUrl) = try indexAttachmentRows(
+                        invokedTool, id: id, perItem: true) {
                         var attachments = sqliteAttachments
-                        if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
+                        if let mailboxUrl {
                             do {
                                 // #105: one .emlx parse → cross-validation set
                                 // (savability.keys) + the per-row `savable` field.
@@ -2607,16 +2744,7 @@ class CheAppleMailMCPServer {
                         }
                         results.append(["id": id, "mailbox": mailbox, "account_name": accountName, "attachments": attachments])
                         continue
-                    } catch {
-                        // SQLite query itself failed — fall through to AppleScript.
-                        let message = "list_attachments_batch SQLite fast path failed for "
-                            + "rowId=\(rowId): \(error.localizedDescription); "
-                            + "falling through to AppleScript for this item\n"
-                        Diagnostics.emit(message)
                     }
-                }
-                // Tier 2: AppleScript fallback (legacy path, preserved unchanged).
-                do {
                     let attachments = try await mailController.listAttachments(id: id, mailbox: mailbox, accountName: accountName, accountId: accountId)
                     results.append(["id": id, "mailbox": mailbox, "account_name": accountName, "attachments": attachments])
                 } catch {
@@ -3056,7 +3184,7 @@ func parseBodyFormat(_ raw: String?) throws -> BodyFormat {
 
 /// Unlike the legacy optional Bool helper, an explicit null is not an opt-out.
 func parseSkipDraftsOption(_ value: Value?) throws -> Bool {
-    try parseExportBooleanOption(value, name: "skip_drafts")
+    try parseOptionalBoolean(value, name: "opts.skip_drafts")
 }
 
 func parseExportFilenameStyle(_ value: Value?) throws -> ExportFilenameStyle {
@@ -3068,13 +3196,13 @@ func parseExportFilenameStyle(_ value: Value?) throws -> ExportFilenameStyle {
 }
 
 func parseRefreshIdentityOption(_ value: Value?) throws -> Bool {
-    try parseExportBooleanOption(value, name: "refresh_identity")
+    try parseOptionalBoolean(value, name: "opts.refresh_identity")
 }
 
-private func parseExportBooleanOption(_ value: Value?, name: String) throws -> Bool {
+private func parseOptionalBoolean(_ value: Value?, name: String) throws -> Bool {
     guard let value else { return false }
     if case .bool(let flag) = value { return flag }
-    throw MailError.invalidParameter("opts.\(name) must be a boolean (true/false)")
+    throw MailError.invalidParameter("\(name) must be a boolean (true/false)")
 }
 
 /// Issue #35: type-strict bool extraction. Returns the bool when key is present
