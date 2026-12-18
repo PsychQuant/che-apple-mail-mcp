@@ -29,6 +29,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `[unknown <status>]`, …); Full Disk Access and Accessibility are described as
   judged for the responsible process, often the app that started the run, and
   the binary only when it is its own responsible process.
+- `--check-installs` finds the Claude Code install (`~/bin/CheAppleMailMCP`)
+  and the Claude Desktop extension, checks each one, and prints one JSON object
+  ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). It
+  wins over `--version`, so `--version --check-installs` on a release without
+  it prints only the version. A symlinked `~/bin` binary, an extension whose
+  folder or binary resolves outside the extensions folder, and an install whose
+  declared version (the manifest's `version`, or the wrapper's
+  `.CheAppleMailMCP.version`) is missing or not above 6.0.0 are reported and
+  not run. Every other install is resolved again right before it runs and runs
+  only if its path, `lstat` identity and declared version are unchanged; it
+  runs once as `--version --print-tcc-path` under `posix_spawn` in its own
+  process group, with standard input from `/dev/null`, output capped at 64 KiB
+  while written, a 20 s monotonic deadline, and the group killed on exit,
+  timeout and interrupt. The running binary reports itself in process. A report
+  is accepted only when each grant and path appears once with a value the
+  report can produce. Unreadable folders are listed as search failures; JSON
+  strings escape control characters, U+0085, U+2028 and U+2029. The `Binary:`
+  line of `--print-tcc-path` now escapes control characters in the path.
 
 ## [6.0.0] - 2026-12-18
 

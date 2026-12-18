@@ -122,6 +122,15 @@ final class PermissionReportTests: XCTestCase {
         XCTAssertEqual(report(automation: .unknown(-50)).code(.automation), "unknown -50")
     }
 
+    // spec-example: permission-check / A newline in the binary path is escaped
+    func testANewlineInTheBinaryPathIsEscaped() {
+        let r = PermissionReport(binaryPath: "/opt/a\nb/CheAppleMailMCP", version: "9.9.9",
+                                 fda: .granted, automation: .granted, accessibility: .granted)
+        let text = r.text
+        XCTAssertTrue(text.contains("Binary: /opt/a\\u{000A}b/CheAppleMailMCP"), text)
+        XCTAssertFalse(text.split(separator: "\n").contains { $0.hasPrefix("b/") }, text)
+    }
+
     // MARK: whose states
 
     // spec-example: permission-check / Responsible process is not ruled out

@@ -18,6 +18,9 @@ public enum RunMode: Equatable {
     /// Accessibility states this run sees and the compose paths they allow,
     /// then exit. No prompt, no settings pane, Mail is not launched.
     case printTCCPath
+    /// `--check-installs` (#817): find the Claude Code and Claude Desktop installs, run each other one's
+    /// `--version --print-tcc-path` under a supervisor, and print one JSON object.
+    case checkInstalls
     /// `--direct-transport-set-credential <address>` (#742): store the password
     /// read from standard input in the server's own keychain item.
     case setDirectTransportCredential(address: String)
@@ -53,6 +56,9 @@ public enum RunMode: Equatable {
         let flags = Set(words)
         // #817: a status report wins over the flags that act (open a window or a
         // pane) and over --version, as che-ical-mcp dispatches its --print-tcc-path.
+        // #817: `--check-installs` wins over `--version`, so the plugin command can call
+        // `--version --check-installs`: a binary without the flag answers with its version and stops.
+        if flags.contains("--check-installs") { return .checkInstalls }
         if flags.contains("--print-tcc-path") { return .printTCCPath }
         if flags.contains("--setup") { return .setup }
         if flags.contains("--check-fda") {

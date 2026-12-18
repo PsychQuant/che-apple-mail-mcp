@@ -38,6 +38,17 @@ final class RunModeTests: XCTestCase {
         XCTAssertEqual(RunMode.parse(["bin", "--print-tcc-path", "--version"]), .printTCCPath)
     }
 
+    // spec-example: permission-check / Check-installs wins over version
+    func testCheckInstallsWinsOverVersion() {
+        XCTAssertEqual(RunMode.parse(["bin", "--version", "--check-installs"]), .checkInstalls)
+        XCTAssertEqual(RunMode.parse(["bin", "--check-installs", "--version"]), .checkInstalls)
+        XCTAssertEqual(RunMode.parse(["bin", "--print-tcc-path", "--check-installs"]), .checkInstalls)
+        XCTAssertEqual(RunMode.parse(["bin", "--check-installs"]), .checkInstalls)
+        guard case .usageError = RunMode.parse(["bin", "--direct-transport-forget", "<a@x>", "--check-installs"]) else {
+            return XCTFail("a direct-transport command with --check-installs should be a usage error")
+        }
+    }
+
     // spec-example: permission-check / Direct-transport command keeps its rule
     func testDirectTransportCommandKeepsItsRuleWithPrintTCCPath() {
         for argv in [["bin", "--direct-transport-forget", "<a@x>", "--print-tcc-path"],

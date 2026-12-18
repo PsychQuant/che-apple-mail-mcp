@@ -35,6 +35,11 @@ case .server:
         Diagnostics.emit(error.localizedDescription + "\n")
         exit(2)
     }
+case .checkInstalls:
+    // #817: other installs run under a supervisor; INT/TERM/HUP kill the supervised group.
+    InstallSupervisor.installSignalHandlers()
+    print(InstallCheck.json(InstallCheck.live()))
+    InstallSupervisor.exitIfCancelled()
 case .printTCCPath:
     // #817: status only — no prompt, no settings pane, Mail is not launched.
     print(PermissionReport.live().text)

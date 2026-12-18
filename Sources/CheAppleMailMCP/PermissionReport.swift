@@ -231,7 +231,7 @@ struct PermissionReport {
         var lines: [String] = []
         lines.append("CheAppleMailMCP \(version) — permission check (--print-tcc-path)")
         lines.append("")
-        lines.append("Binary: \(binaryPath)")
+        lines.append("Binary: \(Self.escapedForDisplay(binaryPath))")
         lines.append("")
         lines.append("These are the states macOS gives to this run. A server that Claude Code or "
             + "Claude Desktop starts can see different ones, because Full Disk Access and "
@@ -256,6 +256,21 @@ struct PermissionReport {
         lines.append("")
         lines.append("Every path above is refused when the server's CHE_MAIL_APP_ACCESS is never.")
         return lines.joined(separator: "\n")
+    }
+
+    /// #817: control characters, U+0085, U+2028 and U+2029 (and the backslash, so the result is
+    /// unambiguous) written as `\u{XXXX}`, so a path never breaks the report into extra lines.
+    static func escapedForDisplay(_ text: String) -> String {
+        var shown = ""
+        for scalar in text.unicodeScalars {
+            if scalar.value < 0x20 || scalar.value == 0x7F || scalar.value == 0x85 || scalar.value == 0x2028
+                || scalar.value == 0x2029 || scalar == "\\" {
+                shown += String(format: "\\u{%04X}", scalar.value)
+            } else {
+                shown.unicodeScalars.append(scalar)
+            }
+        }
+        return shown
     }
 
     // MARK: live
