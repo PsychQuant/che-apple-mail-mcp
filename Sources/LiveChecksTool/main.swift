@@ -98,6 +98,7 @@ func record(_ arguments: [String]) {
         print("wrote \(MailLiveChecks.recordPath)")
         print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
               + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", ")))
+        fflush(stdout)   // reaches the caller before the page write, also when stdout is a pipe or a file (#816)
         do {
             try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath, atomically: true, encoding: .utf8)
         } catch {

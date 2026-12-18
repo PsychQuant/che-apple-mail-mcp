@@ -94,45 +94,55 @@ extension LiveCheckRecordGuardTests {
         XCTAssertEqual(Self.unexpectedLines(text), [3, 5])
     }
 
-    // spec-example: live-check-record / every caveated tool ends with the caveat
-    func testEveryCaveatedToolEndsWithTheCaveat() throws {
-        // Check 4: a tool with a subject whose latest row is not passed carries the caveat. Only expected subjects
-        // are read, so a message names a registered tool, never a cell.
-        guard let text = try Self.cleanRecord() else { return }
-        // A coverage gap first: the sets below are only meaningful when every expected subject has a row (#816 verify r5).
-        let gap = Self.coverageGap(text)
-        guard gap.isEmpty else { return XCTFail("expected subjects without a row: \(gap.joined(separator: ", "))") }
+    /// Check 4 on a record, as problems (#816 verify r1 of the second run: a function, so its test reaches it). A
+    /// coverage gap comes first and stops the check: the sets are only meaningful when every expected subject has a
+    /// row. Messages name registered tools and subjects from the code, never a cell.
+    static func caveatProblems(_ text: String) -> [String] {
+        let gap = coverageGap(text)
+        guard gap.isEmpty else { return ["expected subjects without a row: " + gap.joined(separator: ", ")] }
+        var problems: [String] = []
         let expected = Set(LiveCheckSubjects.expected)
+        let latest = MailLiveChecks.latest(text)
         var notPassed = Set<String>()
-        for (subject, row) in MailLiveChecks.latest(text) {
+        for (subject, row) in latest {
             let key = LiveCheckSubject(tool: subject[0], variant: subject[1])
             guard expected.contains(key), row.value("result") != "passed" else { continue }
             notPassed.insert(key.tool)
-            XCTAssertFalse(row.value("issue").isEmpty, "\(key.tool)/\(key.variant): a latest row that is not passed needs its issue")
+            if row.value("issue").isEmpty { problems.append("\(key.tool)/\(key.variant): a latest row that is not passed needs its issue") }
         }
-        XCTAssertEqual(LiveCheckCaveat.caveatedTools, notPassed,
-                       "LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
+        if LiveCheckCaveat.caveatedTools != notPassed {
+            problems.append("LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
+        }
         // spec-example: live-check-record / the stored passed set is compared directly
         // A tool passes when every one of its expected subjects has a passed latest row (#816 verify r4).
-        let latest = MailLiveChecks.latest(text)
         func passed(_ subject: LiveCheckSubject) -> Bool {
             latest.contains { $0.subject == [subject.tool, subject.variant] && $0.row.value("result") == "passed" }
         }
         let allPassed = Set(LiveCheckSubjects.expected.map(\.tool)).filter { tool in
             LiveCheckSubjects.expected.filter { $0.tool == tool }.allSatisfy(passed)
         }
-        XCTAssertEqual(LiveCheckCaveat.toolsWithPassedLiveResult, allPassed,
-                       "LiveCheckCaveat.toolsWithPassedLiveResult must list exactly the tools whose subjects all passed")
+        if LiveCheckCaveat.toolsWithPassedLiveResult != allPassed {
+            problems.append("LiveCheckCaveat.toolsWithPassedLiveResult must list exactly the tools whose subjects all passed")
+        }
         for tool in CheAppleMailMCPServer.defineTools() {
             let description = tool.description ?? ""
             if LiveCheckCaveat.caveatedTools.contains(tool.name) {
-                XCTAssertTrue(description.hasSuffix(" " + LiveCheckCaveat.sentence), "\(tool.name) lacks the caveat")
-                XCTAssertEqual(description.components(separatedBy: LiveCheckCaveat.sentence).count, 2,
-                               "\(tool.name) carries the caveat more than once")
-            } else {
-                XCTAssertFalse(description.contains(LiveCheckCaveat.sentence), "\(tool.name) carries a stale caveat")
+                if !description.hasSuffix(" " + LiveCheckCaveat.sentence) { problems.append("\(tool.name) lacks the caveat") }
+                if description.components(separatedBy: LiveCheckCaveat.sentence).count != 2 {
+                    problems.append("\(tool.name) carries the caveat more than once")
+                }
+            } else if description.contains(LiveCheckCaveat.sentence) {
+                problems.append("\(tool.name) carries a stale caveat")
             }
         }
+        return problems
+    }
+
+    // spec-example: live-check-record / every caveated tool ends with the caveat
+    func testEveryCaveatedToolEndsWithTheCaveat() throws {
+        // Check 4: a tool with a subject whose latest row is not passed carries the caveat.
+        guard let text = try Self.cleanRecord() else { return }
+        XCTAssertEqual(Self.caveatProblems(text), [])
     }
 
     // spec-example: live-check-record / the page first line and the comparison
@@ -163,8 +173,11 @@ extension LiveCheckRecordGuardTests {
         if let check, let tag { XCTAssertLessThan(check, tag, "the open-issue check must run before the tag is created") }
         XCTAssertTrue(lines[check ?? 0].contains("if ! "), "a failing open-issue check must stop the release")
         // The branch taken on failure calls die, which exits the script (#816 verify r5).
-        if let check, let end = lines[check...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "fi" }) {
-            XCTAssertTrue(lines[check...end].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("die ") },
+        // The failure branch is the one before any `else` (#816 verify r1 of the second run).
+        if let check, let end = lines[check...].firstIndex(where: {
+            ["fi", "else"].contains($0.trimmingCharacters(in: .whitespaces)) || $0.trimmingCharacters(in: .whitespaces).hasPrefix("elif ")
+        }) {
+            XCTAssertTrue(lines[check..<end].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("die ") },
                           "the failure branch of the open-issue check must call die")
         } else {
             XCTFail("the open-issue check has no closing fi")
@@ -185,5 +198,10 @@ extension LiveCheckRecordGuardTests {
         let text = header + "\n" + row("mail") + "\n" + row("imap") + "\n"
         XCTAssertEqual(MailLiveChecks.recordProblems(text), [])
         XCTAssertTrue(Self.coverageGap(text).contains("create_draft/direct-write"))
+        // The caveat check returns the gap alone and compares no set.
+        let problems = Self.caveatProblems(text)
+        XCTAssertEqual(problems.count, 1, "\(problems)")
+        XCTAssertTrue(problems.first?.hasPrefix("expected subjects without a row: ") ?? false)
+        XCTAssertTrue(problems.first?.contains("create_draft/direct-write") ?? false)
     }
 }

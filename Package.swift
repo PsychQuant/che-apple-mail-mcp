@@ -55,7 +55,8 @@ let package = Package(
         ),
         .testTarget(
             name: "LiveChecksTests",
-            dependencies: ["LiveChecks"],
+            // LiveChecksTool too, so the tests can run the built command (#816).
+            dependencies: ["LiveChecks", "LiveChecksTool"],
             path: "Tests/LiveChecksTests",
             exclude: ["Fixtures"]
         ),

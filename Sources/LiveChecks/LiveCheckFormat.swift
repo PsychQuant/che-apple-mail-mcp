@@ -304,7 +304,11 @@ public enum LiveCheckFormat {
             var agreed = Set<Int>()   // the copies whose value the row took, except the copy that carries it
             for shared in ["result", "when"] {
                 let copies = repeated.filter { $0.name == shared }.map(\.column)
-                if !byName.has(shared) && !copies.isEmpty && copies.allSatisfy({ $0 <= cells.count })
+                // No value is inferred when any column whose header decodes to this name has a problem of its own
+                // beyond the repeat (a quoting problem included): the header errors refuse the record (#816).
+                let named = header.indices.filter { ExactKey(header[$0]) == ExactKey(shared) }.map { $0 + 1 }
+                let malformed = named.contains { headerQuoting.contains($0) || !headerBadColumns([header[$0 - 1]]).isEmpty }
+                if !malformed && !byName.has(shared) && !copies.isEmpty && copies.allSatisfy({ $0 <= cells.count })
                     && Set(copies.map { ExactKey(cells[$0 - 1]) }).count == 1 {
                     for c in copies {
                         byName["\u{0}\(c)"] = nil
