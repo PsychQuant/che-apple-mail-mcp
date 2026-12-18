@@ -48,15 +48,16 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     /// Runs one `create_draft` through the same entry the server uses, with a timing CSV, and
     /// returns the result and the `direct` rows (label, outcome). `onGUI` runs inside the GUI path.
-    private func run(_ path: DirectDraftPath, onGUI: @escaping () throws -> Void = {}) async throws
+    private func run(_ path: DirectDraftPath, to: [String] = ["to@example.invalid"], cc: [String]? = nil, bcc: [String]? = nil,
+                     onGUI: @escaping () throws -> Void = {}) async throws
         -> (text: String, gui: Int, rows: [TimingRow]) {
         let csv = store.mailRoot.deletingLastPathComponent().appendingPathComponent("timing-\(UUID().uuidString).csv").path
         var guiCalls = 0
         let text = try await DirectDraftPath.createDraft(
             csvPath: csv, directEnabled: true,
             direct: {
-                await path.attempt(to: ["to@example.invalid"], subject: "Fixture subject", body: "Fixture body",
-                                   cc: nil, bcc: nil, attachments: nil, format: .plain,
+                await path.attempt(to: to, subject: "Fixture subject", body: "Fixture body",
+                                   cc: cc, bcc: bcc, attachments: nil, format: .plain,
                                    fromAddress: FixtureDraftStore.sender)
             },
             gui: { guiCalls += 1; try onGUI(); return "GUI" })
@@ -84,6 +85,96 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     /// The upload request succeeded and Mail never confirmed it. The result must say so, and the
     /// path must not fall back (rule items 3 and 6).
+    /// #476: a named To and a named Cc go through the whole direct write; the store holds
+    /// them as Mail records them, and the saved message names them in its headers.
+    func testANamedToAndCcAreWrittenDirectly() async throws {
+        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let (text, gui, rows) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>", "bob@example.invalid"],
+                                              cc: ["王小明 <ming@example.invalid>"])
+        XCTAssertEqual(gui, 0)
+        XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
+        XCTAssertFalse(text.contains("recipients_verified"), "the direct write has no GUI recipient receipt")
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["created"])
+        let rowsOf = { (condition: String) in try self.store.count("recipients r JOIN addresses a ON a.ROWID = r.address", where: condition) }
+        XCTAssertEqual(try rowsOf("r.type = 0 AND r.position = 0 AND a.address = 'ann@example.invalid' AND a.comment = 'Ann Lee'"), 1)
+        XCTAssertEqual(try rowsOf("r.type = 0 AND r.position = 1 AND a.address = 'bob@example.invalid' AND a.comment = ''"), 1)
+        XCTAssertEqual(try rowsOf("r.type = 1 AND r.position = 2 AND a.address = 'ming@example.invalid' AND a.comment = '王小明'"), 1)
+        XCTAssertEqual(try store.count("recipients"), 3)
+        let saved = try XCTUnwrap(store.emlxFiles().first)
+        let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
+        XCTAssertTrue(source.contains("\nTo: Ann Lee <ann@example.invalid>, bob@example.invalid\n"), source)
+        XCTAssertTrue(source.contains("\nCc: =?utf-8?B?"), source)
+    }
+
+    // spec-example: message-composition / named To and Cc rows are gone when the GUI path starts
+    func testNamedToAndCcRowsAreGoneWhenTheGuiPathStarts() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
+        let (text, gui, _) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>"],
+                                           cc: ["王小明 <ming@example.invalid>"], onGUI: {
+            // Inside the GUI path: the committed draft, its To and Cc rows and its file are already gone.
+            // The addresses rows the write created stay: the reversal does not own them (#628).
+            XCTAssertEqual(try self.store.rowCounts(), before)
+            XCTAssertEqual(try self.store.count("recipients"), 0)
+            XCTAssertEqual(self.store.emlxFiles(), [])
+        })
+        XCTAssertEqual(mail.triggers, 1, "the write committed and the upload was requested")
+        XCTAssertEqual(gui, 1)
+        XCTAssertTrue(text.contains("the write was rolled back"), text)
+    }
+
+    // spec-example: message-composition / a NOCASE comment column sends the call to the GUI path without an upload request
+    func testANocaseCommentColumnSendsTheCallToTheGuiPathWithoutAnUploadRequest() async throws {
+        try store.exec("""
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT COLLATE NOCASE, comment TEXT COLLATE NOCASE,
+                UNIQUE(address, comment));
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, '\(FixtureDraftStore.sender)', 'Fixture Sender');
+            INSERT INTO addresses (ROWID, address, comment) VALUES (9, 'ann@example.invalid', 'ANN LEE');
+            """)
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
+        let (text, gui, rows) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>"])
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(store.emlxFiles(), [])
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:insert"])
+        XCTAssertTrue(text.contains("recipient address row missing"), text)
+    }
+
+    // spec-example: message-composition / an ignored Cc row sends the call to the GUI path without an upload request
+    func testAnIgnoredCcRowSendsTheCallToTheGuiPathWithoutAnUploadRequest() async throws {
+        try store.exec("""
+            CREATE TRIGGER ignore_cc BEFORE INSERT ON recipients WHEN NEW.type = 1
+            BEGIN SELECT RAISE(IGNORE); END;
+            """)
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
+        let (text, gui, rows) = try await run(path(mail), to: ["ann@example.invalid"], cc: ["bob@example.invalid"], onGUI: {
+            XCTAssertEqual(try self.store.rowCounts(), before, "the draft rows are gone when the GUI path starts")
+            XCTAssertEqual(self.store.emlxFiles(), [], "so is the file, which was placed before the recipient rows")
+        })
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:insert"])
+        XCTAssertTrue(text.contains("recipient rows differ from the expected rows"), text)
+    }
+
+    // spec-example: message-composition / a Bcc call ends with the Bcc fallback note
+    func testABccCallEndsWithTheBccFallbackNote() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested for a Bcc call") }
+        let (text, gui, rows) = try await run(path(mail), bcc: ["c@example.invalid"])
+        XCTAssertEqual(rows.direct.map { $0.label }, ["enter", "returned"])
+        XCTAssertEqual(rows.direct.map { $0.outcome }, ["not_attempted:bcc", "not_attempted:bcc"])
+        XCTAssertEqual(gui, 1)
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(store.emlxFiles(), [])
+        XCTAssertTrue(text.hasSuffix(" [experimental direct-write not used: bcc is not written directly — GUI path]"), text)
+    }
+
     func testNoConfirmationWithinTheDeadlineReportsPendingAndDoesNotFallBack() async throws {
         let mail = FakeDirectDraftMail { _ in }
         var direct = try path(mail)

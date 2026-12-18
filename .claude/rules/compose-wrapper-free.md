@@ -30,7 +30,7 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 | `compose_email` / `create_draft` | `mailto:` hand-off + GUI 鍵盤操作 |
 | `reply_email` / `forward_email` | Mail 原生 reply/forward verb + 游標處貼上 |
 | `forward_email`（不帶 body） | 原生 forward，**什麼都不寫入**（連 Accessibility 都不需要）|
-| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑 |
+| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 的呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑 |
 
 AppleScript 的 `set content` / `set html content` / outgoing-message 建構中的 `content:`
 **全部移除**，並由 `Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift` 整檔掃描把關——
@@ -78,7 +78,8 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 2. **`compose_email` 直接寄給 `Name <addr>`**。乾淨路徑的顯示名填入是**草稿限定**——`create_draft` /
    `update_draft` 的 to/cc/bcc **皆支援**顯示名（AX 定位聚焦 + 貼上，#404），但 `compose_email`
    （送出）仍拒絕任何顯示名收件人，因為填入失敗會在送出當下漏收件人。要保留人名 → 用 `create_draft`
-   建草稿、確認收件人後手動寄出。
+   建草稿、確認收件人後手動寄出。`create_draft` 的 opt-in 直接寫入也寫得出 To／Cc 的顯示名（#476），
+   不必經過 GUI 填入與剪貼簿；Bcc 仍走 GUI 路徑。
 
 ## TCC fallback ladder（#287）
 

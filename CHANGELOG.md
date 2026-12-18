@@ -58,6 +58,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   characters, U+2028 and U+2029. The `Binary:`
   line of `--print-tcc-path` now escapes control characters in the path.
 
+### Changed
+
+- The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
+  now writes Cc recipients and display names on To and Cc (#476). The store rows
+  follow what Mail records: `addresses.comment` holds the decoded name,
+  `recipients.type` is 0 for To and 1 for Cc, and positions run on from To into Cc.
+  The `To:` and `Cc:` headers carry the names: printable ASCII names without `=?`
+  and up to 200 octets as given (quoted when needed), any other name as RFC 2047
+  encoded words, with the angle address on its own line so no line holding an
+  encoded word passes 76 characters. A call with any Bcc, a name holding a
+  control character, or a name with an unquoted comma still takes the GUI path,
+  and a control character in any name is reported before an address problem.
+  `encodedWords` now splits a single character only when it alone is longer than
+  one encoded word holds, which also keeps such a subject within the limits.
+  A name that qualifies for plain rendering and has two spaces in a row, or a
+  space at its start or end, is written as a quoted string so a reader keeps the
+  spaces; a bare address in angle brackets may
+  have spaces (not line breaks) inside the brackets. The writer looks up the exact
+  address and name (`COLLATE BINARY` on the name) before inserting, so a store
+  without the unique key gets no duplicate row; when a store refuses the requested
+  name and no row holds it exactly, the call takes the GUI path.
+  Recipient rows are written with `INSERT OR ABORT`, so a store whose key would
+  replace an earlier row of the draft fails the write before the upload request.
+  Before committing, the writer reads the draft's recipient rows back and fails
+  the write when they differ from the expected rows (for example when a store
+  trigger skipped an insert).
+  This has not run against a real Mail store yet; the live check is #480, and the
+  `create_draft` description says so.
+- Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
+  is now `displayNameControlCharacter` (#476).
+
 ## [6.0.0] - 2026-12-18
 
 ### Changed
