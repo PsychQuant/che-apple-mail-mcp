@@ -221,7 +221,7 @@ final class DirectDraftMessageTests: XCTestCase {
                 }
             }
             let decoded = try XCTUnwrap(decodedMailbox(m), "no mailbox for \(name.prefix(40))")
-            XCTAssertEqual(decoded.name, name, "the reader gets the stored name back")
+            XCTAssertEqual(Array(decoded.name.utf8), Array(name.utf8), "the reader gets the stored name back, byte for byte")
             XCTAssertEqual(decoded.address, "x@example.invalid")
         }
         // A name shaped like an encoded word goes out as an outer encoded word, not quoted.

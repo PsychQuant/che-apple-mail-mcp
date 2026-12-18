@@ -189,6 +189,41 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
         XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE address = 'ann@example.invalid' AND comment = 'Ann Lee'"), [["1"]])
     }
 
+    // spec-example: message-composition / a REPLACE key on recipients fails the write
+    func testAReplaceKeyOnRecipientsFailsTheWrite() throws {
+        try exec("""
+            DROP TABLE recipients;
+            CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL,
+                type INTEGER, position INTEGER, UNIQUE(message, address) ON CONFLICT REPLACE);
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "", kind: .to),
+            .init(address: "ann@example.invalid", displayName: "", kind: .cc),
+        ]), emlx: Data("x".utf8)))
+        XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]], "the To row was not replaced and left behind")
+    }
+
+    // spec-example: message-composition / a failing Cc insert after the To insert leaves nothing
+    func testAFailingCcInsertAfterTheToInsertLeavesNothing() throws {
+        try exec("""
+            CREATE TRIGGER refuse_cc BEFORE INSERT ON recipients WHEN NEW.type = 1
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses cc'); END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed: String?
+        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
+            .init(address: "bob@example.invalid", displayName: "", kind: .cc),
+        ]), emlx: Data("x".utf8)))
+        XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]], "the To row inserted first is rolled back")
+        let path = try XCTUnwrap(placed, "the failure came after the file was placed")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path))
+    }
+
     struct HookFailure: Error, Equatable {}
 
     func testAFailedWriteLeavesNoNewAddressRow() throws {

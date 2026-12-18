@@ -103,6 +103,8 @@ final class DirectDraftPathTests: XCTestCase {
             (.missingFromAddress, "missingFromAddress"), (.fromNotBare, "fromNotBare"),
             (.signature, "signature"),
         ]
+        XCTAssertTrue(DirectDraft.Ineligible.unsupportedAddress.reason.contains("empty quoted name"),
+                      "condition 6 names the empty quoted name (#476)")
         for (ineligible, code) in cases {
             let gate = DirectDraftPath.Gate.ineligible(ineligible)
             XCTAssertEqual(gate.code, code)
@@ -207,6 +209,16 @@ final class DirectDraftPathTests: XCTestCase {
                        .unsupportedAddress)
     }
 
+    // spec-example: message-composition / a named address with a line break inside the brackets
+    func testANamedAddressWithALineBreakInsideTheBrackets() {
+        func check(to: [String], cc: [String]) -> DirectDraft.Ineligible? {
+            DirectDraft.eligibility(enabled: true, format: .plain, to: to, cc: cc, bcc: [], attachments: [],
+                                    subject: "S", fromAddress: "me@example.org")
+        }
+        XCTAssertEqual(check(to: ["a@example.invalid"], cc: ["Ann <\r\nann@example.invalid>"]), .unsupportedAddress)
+        XCTAssertEqual(check(to: ["Ann <ann@example.invalid\r\n>"], cc: []), .unsupportedAddress)
+    }
+
     // spec-example: message-composition / a padded bare angle address is eligible and written trimmed
     func testAPaddedBareAngleAddressIsEligibleAndWrittenTrimmed() {
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .plain, to: ["< ann@example.invalid >"], cc: [], bcc: [],
@@ -246,6 +258,8 @@ final class DirectDraftPathTests: XCTestCase {
         let text = try XCTUnwrap(tool.description)
         XCTAssertTrue(text.contains("NOT YET RUN AGAINST A REAL MAIL STORE"), text)
         XCTAssertTrue(text.contains("#480"), text)
+        XCTAssertFalse(text.contains("as unverified — never from an AppleScript body assignment"),
+                       "the caveat is its own sentence, not inside the body-source sentence")
     }
 
     // MARK: - #475 One run per create_draft call
