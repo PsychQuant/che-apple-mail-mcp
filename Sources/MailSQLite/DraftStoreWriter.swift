@@ -245,13 +245,19 @@ public final class DraftStoreWriter {
             // decoded display name in `comment`; an existing row is reused, never changed.
             var recipientIds: [(id: Int64, type: Int64)] = []
             for r in d.recipients {
-                try run("INSERT OR IGNORE INTO addresses(address, comment) VALUES (?, ?)", [.text(r.address), .text(r.displayName)])
-                // `comment` is compared exactly even if a store's column compares otherwise (#476):
-                // no exact row then means the write fails here and the call takes the GUI path.
-                guard let id = try scalarInt("SELECT ROWID FROM addresses WHERE address = ? AND comment = ? COLLATE BINARY",
-                                             [.text(r.address), .text(r.displayName)]) else {
-                    throw WriteError.sql("recipient address row missing")
+                // An existing exact row is reused; a row is inserted only when none holds exactly this
+                // address and name, so a store without the unique key gets no duplicate (#476).
+                // `comment` is compared exactly even if a store's column compares otherwise: when the
+                // store refuses the name and no exact row exists, the write fails here and the call
+                // takes the GUI path.
+                let lookup = "SELECT ROWID FROM addresses WHERE address = ? AND comment = ? COLLATE BINARY"
+                let key: [Value] = [.text(r.address), .text(r.displayName)]
+                var found = try scalarInt(lookup, key)
+                if found == nil {
+                    try run("INSERT OR IGNORE INTO addresses(address, comment) VALUES (?, ?)", key)
+                    found = try scalarInt(lookup, key)
                 }
+                guard let id = found else { throw WriteError.sql("recipient address row missing") }
                 recipientIds.append((id, r.kind.rawValue))
             }
             try run("INSERT INTO conversations(flags, sync_key) VALUES (0, NULL)")

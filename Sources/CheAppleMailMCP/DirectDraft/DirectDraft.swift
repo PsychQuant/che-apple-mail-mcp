@@ -306,9 +306,10 @@ enum DirectDraft {
         guard let name, !name.isEmpty else { return RenderedMailbox(text: address, encoded: false) }
         let printable = name.unicodeScalars.allSatisfy { $0.value >= 0x20 && $0.value < 0x7F }
         if printable, !name.contains("=?"), name.utf8.count <= maxPlainNameOctets {
-            // A reader collapses the whitespace between unquoted words, so two spaces in a row
-            // need a quoted string to survive (RFC 5322 section 3.2.2).
-            guard name.contains("  ") else {
+            // A reader collapses the whitespace between unquoted words and drops it at their
+            // edges, so two spaces in a row, or a space at the start or end, need a quoted
+            // string to survive (RFC 5322 section 3.2.2).
+            guard name.contains("  ") || name.hasPrefix(" ") || name.hasSuffix(" ") else {
                 return RenderedMailbox(text: formatMailbox(name: name, address: address), encoded: false)
             }
             let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
