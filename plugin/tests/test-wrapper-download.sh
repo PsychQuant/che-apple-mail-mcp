@@ -1056,6 +1056,56 @@ run_wrapper
 assert "latest recovers on next spawn" "grep -q RECOVERED-LATEST $TEST_DIR/out.txt"
 
 # ============================================================
+echo "Case 47: an empty binary_version falls back to version with the legacy semantics (#818)"
+# ============================================================
+# The pin read's version fallback sits behind `if [[ -z "$DESIRED_VERSION" ]]`
+# rather than in an `else` (#818). Present-but-empty binary_version is the one
+# manifest for which the two forms take different branches; both must read
+# `version` and leave HAS_BINARY_VERSION false (runtime = the shell version).
+reset_state
+seed_installed "OLD-RUN-EMPTY" "1.0.0"
+printf '{"name":"test","version":"9.9.9","binary_version":""}\n' \
+    > "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+printf '404\n' > "$SCEN/api_pinned.code"
+printf '404\n' > "$SCEN/api_latest.code"
+run_wrapper
+assert "empty binary_version: old binary runs" "grep -q OLD-RUN-EMPTY $TEST_DIR/out.txt"
+assert "empty binary_version: pin is version (legacy semantics)" "grep -q '\"version_at_spawn\":\"9.9.9\"' $RUNTIME"
+
+# ============================================================
+echo "Case 48: the pin read stays in the form plugin-update's pin reader reads (#818)"
+# ============================================================
+# plugin-update reads this plugin's binary pin from the wrapper's source
+# (plugin_binary_pin in che-plugin-devtools), and that reader accepts a closed
+# set of shell forms: the version fallback in an `else` made it report the pin
+# unreadable. The block is pinned verbatim so a later edit cannot drift back
+# into a form the reader does not read; change it only together with a check
+# that plugin_binary_pin still returns the binary_version pin (see #818).
+# A plain heredoc into a file, not $(cat <<…) — bash 3.2 (the suite runs under
+# /bin/bash) joins backslash-newline inside a heredoc in command substitution.
+cat > "$TEST_DIR/pin-block.expected" <<'PINEOF'
+DESIRED_VERSION=""
+HAS_BINARY_VERSION=false
+if [[ -f "$PLUGIN_JSON" ]]; then
+    DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+        | head -1 | cut -d'"' -f4 || true)
+    if [[ -n "$DESIRED_VERSION" ]]; then
+        HAS_BINARY_VERSION=true
+    fi
+    if [[ -z "$DESIRED_VERSION" ]]; then
+        DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+            | head -1 | cut -d'"' -f4 || true)
+    fi
+fi
+PINEOF
+awk '$0 == "DESIRED_VERSION=\"\"" {on=1} on {print} on && $0 == "fi" {exit}' "$REAL_WRAPPER" \
+    > "$TEST_DIR/pin-block.actual"
+assert "pin-read block matches the reader-readable form" \
+    "cmp -s \"$TEST_DIR/pin-block.expected\" \"$TEST_DIR/pin-block.actual\""
+assert "the wrapper assigns DESIRED_VERSION only inside that block" \
+    "[ \"\$(grep -cE '^[[:space:]]*(export[[:space:]]+|local[[:space:]]+)?DESIRED_VERSION=' \"\$REAL_WRAPPER\")\" = 3 ]"
+
+# ============================================================
 echo ""
 echo "============================================="
 echo "Results: $PASS pass, $FAIL fail"

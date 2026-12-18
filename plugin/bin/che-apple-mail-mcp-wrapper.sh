@@ -87,6 +87,14 @@ PLUGIN_JSON="$PLUGIN_ROOT/.claude-plugin/plugin.json"
 # plugin shell's own `version`). Fall back to `version` for plugins that
 # haven't migrated yet — they pay the existing silent-skip risk for
 # binary-only releases (documented in #77).
+#
+# Keep this block in its current form (#818). plugin-update reads the pin from
+# this file with plugin_binary_pin (che-plugin-devtools), which accepts a
+# closed set of shell forms: one leading DESIRED_VERSION="", the binary_version
+# read inside `if [[ -f "$PLUGIN_JSON" ]]`, and the version fallback only
+# inside `if [[ -z "$DESIRED_VERSION" ]]`. The fallback in an `else` made it
+# report the pin as unreadable. plugin/tests/test-wrapper-download.sh pins the
+# block verbatim.
 DESIRED_VERSION=""
 HAS_BINARY_VERSION=false
 if [[ -f "$PLUGIN_JSON" ]]; then
@@ -94,7 +102,8 @@ if [[ -f "$PLUGIN_JSON" ]]; then
         | head -1 | cut -d'"' -f4 || true)
     if [[ -n "$DESIRED_VERSION" ]]; then
         HAS_BINARY_VERSION=true
-    else
+    fi
+    if [[ -z "$DESIRED_VERSION" ]]; then
         DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
             | head -1 | cut -d'"' -f4 || true)
     fi
