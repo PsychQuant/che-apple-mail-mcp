@@ -160,6 +160,22 @@ final class LocalReadPolicyTests: XCTestCase {
             await expectFailure(server, tool, address("1"))
         }
         await expectFailure(server, "get_email", ["id": .string("1")])
+        // A malformed id is a parameter error also while the index is unavailable. The batch
+        // reads take each item's id straight to the local read, without the up-front check
+        // the single-message tools make.
+        let batch = try await server.executeToolCall(name: "get_emails_batch", arguments: [
+            "emails": .array([.object(address("not-a-row"))])])
+        XCTAssertTrue(batch.contains("numeric message id"), batch)
+        XCTAssertFalse(batch.contains("LOCAL_DATA_UNAVAILABLE"), batch)
+        for tool in ["get_email", "get_email_headers", "get_email_source", "get_email_metadata"] {
+            do {
+                _ = try await server.executeToolCall(name: tool, arguments: address("not-a-row"))
+                XCTFail("\(tool) accepted a malformed id")
+            } catch {
+                XCTAssertFalse(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), "\(tool): \(error.localizedDescription)")
+                XCTAssertTrue(error.localizedDescription.contains("numeric message id"), "\(tool): \(error.localizedDescription)")
+            }
+        }
         await expectFailure(server, "search_emails", ["query": .string("first")])
         await expectFailure(server, "save_attachment", save("1", to: output.path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: output.path))

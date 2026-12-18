@@ -127,12 +127,20 @@ final class LocalAccountListingTests: XCTestCase {
         _ = try? await auto.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
         XCTAssertGreaterThan(asked.value, 0, "auto asks Mail for the account by name")
 
+        // `never`: the unmapped directory may be that account, so the answer is "cannot tell".
         let (never, silent) = try await makeServer(.never, directories: [exchange], mapping: [:])
         do {
             _ = try await never.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
-            XCTFail("never has no account of that name")
-        } catch MailError.invalidParameter { }
+            XCTFail("never cannot answer for that name")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), error.localizedDescription) }
         XCTAssertEqual(silent.value, 0)
+        // Every directory mapped: the name is no account, and that is a parameter error.
+        let (mapped, quiet) = try await makeServer(.never, directories: [id], mapping: [id: owner])
+        do {
+            _ = try await mapped.executeToolCall(name: "get_account_info", arguments: ["account_name": .string("Work Exchange")])
+            XCTFail("no account has that name")
+        } catch MailError.invalidParameter { }
+        XCTAssertEqual(quiet.value, 0)
     }
 
     func testConfiguredIsAnOptionalBooleanOnTheWire() throws {

@@ -165,11 +165,11 @@ class CheAppleMailMCPServer {
     /// Keep local paths and raw SQLite errors out of the tool response.
     private func readLocalMessage<T>(_ tool: String, id: String, perItem: Bool = false,
                                      read: (EnvelopeIndexReader, Int) throws -> T?) throws -> T? {
+        // The parameter is judged before the index: under `never` a malformed id is a parameter
+        // error whether or not the index can be opened.
+        if appAccess == .never, Int(id) == nil { throw MailError.invalidParameter("id must be a numeric message id") }
         guard let reader = try readIndex(for: tool) else { return nil }
-        guard let rowID = Int(id) else {
-            if appAccess == .never { throw MailError.invalidParameter("id must be a numeric message id") }
-            return nil
-        }
+        guard let rowID = Int(id) else { return nil }
         let cause: FastPathFallthrough
         do {
             if let value = try read(reader, rowID) { return value }
@@ -1352,6 +1352,13 @@ class CheAppleMailMCPServer {
                 // account's directory can map to no address, and Mail knows its display name. An
                 // explicit account_id goes to Mail as that id, so no other account is substituted.
                 guard appAccess == .auto else {
+                    // A directory that maps to no address is listed under its id: its display
+                    // name is unknown locally, so a name that matches nothing may be that
+                    // account's. That is "cannot tell", not "no such account".
+                    if accountId == nil, accounts.contains(where: { $0.name == $0.id }) {
+                        throw MailAccessPolicy.unavailable(invokedTool, "No local account directory carries this name, and at least "
+                            + "one directory maps to no address, so the name cannot be told from that account's. Pass its account_id.")
+                    }
                     throw MailError.invalidParameter("account not found: \(accountName) — use list_accounts to see configured accounts (pass account_id to disambiguate an email-form name)")
                 }
                 Diagnostics.emit("get_account_info: no local account directory matches the request; asking Mail\n")

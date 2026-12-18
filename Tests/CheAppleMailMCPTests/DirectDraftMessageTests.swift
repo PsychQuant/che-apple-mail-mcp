@@ -83,7 +83,6 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertFalse(s.contains("\r"), ".emlx stores LF line endings")
     }
 
-    // spectra-scenario: message-composition / A successful compose produces an unwrapped body
     // spectra-scenario: message-composition / Plain body written directly is escaped
     func testAsciiBodyIsSevenBitHtmlWithAnEmptyPlainPart() {
         XCTAssertTrue(text(build(body: "<b>bold</b>")).contains("&lt;b&gt;bold&lt;/b&gt;"))

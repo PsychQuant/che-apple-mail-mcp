@@ -320,6 +320,21 @@ final class MailAccessPolicyTests: XCTestCase {
         ])
         XCTAssertEqual(scripts.all.count, 2)
         XCTAssertTrue(scripts.all.last?.removingPercentEncoding?.contains("body=<b>bold</b>") == true)
+        // The other two composing tools of the scenario: with the variable set they still go to
+        // Mail (its native reply and forward), never to the direct-write source. The transport
+        // is the stand-in above, so no window opens and nothing is addressed to anyone.
+        for (tool, extra) in [("reply_email", [String: Value]()),
+                              ("forward_email", ["to": .array([.string(sender)])])] {
+            let before = scripts.all.count
+            var arguments: [String: Value] = ["id": .string("1"), "mailbox": .string("INBOX"),
+                                              "account_name": .string(sender), "body": .string("note"),
+                                              "save_as_draft": .bool(true)]
+            arguments.merge(extra) { $1 }
+            _ = try? await instance.executeToolCall(name: tool, arguments: arguments)
+            let sent = scripts.all.dropFirst(before)
+            XCTAssertFalse(sent.isEmpty, "\(tool) went to Mail")
+            XCTAssertFalse(sent.contains { $0.contains("DIRECTDRAFT") }, "\(tool) used the direct-write source")
+        }
     }
 
     func testExactlySixToolsPublishAnExplicitIMAPChoice() throws {

@@ -63,6 +63,7 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         return (text, guiCalls, try TimingRow.read(csv))
     }
 
+    // spectra-scenario: message-composition / A successful compose produces an unwrapped body
     func testUploadConfirmedReportsCreatedAndEveryStepInOrder() async throws {
         let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
         let (text, gui, rows) = try await run(path(mail))
@@ -74,6 +75,11 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         XCTAssertEqual(mail.triggers, 1)
         XCTAssertEqual(mail.markReads, 0, "the row already reads 1: no repair")
         XCTAssertEqual(try store.count("messages", where: "subject = (SELECT ROWID FROM subjects WHERE subject = 'Fixture subject')"), 1)
+        // The saved draft itself, read back from the store: the body is there and not wrapped.
+        let saved = try XCTUnwrap(store.emlxFiles().first)
+        let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
+        XCTAssertTrue(source.contains("Fixture body"), "the saved draft holds the body")
+        XCTAssertFalse(source.contains("<blockquote"), "and no cite wrapper around it")
     }
 
     /// The upload request succeeded and Mail never confirmed it. The result must say so, and the

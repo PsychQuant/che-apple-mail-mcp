@@ -86,5 +86,20 @@ final class LocalFlagUpdateReplayTests: XCTestCase {
             XCTAssertEqual(Array(state[5...9]), [0, 0, 0, 0, 0], "no queued work and no server change: \(edit)")
             exec(db, "ROLLBACK")
         }
+
+        // "Including after a reopen": the change is committed, the store closed and opened
+        // again, and the same local-only state is read, with nothing queued.
+        exec(db, "BEGIN IMMEDIATE; UPDATE messages SET read = 1, flagged = 1, flags = flags | 17 WHERE ROWID = 42; COMMIT")
+        sqlite3_close(db)
+        db = nil
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        XCTAssertEqual(try snapshot(db), [1, 1, 17, 0, 0, 0, 0, 0, 0, 0], "local state kept; no action queued, server columns unchanged")
+        var check: OpaquePointer?
+        XCTAssertEqual(sqlite3_prepare_v2(db, "PRAGMA integrity_check", -1, &check, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(check), SQLITE_ROW)
+        XCTAssertEqual(sqlite3_column_text(check, 0).map { String(cString: $0) }, "ok")
+        sqlite3_finalize(check)
+        exec(db, "UPDATE messages SET read = 0, flagged = 0, flags = flags & ~17 WHERE ROWID = 42")
+        XCTAssertEqual(try snapshot(db), baseline, "reversing the update restores the counters")
     }
 }

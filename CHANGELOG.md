@@ -184,7 +184,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   before (#781).
 
 - A local read scoped by `account_id` now matches the account part of the
-  mailbox URL exactly. Until now a path under an account (`UUID/Parent`),
+  mailbox URL exactly. An On My Mac mailbox that carries the identifier,
+  and a row whose URL has no account part, are not counted for the account. Until now a path under an account (`UUID/Parent`),
   another letter case, or `%` and `_` followed by a combining mark could match
   another account's mailboxes. `list_mailboxes` uses the same condition (#739).
 - A role configured in `mailbox-roles.json` is looked up among the account's
@@ -199,12 +200,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The plain-text alternative of an IMAP HTML draft keeps the visible text when
   `</head>` and `<body>` are left out, when an unquoted attribute value holds
   an apostrophe, and when a `textarea` holds `</template>` (#785).
-  `get_signature` keeps the text of nested `template` elements hidden.
+  It also keeps it when an unquoted value holds a second `=`, when a
+  `textarea` has no end tag, and when a declaration stands in an unclosed
+  `head`. `get_signature` keeps the text of nested `template` elements hidden,
+  also when a `script`, `style` or `textarea` in them holds `</template>`.
 - A flag tool called with a `draft_receipt` now reports the drafts lookup's own
   refusal, for example a SPECIAL-USE capability in another letter case,
   instead of a failed session (#781).
 - `get_account_info` in `auto` asks Mail again when no local account directory
-  carries the requested name, as it did before the local account scan.
+  carries the requested name, as it did before the local account scan. Under
+  `never` it answers `LOCAL_DATA_UNAVAILABLE` when a directory without a mapped
+  address means the name cannot be told, and a malformed message `id` is a
+  parameter error whether or not the index can be opened.
 
 ### Tests
 
