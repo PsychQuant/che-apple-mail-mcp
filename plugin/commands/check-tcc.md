@@ -14,11 +14,13 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 
 ## 1. 找出安裝並執行
 
-照原樣執行下面這一段，不改寫、不拆開。這個指令沒有預先核准 Bash，執行前會照常請使用者允許。它用 `/bin/bash` 跑，在 zsh 裡也一樣。這一段不跳授權視窗、不開設定面板、不啟動 Mail。
+照原樣執行下面這一段，不改寫、不拆開。這個指令沒有預先核准 Bash，執行前會照常請使用者允許。它用 `/bin/bash` 跑，在 zsh 裡也一樣。這一段不跳授權視窗、不開設定面板、不啟動 Mail。Mail 關著時的情況沒有實跑驗證過（#817，追蹤在 issue 裡）。
 
-- 每個二進位檔都在自己的 process group 裡執行，標準輸入關閉，輸出寫進暫存檔；到時間（`--version` 10 秒、`--print-tcc-path` 20 秒）就殺掉整個 group，不等任何程序關閉輸出。
-- 先讀 `--version`：結束碼要是 0，輸出恰好一行，是完整的版本號（可以帶 prerelease 與 build），而且比 6.0.0 新，才執行 `--print-tcc-path`。其他情況一律 `needs-update`：舊版不認得這個旗標，會把它當成啟動 stdio 伺服器。
-- Claude Desktop 只認 extensions 資料夾底下、名稱以 `.che-apple-mail-mcp` 結尾、`manifest.json` 的 `name` 是 `che-apple-mail-mcp` 的資料夾；其他檔案一律不執行。
+- 每個二進位檔都在自己的 process group 裡執行，標準輸入關閉，輸出寫進這次執行專用的檔案，寫入時就限制在 64 KB。到時間（`--version` 10 秒、`--print-tcc-path` 20 秒，用 monotonic clock 計時）或程式結束時，都殺掉整個 process group，不等任何程序關閉輸出。用 `setsid` 脫離 group 的程序不在此限。
+- 先讀 `--version`：結束碼要是 0，完整輸出最多 32 bytes、恰好一行，是沒有前導零的 `x.y.z`（不接受 pre-release 或 build），而且大於 6.0.0，才執行 `--print-tcc-path`。其他情況一律 `needs-update`：舊版不認得這個旗標，會把它當成啟動 stdio 伺服器。
+- `--print-tcc-path` 結束碼 0、但報告少了任何一列授權或路徑，算 `run-failed`。
+- Claude Desktop：列 extensions 資料夾時會回報錯誤；只認名稱以 `.che-apple-mail-mcp` 結尾、`manifest.json` 的 `name` 逐字是 `che-apple-mail-mcp` 的項目。解析所有 symlink 之後，那個資料夾要直接位在 extensions 資料夾底下，`server/CheAppleMailMCP` 要是那個資料夾裡的一般執行檔；執行的是解析後的路徑。其他檔案一律不執行。
+- Claude Code：`~/bin/CheAppleMailMCP` 是 symlink 時不執行，回報出來（wrapper 放在那裡的是一般檔案）。
 
 <!-- check-tcc-recipe:start -->
 ```bash
@@ -27,9 +29,11 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 WORK=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/check-tcc.XXXXXX") || { echo "status: run-failed (no temporary directory)"; exit 0; }
 trap '/bin/rm -rf "$WORK"' EXIT
 # Supervisor: LIMIT OUTFILE MERGE_STDERR COMMAND... The command runs in its own process group with stdin
-# closed and its output in OUTFILE; at the limit the whole group is killed and the exit status is 124.
+# closed, its output in OUTFILE (64 KB at most), and the whole group is killed when the leader exits or the
+# limit passes (exit status 124).
 SUPERVISOR='
 use POSIX ();
+use Time::HiRes qw(clock_gettime CLOCK_MONOTONIC);
 my ($limit, $out, $merge, @cmd) = @ARGV;
 my $pid = fork();
 exit 125 unless defined $pid;
@@ -38,33 +42,81 @@ if ($pid == 0) {
   open(STDIN, "<", "/dev/null");
   open(STDOUT, ">", $out) or POSIX::_exit(126);
   if ($merge) { open(STDERR, ">&", \*STDOUT) } else { open(STDERR, ">", "/dev/null") }
-  exec { $cmd[0] } @cmd;
+  exec { "/bin/sh" } "sh", "-c", "ulimit -f 64 && exec \"\$@\"", "sh", @cmd;
   POSIX::_exit(127);
 }
-my $deadline = time() + $limit;
+my $deadline = clock_gettime(CLOCK_MONOTONIC) + $limit;
+my $status;
 while (1) {
   my $done = waitpid($pid, POSIX::WNOHANG());
-  if ($done == $pid) { my $s = $?; exit(($s & 127) ? 128 + ($s & 127) : ($s >> 8)) }
-  if (time() >= $deadline) { kill("KILL", -$pid); kill("KILL", $pid); waitpid($pid, 0); exit 124 }
+  if ($done == $pid) { my $s = $?; $status = ($s & 127) ? 128 + ($s & 127) : ($s >> 8); last }
+  if (clock_gettime(CLOCK_MONOTONIC) >= $deadline) { kill("KILL", -$pid); kill("KILL", $pid); waitpid($pid, 0); $status = 124; last }
   select(undef, undef, undef, 0.1);
-}'
-run_limited() { /usr/bin/perl -e "$SUPERVISOR" "$@"; }
-version_ok() { # reads VERSION_STATUS and the version file; sets VERSION and WHY
-  VERSION=unreadable; WHY=""
-  if [ "$VERSION_STATUS" -eq 124 ]; then WHY="--version timed out after 10 s"; return 1; fi
-  if [ "$VERSION_STATUS" -ne 0 ]; then WHY="--version exited $VERSION_STATUS"; return 1; fi
-  LINES=$(/usr/bin/awk 'END { print NR }' "$WORK/version")
-  if [ "$LINES" != 1 ]; then WHY="--version printed $LINES lines"; return 1; fi
-  V=$(/usr/bin/head -c 200 "$WORK/version")
-  if ! V="$V" /usr/bin/awk 'BEGIN { v = ENVIRON["V"]
-      exit !(v ~ /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/) }'; then
-    WHY="--version did not print a version"; return 1
-  fi
-  VERSION="$V"
-  V="$V" /usr/bin/awk 'BEGIN { split(ENVIRON["V"], part, /[-+]/); split(part[1], n, ".")
-    if (n[1] != 6) exit !(n[1] > 6)
-    if (n[2] != 0) exit !(n[2] > 0)
-    exit !(n[3] > 0) }'
+}
+kill("KILL", -$pid);
+exit $status;'
+# Version check of FILE: exit 0 when the whole output is one line, at most 32 bytes, a plain x.y.z without
+# leading zeros and greater than 6.0.0; 5 when it is such a version but not greater; 3 too long; 4 not a version.
+VERSION_CHECK='
+open(my $f, "<", shift) or exit 2;
+local $/; my $all = <$f>; $all = "" unless defined $all;
+exit 3 if length($all) > 32;
+$all =~ s/\n\z//;
+exit 4 unless $all =~ /\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z/;
+print $all;
+my @n = split(/\./, $all);
+exit 0 if $n[0] > 6;
+exit 5 if $n[0] < 6;
+exit 0 if $n[1] > 0 || $n[2] > 0;
+exit 5;'
+# Report check of FILE: exit 0 when each grant and path line of the report is there.
+REPORT_CHECK='
+open(my $f, "<", shift) or exit 1;
+my %seen;
+while (my $l = <$f>) {
+  for my $k ("Full Disk Access: ", "Automation (Mail): ", "Accessibility: ", "Direct-write draft: ", "GUI compose: ", "open_mailto: ") {
+    $seen{$k} = 1 if index($l, "  " . $k) == 0;
+  }
+}
+exit(scalar(keys %seen) == 6 ? 0 : 1);'
+# Extensions listing of DIR: entry names ending in .che-apple-mail-mcp, each followed by a NUL.
+# Exit 3 when DIR does not exist, 4 when it cannot be reached or listed.
+LIST_EXTENSIONS='
+my $dir = shift;
+unless (-e $dir) { exit($!{ENOENT} ? 3 : 4) }
+opendir(my $d, $dir) or exit 4;
+my @names = grep { /\.che-apple-mail-mcp\z/ } readdir($d);
+closedir($d) or exit 4;
+print map { $_ . "\0" } @names;
+exit 0;'
+# Resolution of ROOT and NAME: prints the resolved binary and exits 0 when NAME is our extension and its binary
+# stays inside it; 1 not our extension (name or manifest); 2 resolves outside; 3 no executable file.
+RESOLVE_EXTENSION='
+use Cwd qw(realpath);
+use JSON::PP ();
+my ($root, $name) = @ARGV;
+my $root_real = realpath($root);
+my $dir_real = realpath($root . "/" . $name);
+exit 1 unless defined $root_real && defined $dir_real && -d $dir_real;
+my $base = $dir_real; $base =~ s{\A.*/}{};
+my $parent = $dir_real; $parent =~ s{/[^/]+\z}{};
+exit 2 unless $parent eq $root_real && $base =~ /\.che-apple-mail-mcp\z/;
+open(my $m, "<", $dir_real . "/manifest.json") or exit 1;
+local $/; my $raw = <$m>;
+my $manifest = eval { JSON::PP::decode_json($raw) };
+exit 1 unless ref($manifest) eq "HASH" && defined $manifest->{name} && !ref($manifest->{name})
+  && $manifest->{name} eq "che-apple-mail-mcp";
+my $bin_path = $dir_real . "/server/CheAppleMailMCP";
+exit 3 unless -e $bin_path;
+my $bin_real = realpath($bin_path);
+exit 2 unless defined $bin_real && index($bin_real, $dir_real . "/") == 0;
+exit 3 unless -f $bin_real && -x $bin_real;
+print $bin_real;
+exit 0;'
+RUN=0
+run_limited() { # LIMIT and MERGE are set by the caller; sets OUT
+  RUN=$((RUN + 1)); OUT="$WORK/out.$RUN"
+  /usr/bin/perl -e "$SUPERVISOR" "$LIMIT" "$OUT" "$MERGE" "$@"
 }
 FOUND=0
 check_install() { # LABEL, BINARY and EXT_NAME are set by the caller
@@ -72,43 +124,59 @@ check_install() { # LABEL, BINARY and EXT_NAME are set by the caller
   echo "=== $LABEL"
   [ -z "$EXT_NAME" ] || echo "extension: $EXT_NAME"
   echo "binary: $BINARY"
-  run_limited 10 "$WORK/version" 0 "$BINARY" --version
+  LIMIT=10; MERGE=0; run_limited "$BINARY" --version
   VERSION_STATUS=$?
-  if ! version_ok; then
-    echo "status: needs-update (version: $VERSION)${WHY:+ — $WHY}; --print-tcc-path not run"
+  VERSION=unreadable; WHY=""
+  if [ "$VERSION_STATUS" -eq 124 ]; then WHY="--version timed out after 10 s"
+  elif [ "$VERSION_STATUS" -ne 0 ]; then WHY="--version exited $VERSION_STATUS"
+  else
+    V=$(/usr/bin/perl -e "$VERSION_CHECK" "$OUT"); CHECK=$?
+    case "$CHECK" in
+      0) VERSION="$V" ;;
+      5) VERSION="$V"; WHY="not newer than 6.0.0" ;;
+      3) WHY="--version printed more than 32 bytes" ;;
+      4) WHY="--version did not print a plain x.y.z version on one line" ;;
+      *) WHY="the --version output could not be read" ;;
+    esac
+  fi
+  if [ -n "$WHY" ]; then
+    echo "status: needs-update (version: $VERSION) — $WHY; --print-tcc-path not run"
     return
   fi
-  run_limited 20 "$WORK/report" 1 "$BINARY" --print-tcc-path
+  LIMIT=20; MERGE=1; run_limited "$BINARY" --print-tcc-path
   STATUS=$?
-  /usr/bin/head -c 65536 "$WORK/report"
+  [ -f "$OUT" ] && /usr/bin/head -c 65536 "$OUT"
   if [ "$STATUS" -eq 124 ]; then echo; echo "status: run-failed (timed out after 20 s)"
-  elif [ "$STATUS" -ne 0 ]; then echo; echo "status: run-failed (exit $STATUS)"; fi
+  elif [ "$STATUS" -ne 0 ]; then echo; echo "status: run-failed (exit $STATUS)"
+  elif ! /usr/bin/perl -e "$REPORT_CHECK" "$OUT"; then echo; echo "status: run-failed (the report is incomplete)"; fi
 }
 SEARCH_FAILED=0
 EXTENSIONS="$HOME/Library/Application Support/Claude/Claude Extensions"
-if [ -e "$EXTENSIONS" ]; then
-  if [ ! -d "$EXTENSIONS" ] || [ ! -r "$EXTENSIONS" ] || [ ! -x "$EXTENSIONS" ]; then
-    SEARCH_FAILED=1
-    echo "status: search-failed — the Claude Desktop extensions folder cannot be listed"
-  else
-    for DIR in "$EXTENSIONS"/*.che-apple-mail-mcp; do
-      [ -d "$DIR" ] || continue
-      NAME=$(/usr/bin/plutil -extract name raw -o - "$DIR/manifest.json" 2>/dev/null)
-      [ "$NAME" = che-apple-mail-mcp ] || continue
-      BINARY="$DIR/server/CheAppleMailMCP"
-      LABEL="Claude Desktop (.mcpb)"; EXT_NAME="${DIR##*/}"
-      if [ -f "$BINARY" ] && [ -x "$BINARY" ]; then
-        check_install
-      else
-        FOUND=1
-        echo "=== $LABEL"
-        echo "extension: $EXT_NAME"
-        echo "status: binary-missing — server/CheAppleMailMCP is not an executable file"
-      fi
-    done
-  fi
+/usr/bin/perl -e "$LIST_EXTENSIONS" "$EXTENSIONS" > "$WORK/names"
+LIST_STATUS=$?
+if [ "$LIST_STATUS" -eq 0 ]; then
+  while IFS= read -r -d '' NAME; do
+    BINARY=$(/usr/bin/perl -e "$RESOLVE_EXTENSION" "$EXTENSIONS" "$NAME")
+    RESOLVED=$?
+    LABEL="Claude Desktop (.mcpb)"; EXT_NAME="$NAME"
+    case "$RESOLVED" in
+      0) check_install ;;
+      1) ;;
+      2) FOUND=1; echo "=== $LABEL"; echo "extension: $NAME"
+         echo "status: not-run — the folder or server/CheAppleMailMCP resolves outside the extension" ;;
+      *) FOUND=1; echo "=== $LABEL"; echo "extension: $NAME"
+         echo "status: binary-missing — server/CheAppleMailMCP is not an executable file" ;;
+    esac
+  done < "$WORK/names"
+elif [ "$LIST_STATUS" -ne 3 ]; then
+  SEARCH_FAILED=1
+  echo "status: search-failed — the Claude Desktop extensions folder cannot be reached or listed"
 fi
-if [ -f "$HOME/bin/CheAppleMailMCP" ] && [ -x "$HOME/bin/CheAppleMailMCP" ]; then
+if [ -L "$HOME/bin/CheAppleMailMCP" ]; then
+  FOUND=1
+  echo "=== Claude Code (~/bin)"
+  echo "status: not-run — ~/bin/CheAppleMailMCP is a symbolic link; the plugin's wrapper puts a regular file there"
+elif [ -f "$HOME/bin/CheAppleMailMCP" ] && [ -x "$HOME/bin/CheAppleMailMCP" ]; then
   BINARY="$HOME/bin/CheAppleMailMCP"; LABEL="Claude Code (~/bin)"; EXT_NAME=""; check_install
 fi
 if [ "$FOUND" -eq 0 ] && [ "$SEARCH_FAILED" -eq 0 ]; then
@@ -122,7 +190,7 @@ CHECK_TCC
 
 一個安裝一列：安裝、版本、Full Disk Access、Automation (Mail)、Accessibility、Direct-write draft、GUI compose、`open_mailto`。授權欄照報告寫狀態與方括號裡的代碼（例如 `cannot tell [mail-not-running]`），路徑欄照報告寫 `available`／`not available`／`cannot tell`。
 
-- `needs-update`、`binary-missing` 的安裝，授權與路徑欄留白，狀態欄寫那個狀態與原因。
+- `needs-update`、`binary-missing`、`not-run` 的安裝，授權與路徑欄留白，狀態欄寫那個狀態與原因。
 - `run-failed` 的安裝，三個授權欄與 Direct-write draft、GUI compose 兩欄寫 `cannot tell`，`open_mailto` 寫 `available`（它不需要任何授權），另寫 `run-failed` 的原因。
 - `search-failed`：說 Claude Desktop 的 extensions 資料夾讀不到，所以不知道有沒有 Claude Desktop 安裝。
 - `no-install`：說兩個都沒找到。Claude Code 的二進位檔在第一次啟動 MCP 時由 wrapper 下載；Claude Desktop 要安裝 `.mcpb`（[releases](https://github.com/PsychQuant/che-apple-mail-mcp/releases/latest)）。
@@ -139,7 +207,9 @@ CHECK_TCC
 |---|---|
 | `needs-update` | 更新 plugin（plugin 的 `binary_version` 決定 wrapper 下載哪一版），再重新啟動 Claude Code；Claude Desktop 安裝新版 `.mcpb`，再完全退出（⌘Q）重開。最新的 plugin 若仍指向 6.0.0，表示還沒有任何發布的二進位檔有這個旗標 |
 | `run-failed`、`binary-missing` | 把那個安裝的輸出原樣給使用者看，不猜原因 |
+| `not-run` | 說明那個路徑為什麼不執行（symlink 指向 extension 外面，或 `~/bin` 的是 symlink），請使用者自己看那個檔案；不建議改系統設定 |
 | `search-failed` | 說明讀不到 extensions 資料夾，不推論 Claude Desktop 沒有安裝 |
+| 任何 `[granted]` | 這次執行看到的授權不需要改；寫信仍然失敗時，在失敗的伺服器上跑 `check_*`，並看報告寫明它沒有讀的前提（System Events 的 Automation、直接寫入的 opt-in 與條件） |
 | Full Disk Access `[denied]` | 先在失敗的伺服器上跑 `check_fda`；它也是 denied，就照它的指引加入它列出的對象 |
 | Full Disk Access `[no-mail-data]` | 這台 Mac 沒有設定 Mail，或拒絕的 Full Disk Access 讓資料夾看不到；有設定 Mail 的話，在失敗的伺服器上跑 `check_fda` 確認 |
 | Full Disk Access `[undetermined]` | 開啟時出現預期外的錯誤，不代表被拒；重跑一次，仍然出現就把輸出給使用者，不要改授權 |

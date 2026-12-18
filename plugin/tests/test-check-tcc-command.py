@@ -6,6 +6,7 @@ The binaries are stubs: shell scripts that answer `--version`, print a fixed rep
 """
 from pathlib import Path
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -32,11 +33,20 @@ def recipe() -> str:
     return blocks[0]
 
 
+# The lines the recipe requires from a complete report: the binary prints each with two spaces before it.
+REPORT = ("REPORT from {name}\\n"
+          "  Full Disk Access: granted [granted] — x.\\n"
+          "  Automation (Mail): granted [granted] — x.\\n"
+          "  Accessibility: granted [granted] — x.\\n"
+          "  Direct-write draft: available\\n"
+          "  GUI compose: available\\n"
+          "  open_mailto: available — needs no permission\\n")
+
 STUB = """#!/bin/sh
 printf '%s\\n' "$*" >> "{log}"
 case "$1" in
   --version) printf '%s\\n' "{version}"; exit {version_status} ;;
-  --print-tcc-path) printf 'REPORT from {name}\\n' ;;
+  --print-tcc-path) printf '{report}' ;;
 esac
 """
 
@@ -48,28 +58,35 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.home = Path(self.tmp.name)
 
     def tearDown(self):
-        for path in self.home.rglob("*"):
-            if path.is_dir():
+        for path in [Path(self.tmp.name), *Path(self.tmp.name).rglob("*")]:
+            if path.is_dir() and not path.is_symlink():
                 path.chmod(0o755)
         self.tmp.cleanup()
 
-    def write_binary(self, directory: Path, name: str, version: str, version_status: int = 0) -> Path:
+    def write_binary(self, directory: Path, name: str, version: str, version_status: int = 0,
+                     report: str | None = None) -> Path:
         directory.mkdir(parents=True, exist_ok=True)
         binary = directory / "CheAppleMailMCP"
         log = self.home / f"{name}.log"
-        binary.write_text(STUB.format(log=log, version=version, name=name, version_status=version_status),
-                          encoding="utf-8")
+        text = STUB.format(log=log, version=version, version_status=version_status,
+                           report=REPORT.format(name=name) if report is None else report)
+        binary.write_text(text, encoding="utf-8")
         binary.chmod(0o755)
         return log
 
-    def code_stub(self, version: str, version_status: int = 0) -> Path:
-        return self.write_binary(self.home / "bin", "code", version, version_status)
+    def code_stub(self, version: str, version_status: int = 0, report: str | None = None) -> Path:
+        return self.write_binary(self.home / "bin", "code", version, version_status, report)
 
-    def desktop_stub(self, version: str, directory: str = EXTENSION,
-                     manifest_name: str = "che-apple-mail-mcp", name: str = "desktop") -> Path:
+    def desktop_root(self, directory: str = EXTENSION, manifest: object = None) -> Path:
         root = self.home / EXTENSIONS / directory
         root.mkdir(parents=True, exist_ok=True)
-        (root / "manifest.json").write_text(json.dumps({"name": manifest_name}), encoding="utf-8")
+        data = {"name": "che-apple-mail-mcp"} if manifest is None else manifest
+        (root / "manifest.json").write_text(json.dumps(data), encoding="utf-8")
+        return root
+
+    def desktop_stub(self, version: str, directory: str = EXTENSION, manifest: object = None,
+                     name: str = "desktop") -> Path:
+        root = self.desktop_root(directory, manifest)
         return self.write_binary(root / "server", name, version)
 
     def calls(self, log: Path) -> list[str]:
@@ -93,6 +110,7 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.assertIn("REPORT from code", out)
         self.assertLess(out.index("=== Claude Desktop"), out.index("REPORT from desktop"))
         self.assertLess(out.index("=== Claude Code"), out.index("REPORT from code"))
+        self.assertNotIn("run-failed", out)
         self.assertNotIn("no-install", out)
 
     # spec-example: permission-check / 6.0.0 is not run
@@ -110,24 +128,29 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.assertEqual(self.calls(log), ["--version"])
         self.assertIn("needs-update", out)
 
-    # spec-example: permission-check / Prerelease with build metadata is run
-    def test_prerelease_with_build_metadata_is_run(self):
-        log = self.code_stub("6.1.0-rc.1+build.7")
+    # spec-example: permission-check / Pre-release version is not run
+    def test_pre_release_version_is_not_run(self):
+        log = self.code_stub("6.1.0-rc.1")
         self.run_recipe()
-        self.assertIn("--print-tcc-path", self.calls(log))
-
-    # spec-example: permission-check / Malformed version is not run
-    def test_malformed_version_is_not_run(self):
-        log = self.code_stub("6.1.0-..")
-        out = self.run_recipe()
         self.assertEqual(self.calls(log), ["--version"])
-        self.assertIn("needs-update", out)
+
+    # spec-example: permission-check / Leading zero is not run
+    def test_leading_zero_is_not_run(self):
+        log = self.code_stub("6.01.0")
+        self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"])
+
+    # spec-example: permission-check / Long version output is not run
+    def test_long_version_output_is_not_run(self):
+        log = self.code_stub("6.1.0" + " " * 40)
+        self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"])
 
     def test_versions_are_compared_by_number(self):
         cases = [("5.9.9", False), ("6.0.0", False), ("6.0.1", True), ("6.1.0", True), ("10.0.0", True),
-                 ("6.10.0", True), ("7.0.0-beta.1", True), ("6.1.0+build", True), ("6.0.0-dev", False),
+                 ("6.10.0", True), ("7.0.0-beta.1", False), ("6.1.0+build", False), ("6.0.0-dev", False),
                  ("", False), ("garbage", False), ("6.1", False), ("6.1.0.1", False), ("v6.1.0", False),
-                 ("6.1.0\n6.2.0", False)]
+                 ("6.1.0\n6.2.0", False), ("06.1.0", False), ("6.1.0 ", False)]
         for version, runs in cases:
             with self.subTest(version=version):
                 shutil.rmtree(self.home / "bin", ignore_errors=True)
@@ -152,9 +175,8 @@ class CheckTccRecipeTests(unittest.TestCase):
 
     # spec-example: permission-check / Hanging helper does not stall the next install
     def test_hanging_helper_does_not_stall_the_next_install(self):
-        root = self.home / EXTENSIONS / EXTENSION
-        (root / "server").mkdir(parents=True)
-        (root / "manifest.json").write_text(json.dumps({"name": "che-apple-mail-mcp"}), encoding="utf-8")
+        root = self.desktop_root()
+        (root / "server").mkdir()
         binary = root / "server" / "CheAppleMailMCP"
         binary.write_text("#!/bin/sh\n(sleep 60) &\nsleep 60\n", encoding="utf-8")
         binary.chmod(0o755)
@@ -165,12 +187,40 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.assertIn("needs-update (version: unreadable)", out)
         self.assertIn("REPORT from code", out)
 
+    # spec-example: permission-check / Helper left by an exited leader is killed
+    def test_helper_left_by_an_exited_leader_is_killed(self):
+        directory = self.home / "bin"
+        directory.mkdir(parents=True)
+        pid_file = self.home / "helper.pid"
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text("#!/bin/sh\n"
+                          f"sleep 60 &\necho $! > \"{pid_file}\"\necho 6.0.0\nexit 0\n", encoding="utf-8")
+        binary.chmod(0o755)
+        self.run_recipe()
+        pid = int(pid_file.read_text().strip())
+        time.sleep(0.5)
+        alive = subprocess.run(["/bin/kill", "-0", str(pid)], capture_output=True).returncode == 0
+        if alive:
+            os.kill(pid, 9)
+        self.assertFalse(alive, "the helper outlived the supervisor")
+
+    # spec-example: permission-check / Exit 0 without a report is run-failed
+    def test_exit_0_without_a_report_is_run_failed(self):
+        self.code_stub("6.1.0", report="")
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    def test_partial_report_is_run_failed(self):
+        self.code_stub("6.1.0", report="  Full Disk Access: granted [granted] — x.\\n")
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
     # spec-example: permission-check / Lookalike extension is not run
     def test_lookalike_extension_is_not_run(self):
         lookalike = self.desktop_stub("6.1.0", directory="local.mcpb.someone.che-apple-mail-mcp-tools",
-                                      manifest_name="che-apple-mail-mcp", name="lookalike")
+                                      name="lookalike")
         other = self.desktop_stub("6.1.0", directory="local.mcpb.someone.che-apple-mail-mcp",
-                                  manifest_name="something-else", name="other")
+                                  manifest={"name": "something-else"}, name="other")
         out = self.run_recipe()
         self.assertEqual(self.calls(lookalike), [])
         self.assertEqual(self.calls(other), [])
@@ -178,20 +228,70 @@ class CheckTccRecipeTests(unittest.TestCase):
 
     def test_an_ancestor_with_the_name_does_not_widen_the_search(self):
         self.home = self.home / "che-apple-mail-mcp-home"
-        log = self.desktop_stub("6.1.0", directory="local.mcpb.x.unrelated", manifest_name="unrelated",
+        log = self.desktop_stub("6.1.0", directory="local.mcpb.x.unrelated", manifest={"name": "unrelated"},
                                 name="unrelated")
         self.run_recipe()
         self.assertEqual(self.calls(log), [])
+
+    # spec-example: permission-check / Symlinked binary out of the extension is not run
+    def test_symlinked_binary_out_of_the_extension_is_not_run(self):
+        outside = self.write_binary(self.home / "elsewhere", "outside", "6.1.0")
+        root = self.desktop_root()
+        (root / "server").mkdir()
+        (root / "server" / "CheAppleMailMCP").symlink_to(self.home / "elsewhere" / "CheAppleMailMCP")
+        out = self.run_recipe()
+        self.assertEqual(self.calls(outside), [])
+        self.assertIn("outside the extension", out)
+
+    def test_symlinked_server_folder_out_of_the_extension_is_not_run(self):
+        outside = self.write_binary(self.home / "elsewhere", "outside", "6.1.0")
+        root = self.desktop_root()
+        (root / "server").symlink_to(self.home / "elsewhere")
+        self.run_recipe()
+        self.assertEqual(self.calls(outside), [])
+
+    def test_symlinked_extension_folder_out_of_the_extensions_folder_is_not_run(self):
+        real = self.home / "elsewhere" / EXTENSION
+        real.mkdir(parents=True)
+        (real / "manifest.json").write_text(json.dumps({"name": "che-apple-mail-mcp"}), encoding="utf-8")
+        outside = self.write_binary(real / "server", "outside", "6.1.0")
+        extensions = self.home / EXTENSIONS
+        extensions.mkdir(parents=True)
+        (extensions / EXTENSION).symlink_to(real)
+        self.run_recipe()
+        self.assertEqual(self.calls(outside), [])
+
+    # spec-example: permission-check / Manifest name with a trailing newline is not run
+    def test_manifest_name_with_a_trailing_newline_is_not_run(self):
+        log = self.desktop_stub("6.1.0", manifest={"name": "che-apple-mail-mcp\n"})
+        self.run_recipe()
+        self.assertEqual(self.calls(log), [])
+
+    # spec-example: permission-check / Symlinked Claude Code binary is not run
+    def test_symlinked_claude_code_binary_is_not_run(self):
+        target = self.write_binary(self.home / "elsewhere", "target", "6.1.0")
+        (self.home / "bin").mkdir()
+        (self.home / "bin" / "CheAppleMailMCP").symlink_to(self.home / "elsewhere" / "CheAppleMailMCP")
+        out = self.run_recipe()
+        self.assertEqual(self.calls(target), [])
+        self.assertIn("symbolic link", out)
 
     # spec-example: permission-check / Unreadable extensions directory is reported
     def test_unreadable_extensions_directory_is_reported(self):
         extensions = self.home / EXTENSIONS
         extensions.mkdir(parents=True)
         extensions.chmod(0o000)
-        try:
-            out = self.run_recipe()
-        finally:
-            extensions.chmod(0o755)
+        out = self.run_recipe()
+        self.assertIn("search-failed", out)
+        self.assertNotIn("no-install", out)
+
+    # spec-example: permission-check / Untraversable ancestor is reported
+    def test_untraversable_ancestor_is_reported(self):
+        extensions = self.home / EXTENSIONS
+        extensions.mkdir(parents=True)
+        claude = extensions.parent
+        claude.chmod(0o600)
+        out = self.run_recipe()
         self.assertIn("search-failed", out)
         self.assertNotIn("no-install", out)
 
