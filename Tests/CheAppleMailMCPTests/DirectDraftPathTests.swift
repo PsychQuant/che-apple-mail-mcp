@@ -523,8 +523,17 @@ final class DirectDraftPathTests: XCTestCase {
                 XCTAssertTrue(message.contains(part), "missing \(part): \(message)")
             }
             XCTAssertFalse(message.contains(" — GUI path]"), message)
+            XCTAssertTrue(message.contains("Nothing was written"), message)
         }
         XCTAssertEqual(guiCalls, 0)
+    }
+
+    // spec-example: message-composition / a Markdown body over the limit is ineligible
+    func testAMarkdownBodyOverTheLimitIsIneligible() {
+        let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)
+        XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .markdown, body: body, to: ["a@example.org"],
+                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                       .format)
     }
 
     // spec-example: message-composition / a rich call whose upload request failed fails after the rollback
@@ -538,6 +547,10 @@ final class DirectDraftPathTests: XCTestCase {
         } catch MailError.invalidParameter(let message) {
             XCTAssertTrue(message.contains("html"), message)
             XCTAssertTrue(message.contains("the write was rolled back"), message)
+            XCTAssertTrue(message.contains("local write was reversed"), message)
+            XCTAssertTrue(message.contains("not ruled out"), message)
+            XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
+            XCTAssertFalse(message.contains("Nothing was created"), message)
         }
         XCTAssertEqual(guiCalls, 0)
     }

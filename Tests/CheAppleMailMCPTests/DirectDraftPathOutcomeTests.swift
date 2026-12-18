@@ -49,15 +49,16 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// Runs one `create_draft` through the same entry the server uses, with a timing CSV, and
     /// returns the result and the `direct` rows (label, outcome). `onGUI` runs inside the GUI path.
     private func run(_ path: DirectDraftPath, to: [String] = ["to@example.invalid"], cc: [String]? = nil, bcc: [String]? = nil,
+                     body: String = "Fixture body", format: BodyFormat = .plain,
                      onGUI: @escaping () throws -> Void = {}) async throws
         -> (text: String, gui: Int, rows: [TimingRow]) {
         let csv = store.mailRoot.deletingLastPathComponent().appendingPathComponent("timing-\(UUID().uuidString).csv").path
         var guiCalls = 0
         let text = try await DirectDraftPath.createDraft(
-            csvPath: csv, directEnabled: true,
+            csvPath: csv, directEnabled: true, format: format,
             direct: {
-                await path.attempt(to: to, subject: "Fixture subject", body: "Fixture body",
-                                   cc: cc, bcc: bcc, attachments: nil, format: .plain,
+                await path.attempt(to: to, subject: "Fixture subject", body: body,
+                                   cc: cc, bcc: bcc, attachments: nil, format: format,
                                    fromAddress: FixtureDraftStore.sender)
             },
             gui: { guiCalls += 1; try onGUI(); return "GUI" })
@@ -104,6 +105,18 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
         XCTAssertTrue(source.contains("\nTo: Ann Lee <ann@example.invalid>, bob@example.invalid\n"), source)
         XCTAssertTrue(source.contains("\nCc: =?utf-8?B?"), source)
+    }
+
+    // spec-example: message-composition / a Markdown draft written through the whole attempt carries both parts
+    func testAMarkdownDraftWrittenThroughTheWholeAttemptCarriesBothParts() async throws {
+        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let (text, gui, _) = try await run(path(mail), body: "**Hi** there", format: .markdown)
+        XCTAssertEqual(gui, 0)
+        XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
+        let saved = try XCTUnwrap(store.emlxFiles().first)
+        let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
+        XCTAssertTrue(source.contains("<strong>Hi</strong> there"), source)
+        XCTAssertTrue(source.contains("Content-Type: text/plain;\n\tcharset=us-ascii\n\nHi there\n--"), source)
     }
 
     // spec-example: message-composition / named To and Cc rows are gone when the GUI path starts

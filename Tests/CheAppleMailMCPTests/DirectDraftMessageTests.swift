@@ -510,11 +510,34 @@ final class DirectDraftMessageTests: XCTestCase {
 
     // spec-example: message-composition / a plain body keeps its layout
     func testAPlainBodyKeepsItsLayout() throws {
-        let viaRender = try buildRich("**Hi**", .plain)
-        XCTAssertEqual(viaRender, text(build(body: "**Hi**", name: "Me Example", to: ["a@example.org"])),
-                       "plain renders exactly as the plain builder")
-        XCTAssertEqual(try partContent(viaRender, "plain"), "")
-        XCTAssertTrue(try partContent(viaRender, "html").contains("**Hi**"))
+        let marker = "Apple-Mail=_9685C001-8FB1-45DF-BCD1-AD7AB5F8542C"
+        let expected = "--\(marker)\nContent-Transfer-Encoding: 7bit\nContent-Type: text/plain;\n\tcharset=us-ascii\n\n\n"
+            + "--\(marker)\nContent-Transfer-Encoding: 7bit\nContent-Type: text/html;\n\tcharset=us-ascii\n\n"
+            + "<html><head></head><body dir=\"auto\" style=\"overflow-wrap: break-word; -webkit-nbsp-mode: space; "
+            + "line-break: after-white-space;\">\na &lt; b<br>\nc\n</body></html>\n"
+            + "--\(marker)--\n"
+        for s in [try buildRich("a < b\nc", .plain), text(build(body: "a < b\nc"))] {
+            let body = try XCTUnwrap(s.range(of: "\n\n").map { String(s[$0.upperBound...]) })
+            XCTAssertEqual(body, expected)
+        }
+    }
+
+    // spec-example: message-composition / a NUL in caller HTML makes the HTML part quoted-printable
+    func testANulInCallerHTMLMakesTheHTMLPartQuotedPrintable() throws {
+        let s = try buildRich("<p>a\u{0}b</p>", .html)
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), s)
+        XCTAssertTrue(try partContent(s, "html").contains("=00"))
+    }
+
+    // spec-example: message-composition / a bare CR is encoded and a CRLF line of 998 octets stays 7bit
+    func testABareCRIsEncodedAndACRLFLineOf998OctetsStays7bit() throws {
+        let bare = try buildRich("<p>a\rb</p>", .html)
+        XCTAssertTrue(bare.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), bare)
+        XCTAssertTrue(try partContent(bare, "html").contains("=0D"))
+        let long = try buildRich(String(repeating: "a", count: 998) + "\r\nx", .html)
+        XCTAssertTrue(long.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), "CRLF is a line ending")
+        let over = try buildRich(String(repeating: "a", count: 999) + "\r\nx", .html)
+        XCTAssertTrue(over.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"))
     }
 
     func testANonASCIIRichBodyIsQuotedPrintableUTF8InBothParts() throws {
