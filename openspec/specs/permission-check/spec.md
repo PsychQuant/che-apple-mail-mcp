@@ -23,7 +23,7 @@ The binary SHALL accept the flag `--print-tcc-path`. When it is present the bina
 
 #### Scenario: Unrelated flags keep the server
 
-- **WHEN** the binary is started without `--print-tcc-path`
+- **WHEN** the binary is started with neither `--print-tcc-path` nor `--check-installs`
 - **THEN** the run mode is the one it was before this change
 
 ##### Example: Direct-transport command keeps its rule
@@ -125,17 +125,17 @@ Each grant line of the report SHALL carry, in square brackets after the state, a
 
 The binary SHALL accept the flag `--check-installs`, which SHALL take precedence over every other onboarding flag (`--print-tcc-path`, `--setup`, `--check-fda`, `--version`); the direct-transport commands keep their exact-argument rules. It SHALL print one JSON object and exit 0.
 
-The Claude Code install is `CheAppleMailMCP` in the resolved `~/bin` folder; it SHALL be checked with `lstat`, SHALL NOT be a symbolic link, and SHALL be a regular executable file. A Claude Desktop install is an entry of `~/Library/Application Support/Claude/Claude Extensions/`, read with an error-checked directory read, whose name ends with `.che-apple-mail-mcp`, whose resolved path is a directory directly under the resolved extensions folder, whose `manifest.json`, opened without blocking, is a regular file of at most 1 MB that parses as JSON with a `name` exactly equal to `che-apple-mail-mcp`, and whose `server/CheAppleMailMCP` resolves to a regular executable file inside that folder. An entry that does not meet the name or manifest rules SHALL be skipped. A missing `~/bin`, extensions folder or entry SHALL count as absent; any other error reaching or reading them SHALL be reported as a search failure, and the check SHALL go on with the other entries and installs.
+The Claude Code install is `CheAppleMailMCP` in the resolved `~/bin` folder; it SHALL be checked with `lstat`, SHALL NOT be a symbolic link, and SHALL be a regular executable file. A Claude Desktop install is an entry of `~/Library/Application Support/Claude/Claude Extensions/`, read with an error-checked directory read, whose name ends with `.che-apple-mail-mcp`, whose resolved path is a directory directly under the resolved extensions folder, whose `manifest.json`, opened without blocking, is a regular file of at most 1 MB that parses as JSON with a `name` exactly equal to `che-apple-mail-mcp`, and whose `server/CheAppleMailMCP` resolves to a regular executable file inside that folder. An entry that does not meet the name or manifest rules SHALL be skipped. A missing `~/bin`, extensions folder or entry SHALL count as absent, but one that exists as a symbolic link that cannot be resolved SHALL be a search failure; any other error reaching or reading them SHALL be reported as a search failure, and the check SHALL go on with the other entries and installs. Paths SHALL be compared as bytes, never as text with canonical equivalence: the folder of an entry is directly under the extensions folder when the bytes up to its last `/` equal the folder's, and a binary is inside its extension when its bytes start with the folder's bytes followed by `/`. A resolved path or an entry name that is not valid UTF-8 SHALL NOT be decoded with replacement characters; a resolved path that is not valid UTF-8 is a search failure, and so are entry names ending in `.che-apple-mail-mcp` that are not valid UTF-8.
 
 For each install the identity (device, inode, size, and modification and change times as seconds and nanoseconds) SHALL be read with `lstat` when it is resolved; a failed read SHALL make the install an error, never a match. Immediately before running an install the binary SHALL resolve it again and SHALL run it only when the path and identity are the ones first read; otherwise it SHALL report that the binary changed. The window between that check and the spawn is not closed: macOS cannot start an open file descriptor.
 
-Whether another install is run SHALL depend only on evidence read from its executable: the binary SHALL open the file without following a final symbolic link and without blocking, check with `fstat` that it is the file whose identity was read, and run it only when the file, at most 512 MB, contains the capability marker `che-apple-mail-mcp/check-installs/1`, which every binary that has `--check-installs` compiles in and prints in its JSON. A file without the marker SHALL NOT be run and SHALL be reported as needing an update; a file that cannot be read or is not the one resolved SHALL NOT be run and SHALL be reported as not run. A declared version (the Claude Desktop manifest's `version`, or the wrapper's `.CheAppleMailMCP.version`) is not evidence, because the wrapper replaces the binary and that file separately; it SHALL only be shown, and only when it is a plain version `x.y.z`: the manifest's value exactly, the sidecar's after trimming leading and trailing ASCII whitespace and dropping one leading `v`, the whole sidecar read (at most 64 bytes).
+Whether another install is run SHALL depend only on evidence read from its executable: the binary SHALL open the file without following a final symbolic link and without blocking, check with `fstat` that it is the file whose identity was read, and run it only when the file, of which at most 512 MB is read (a file that grows past that while it is read is not run), contains the capability marker `che-apple-mail-mcp/check-installs/1`, which every binary that has `--check-installs` compiles in and prints in its JSON. A file without the marker SHALL NOT be run and SHALL be reported as needing an update; a file that cannot be read or is not the one resolved SHALL NOT be run and SHALL be reported as not run. A declared version (the Claude Desktop manifest's `version`, or the wrapper's `.CheAppleMailMCP.version`) is not evidence, because the wrapper replaces the binary and that file separately; it SHALL only be shown, and only when it is a plain version `x.y.z`: the manifest's value exactly, the sidecar's after trimming leading and trailing ASCII whitespace (space, tab, line feed, vertical tab, form feed, carriage return) and dropping one leading `v`, the whole sidecar read (at most 64 bytes).
 
-The running binary SHALL report itself in process only when the identity of its file, read when the check starts, is the identity found for the install at the same path; otherwise the install SHALL be reported as changed. The window between the exec of the running binary and that first read is not closed. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in files the binary created, unlinked and keeps open (read back through those descriptors, never reopened by path), a soft file-size limit of 64 KiB inherited by the child (a stricter inherited limit is kept, a limit that cannot be read or set means the install is not run, and a child can raise its own soft limit, so the read back is also bounded), and a deadline of 20 seconds on the monotonic clock computed before the identity check; an identity check that ends after the deadline SHALL start nothing. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal. The group number SHALL be given to the signal handler only while the leader is unreaped, and taken back before the leader is reaped; when the leader can no longer be waited for, the group SHALL NOT be signalled and the run SHALL be reported as failed. One of those five signals SHALL end the binary at once with status 130 when no child is being started; one that arrives while a child is being started SHALL be acted on as soon as the group is known. Other signals keep their default action. The binary SHALL reset `SIGCHLD` to its default action, so an ignored `SIGCHLD` inherited from the caller cannot make children be reaped automatically.
+The running binary SHALL report itself in process only when the identity of its file, read when the check starts (after the signal handling is set up), is the identity found for the install at the same path, and the install, resolved again after the readings were taken, is still that file; otherwise the install SHALL be reported as changed. The window between the exec of the running binary and that first read is not closed. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in files the binary created on descriptors above 2, unlinked and keeps open (read back through those descriptors, never reopened by path), a soft file-size limit of 64 KiB inherited by the child (a stricter inherited limit is kept, a limit that cannot be read or set means the install is not run, and a child can raise its own soft limit, so the read back is also bounded), and a deadline of 20 seconds on the monotonic clock computed before the identity check; an identity check that ends after the deadline SHALL start nothing, and an exit first observed after the deadline SHALL be reported as a timeout. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal. Those five signals SHALL be handled by one owner: they are delivered to a handler on one serial queue that takes the same lock the supervisor holds while it creates and unlinks the capture files, while it spawns and publishes the group, and while it kills the group and takes the number back; the handler kills the published group, if any, and the binary exits with status 130. The group number SHALL be published only while the leader is unreaped; when the leader can no longer be waited for, the group SHALL NOT be signalled and the run SHALL be reported as failed. Other signals keep their default action. The binary SHALL reset `SIGCHLD` to its default action, so an ignored `SIGCHLD` inherited from the caller cannot make children be reaped automatically.
 
-No executable check: four sentences above have no test, because the state they cover cannot be produced reliably from a test: a signal that arrives while no child is being started (the check has no step that can be held open long enough), a leader that can no longer be waited for, a file-size limit that cannot be read or set, and a `stat` that fails after `realpath` succeeded. An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
+No executable check: six sentences above have no test, because the state they cover cannot be produced reliably from a test: a signal that arrives while no child is being started (the check has no step that can be held open long enough) or on another thread while the group is taken back, a leader that can no longer be waited for, a file-size limit that cannot be read or set, a `stat` that fails after `realpath` succeeded, an exit first observed after the deadline, and a path that is not valid UTF-8 (APFS does not store such names). An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
 
-An install whose run exits 0 with a report whose first line names a plain version, whose `Grants:` section holds each grant once and whose `Compose paths:` section holds each compose path once SHALL be reported with that version and those values only when the codes are ones `PermissionReport` prints (an unknown Automation status in its canonical decimal form) and the states and path availabilities are exactly the ones `PermissionReport` prints for those codes. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
+An install whose run exits 0 with a report whose first line names a plain version, whose `Grants:` and `Compose paths:` headers each appear once, whose `Grants:` section holds each grant once and whose `Compose paths:` section holds each compose path once SHALL be reported with that version and those values only when the codes are ones `PermissionReport` prints (an unknown Automation status in its canonical decimal form) and the states and path availabilities are exactly the ones `PermissionReport` prints for those codes. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
 
 #### Scenario: The flag selects the install check
 
@@ -180,6 +180,12 @@ An install whose run exits 0 with a report whose first line names a plain versio
 ##### Example: A contradictory pair is a failed run
 
 - **GIVEN** an install whose report reads `Accessibility: granted [denied] — x.`
+- **WHEN** its run is classified
+- **THEN** it is a failed run
+
+##### Example: A repeated section header is a failed run
+
+- **GIVEN** a complete report with a second `Grants:` header before its Accessibility line
 - **WHEN** its run is classified
 - **THEN** it is a failed run
 
@@ -264,6 +270,12 @@ An install whose run exits 0 with a report whose first line names a plain versio
 - **WHEN** it is supervised
 - **THEN** its captured output is exactly 64 KiB, the binary was started, and the run did not end with exit status 0
 
+##### Example: A closed standard input does not take the capture
+
+- **GIVEN** the built binary started through `perl -e 'close STDIN; exec ...'` with `--version --check-installs` in a home whose Claude Desktop install carries the marker and prints a complete report
+- **WHEN** the installs are checked
+- **THEN** the Claude Desktop install is reported as checked
+
 ##### Example: A stricter inherited limit is kept
 
 - **GIVEN** a soft file-size limit of 1024 bytes in the checking process, and a binary that writes 8 KiB
@@ -299,6 +311,24 @@ An install whose run exits 0 with a report whose first line names a plain versio
 - **WHEN** the installs are checked
 - **THEN** the result holds a search failure for that entry and still reports the Claude Code install
 
+##### Example: A dangling search root is a search failure
+
+- **GIVEN** a home whose `~/bin` and extensions folder are symbolic links to nowhere
+- **WHEN** the installs are checked
+- **THEN** the result holds a search failure for each and no installs
+
+##### Example: Paths are compared as bytes
+
+- **GIVEN** an extension folder spelled with a composed `é` and a binary path spelled with `e` and a combining acute
+- **WHEN** the binary is checked to be inside the folder
+- **THEN** it is not inside, although the two spellings are equal as Swift strings; and the parent of `/root/` followed by a combining acute and `x` is `/root`
+
+##### Example: A name that is not UTF-8 is not decoded
+
+- **GIVEN** the name bytes `a`, `0xFF`, `b`
+- **WHEN** they are decoded
+- **THEN** there is no name
+
 ##### Example: An empty home has no installs
 
 - **GIVEN** a home folder without `~/bin` or an extensions folder
@@ -316,6 +346,18 @@ An install whose run exits 0 with a report whose first line names a plain versio
 - **WHEN** it is encoded
 - **THEN** the JSON text holds none of those characters unescaped
 
+##### Example: The marker is found across a read boundary
+
+- **GIVEN** a file whose marker starts five bytes before the end of the first read
+- **WHEN** it is scanned
+- **THEN** the marker is found
+
+##### Example: A running binary replaced while another install runs is reported as changed
+
+- **GIVEN** a Claude Code install that is the running binary, and a Claude Desktop install whose run replaces the Claude Code file
+- **WHEN** the installs are checked
+- **THEN** the Claude Code install is reported as changed and not in process
+
 ##### Example: A replaced running binary is reported as changed
 
 - **GIVEN** a Claude Code install whose file was replaced after the check read its identity
@@ -331,7 +373,7 @@ An install whose run exits 0 with a report whose first line names a plain versio
 ---
 ### Requirement: The plugin command renders the binary's install check
 
-The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the file contains the capability marker `che-apple-mail-mcp/check-installs/1` (found with `grep -F`). Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed; a binary without the marker, or one that cannot be read, needs an update. The wrapper's version file SHALL NOT be used as evidence. The command SHALL render the table from the JSON fields only, showing strings that come from the file system as they appear in the JSON (escapes kept) with a table delimiter escaped, so that no cell spans lines; any other output is a check that did not finish. It SHALL say that the Claude Desktop extension was not found only when there is no Claude Desktop row and no search failure. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec, and the binary's check of another install narrows that window without closing it; the command SHALL say so.
+The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the file, at most 512 MB, contains the capability marker `che-apple-mail-mcp/check-installs/1` (found with `grep -F` under a 30-second limit). Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed; a binary without the marker, or one that cannot be read, needs an update. The wrapper's version file SHALL NOT be used as evidence. The command SHALL render the table from the JSON fields only, showing strings that come from the file system as they appear in the JSON (escapes kept) with a table delimiter escaped, so that no cell spans lines; any other output is a check that did not finish. It SHALL say that the Claude Desktop extension was not found only when there is no Claude Desktop row and no search failure. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec, and the binary's check of another install narrows that window without closing it; the command SHALL say so.
 
 #### Scenario: The command calls the flag
 
