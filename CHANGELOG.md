@@ -21,14 +21,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and a control character in any name is reported before an address problem.
   `encodedWords` now splits a single character only when it alone is longer than
   one encoded word holds, which also keeps such a subject within the limits.
-  A name with two spaces in a row, or a space at its start or end, is written as a
-  quoted string so a reader keeps the spaces; a bare address in angle brackets may
+  A name that qualifies for plain rendering and has two spaces in a row, or a
+  space at its start or end, is written as a quoted string so a reader keeps the
+  spaces; a bare address in angle brackets may
   have spaces (not line breaks) inside the brackets. The writer looks up the exact
   address and name (`COLLATE BINARY` on the name) before inserting, so a store
   without the unique key gets no duplicate row; when a store refuses the requested
   name and no row holds it exactly, the call takes the GUI path.
   Recipient rows are written with `INSERT OR ABORT`, so a store whose key would
   replace an earlier row of the draft fails the write before the upload request.
+  Before committing, the writer reads the draft's recipient rows back and fails
+  the write when they differ from the expected rows (for example when a store
+  trigger skipped an insert).
   This has not run against a real Mail store yet; the live check is #480, and the
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`

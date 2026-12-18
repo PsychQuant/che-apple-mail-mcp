@@ -293,6 +293,17 @@ public final class DraftStoreWriter {
                 try run("INSERT OR ABORT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
                         [.int(mid), .int(r.id), .int(r.type), .int(Int64(position))])
             }
+            // Read the draft's recipient rows back (#476): a trigger can skip an insert without an
+            // error (RAISE(IGNORE)), and the MIME would then name a recipient the store does not.
+            var stored: [(Int64, Int64, Int64)] = []
+            try query("SELECT address, type, position FROM recipients WHERE message = ? ORDER BY position, type",
+                      [.int(mid)]) { st in
+                stored.append((sqlite3_column_int64(st, 0), sqlite3_column_int64(st, 1), sqlite3_column_int64(st, 2)))
+            }
+            let expected = recipientIds.enumerated().map { ($1.id, $1.type, Int64($0)) }
+            guard stored.count == expected.count, zip(stored, expected).allSatisfy({ $0 == $1 }) else {
+                throw WriteError.sql("recipient rows differ from the expected rows")
+            }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",
                     [.int(mid), .int(mid)])
             try run("INSERT INTO local_message_actions(mailbox, source_mailbox, destination_mailbox, action_type, user_initiated) VALUES (?, NULL, ?, 2, 1)",
