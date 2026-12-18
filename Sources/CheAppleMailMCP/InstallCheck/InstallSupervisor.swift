@@ -47,12 +47,17 @@ enum InstallSupervisor {
         signal(SIGCHLD, SIG_DFL)
         let queue = DispatchQueue(label: "che-apple-mail-mcp.install-check.signals")
         for signalNumber in handledSignals {
-            // Ignored at the process level so the dispatch source receives it; children get every signal
-            // back at its default (POSIX_SPAWN_SETSIGDEF).
-            signal(signalNumber, SIG_IGN)
+            // The source is registered first and the signal ignored only after the registration has
+            // completed, so no signal falls into a gap where it is neither delivered nor acted on (until
+            // then it keeps its default action, which ends the process before any child exists).
+            // Children get every signal back at its default (POSIX_SPAWN_SETSIGDEF).
             let source = DispatchSource.makeSignalSource(signal: signalNumber, queue: queue)
+            let registered = DispatchSemaphore(value: 0)
+            source.setRegistrationHandler { registered.signal() }
             source.setEventHandler { cancel() }
             source.resume()
+            registered.wait()
+            signal(signalNumber, SIG_IGN)
             signalSources.append(source)
         }
     }
@@ -73,13 +78,15 @@ enum InstallSupervisor {
         }
         guard let (outFd, errFd) = makeCaptureFiles() else { return none(.spawnFailed("no capture files")) }
         defer { close(outFd); close(errFd) }
-        guard precheck() else { return none(.changed) }
-        guard DispatchTime.now().uptimeNanoseconds < deadline else { return none(.timedOut) }
 
-        let spawned = spawn(path: path, arguments: arguments, outFd: outFd, errFd: errFd, cap: outputCap)
-        guard case .success(let pid) = spawned else {
-            if case .failure(let failure) = spawned { return none(.spawnFailed(failure.message)) }
-            return none(.spawnFailed("unknown"))
+        let spawned = spawn(path: path, arguments: arguments, outFd: outFd, errFd: errFd, cap: outputCap,
+                            deadline: deadline, precheck: precheck)
+        let pid: pid_t
+        switch spawned {
+        case .started(let started): pid = started
+        case .changed: return none(.changed)
+        case .pastDeadline: return none(.timedOut)
+        case .failed(let message): return none(.spawnFailed(message))
         }
 
         var timedOut = false
@@ -87,12 +94,17 @@ enum InstallSupervisor {
         while true {
             var info = siginfo_t()
             var exited = false
+            // The observation is made under the lock; when the leader can no longer be waited for, the
+            // group number is taken back in the same critical section, so a handler never signals it.
+            supervisorLock.lock()
             if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
                 exited = info.si_pid != 0
             } else if errno != EINTR {
                 lost = "could not wait for the binary: \(errnoDescription(errno))"
-                break
+                supervisedGroup = 0
             }
+            supervisorLock.unlock()
+            if lost != nil { break }
             // The deadline comes first: an exit observed after it is a timeout.
             let now = DispatchTime.now().uptimeNanoseconds
             if now >= deadline { timedOut = true; break }
@@ -100,10 +112,7 @@ enum InstallSupervisor {
             usleep(useconds_t(min(5_000, (deadline - now) / 1_000)))
         }
         if let lost {
-            // The leader no longer pins the group number, so the group is not signalled.
-            supervisorLock.lock()
-            supervisedGroup = 0
-            supervisorLock.unlock()
+            // The leader no longer pins the group number (taken back above), so the group is not signalled.
             return SupervisedRun(outcome: .lost(lost), stdout: readCapped(outFd, cap: outputCap),
                                  stderr: readCapped(errFd, cap: outputCap))
         }
@@ -126,15 +135,22 @@ enum InstallSupervisor {
 
     // MARK: Spawn
 
-    private struct SpawnError: Error { let message: String }
+    private enum Spawned {
+        case started(pid_t)
+        case changed
+        case pastDeadline
+        case failed(String)
+    }
 
+    /// Prepares the spawn, then, under the lock and right before `posix_spawn`, checks the install again
+    /// (`precheck`) and the deadline.
     private static func spawn(path: String, arguments: [String], outFd: Int32, errFd: Int32,
-                              cap: Int) -> Result<pid_t, SpawnError> {
+                              cap: Int, deadline: UInt64, precheck: () -> Bool) -> Spawned {
         var fileActions: posix_spawn_file_actions_t?
         var attributes: posix_spawnattr_t?
-        guard posix_spawn_file_actions_init(&fileActions) == 0 else { return .failure(SpawnError(message: "file actions")) }
+        guard posix_spawn_file_actions_init(&fileActions) == 0 else { return .failed("file actions") }
         defer { posix_spawn_file_actions_destroy(&fileActions) }
-        guard posix_spawnattr_init(&attributes) == 0 else { return .failure(SpawnError(message: "attributes")) }
+        guard posix_spawnattr_init(&attributes) == 0 else { return .failed("attributes") }
         defer { posix_spawnattr_destroy(&attributes) }
 
         var allSignals = sigset_t()
@@ -152,7 +168,7 @@ enum InstallSupervisor {
             && posix_spawnattr_setsigdefault(&attributes, &allSignals) == 0
             && posix_spawnattr_setsigmask(&attributes, &noSignals) == 0
             && posix_spawnattr_setflags(&attributes, Int16(flags)) == 0
-        guard configured else { return .failure(SpawnError(message: "could not configure the spawn")) }
+        guard configured else { return .failed("could not configure the spawn") }
 
         let argv = cStrings([path] + arguments)
         defer { freeCStrings(argv) }
@@ -163,21 +179,31 @@ enum InstallSupervisor {
         // stricter inherited limit is kept; a limit that cannot be read or set means no run.
         var previous = rlimit()
         guard getrlimit(RLIMIT_FSIZE, &previous) == 0 else {
-            return .failure(SpawnError(message: "could not read the file-size limit: \(errnoDescription(errno))"))
+            return .failed("could not read the file-size limit: \(errnoDescription(errno))")
         }
         var capped = previous
         capped.rlim_cur = min(previous.rlim_cur, previous.rlim_max, rlim_t(cap))
         guard setrlimit(RLIMIT_FSIZE, &capped) == 0 else {
-            return .failure(SpawnError(message: "could not set the file-size limit: \(errnoDescription(errno))"))
+            return .failed("could not set the file-size limit: \(errnoDescription(errno))")
         }
         var pid: pid_t = 0
         supervisorLock.lock()
+        guard precheck() else {
+            supervisorLock.unlock()
+            _ = setrlimit(RLIMIT_FSIZE, &previous)
+            return .changed
+        }
+        guard DispatchTime.now().uptimeNanoseconds < deadline else {
+            supervisorLock.unlock()
+            _ = setrlimit(RLIMIT_FSIZE, &previous)
+            return .pastDeadline
+        }
         let rc = posix_spawn(&pid, path, &fileActions, &attributes, argv, envp)
         if rc == 0 { supervisedGroup = pid; spawnCount += 1 }
         supervisorLock.unlock()
         _ = setrlimit(RLIMIT_FSIZE, &previous)
-        guard rc == 0 else { return .failure(SpawnError(message: String(cString: strerror(rc)))) }
-        return .success(pid)
+        guard rc == 0 else { return .failed(String(cString: strerror(rc))) }
+        return .started(pid)
     }
 
     /// Reaps the killed leader, waiting at most about a second; a leader stuck in the kernel is handed to
@@ -209,10 +235,9 @@ enum InstallSupervisor {
         let flags = O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC
         let outFd = aboveStandard(open(folder + "/stdout", flags, 0o600))
         let errFd = aboveStandard(open(folder + "/stderr", flags, 0o600))
-        unlink(folder + "/stdout")
-        unlink(folder + "/stderr")
-        rmdir(folder)
-        guard outFd >= 0, errFd >= 0 else {
+        // The files must be gone from disk before a child writes to them; any removal that fails means no run.
+        let removed = unlink(folder + "/stdout") == 0 && unlink(folder + "/stderr") == 0 && rmdir(folder) == 0
+        guard outFd >= 0, errFd >= 0, removed else {
             if outFd >= 0 { close(outFd) }
             if errFd >= 0 { close(errFd) }
             return nil

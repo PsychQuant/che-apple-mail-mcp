@@ -11,13 +11,18 @@ final class InstallCheckTests: XCTestCase {
     private var home = ""
 
     override func setUpWithError() throws {
-        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no temporary folder"])
+        }
         var template = Array((base + "/install-check-tests.XXXXXX").utf8CString)
-        guard let made = mkdtemp(&template) else { return XCTFail("mkdtemp failed") }
+        guard let made = mkdtemp(&template) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "mkdtemp failed"])
+        }
         home = String(cString: made)
     }
 
     override func tearDownWithError() throws {
+        guard !home.isEmpty else { return }
         // Restore permissions so the fixture can be removed.
         if let walker = FileManager.default.enumerator(atPath: home) {
             for case let relative as String in walker { chmod(home + "/" + relative, 0o755) }
@@ -389,15 +394,27 @@ final class InstallCheckTests: XCTestCase {
 
     // MARK: supervisor
 
+    /// A `sleep` with a duration no other process uses, and a teardown that kills any such process left.
+    private func uniqueSleep() -> String {
+        let duration = "60.\(Int.random(in: 100_000...999_999))"
+        addTeardownBlock {
+            let killer = Process()
+            killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killer.arguments = ["-KILL", "-f", "sleep \(duration)"]
+            try? killer.run()
+            killer.waitUntilExit()
+        }
+        return "sleep \(duration)"
+    }
+
     // spec-example: permission-check / A timeout kills the group
     func testATimeoutKillsTheGroup() {
         let pidFile = home + "/helper.pid"
-        write("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile)'\nsleep 60\n", to: home + "/slow")
+        write("#!/bin/sh\n\(uniqueSleep()) &\necho $! > '\(pidFile)'\nwait\n", to: home + "/slow")
         let run = InstallSupervisor.run(path: home + "/slow", arguments: [], timeout: 1, precheck: { true })
         XCTAssertEqual(run.outcome, .timedOut)
         guard let text = waitForFile(pidFile), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
         else { return XCTFail("no helper pid") }
-        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(200_000)
         XCTAssertFalse(processExists(pid))
     }
@@ -405,12 +422,11 @@ final class InstallCheckTests: XCTestCase {
     // spec-example: permission-check / A helper left by an exited leader is killed
     func testAHelperLeftByAnExitedLeaderIsKilled() {
         let pidFile = home + "/helper.pid"
-        write("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile)'\nexit 3\n", to: home + "/quick")
+        write("#!/bin/sh\n\(uniqueSleep()) &\necho $! > '\(pidFile)'\nexit 3\n", to: home + "/quick")
         let run = InstallSupervisor.run(path: home + "/quick", arguments: [], timeout: 10, precheck: { true })
         XCTAssertEqual(run.outcome, .exited(3))
         guard let text = waitForFile(pidFile), let pid = pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines))
         else { return XCTFail("no helper pid") }
-        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(200_000)
         XCTAssertFalse(processExists(pid))
     }
@@ -559,6 +575,31 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(result.installs.first?.ranInProcess, false)
     }
 
+    // spec-example: permission-check / A running binary replaced while its readings are taken is reported as changed
+    func testARunningBinaryReplacedWhileItsReadingsAreTakenIsReportedAsChanged() throws {
+        let path = home + "/bin/CheAppleMailMCP"
+        recorder(at: path, name: "old")
+        let started = try FileIdentity.read(path).get()
+        recorder(at: home + "/new", name: "new")
+        let result = InstallCheck.check(home: home, selfPath: path, selfIdentity: started, selfReport: {
+            XCTAssertEqual(rename(self.home + "/new", path), 0)
+            return PermissionReport(binaryPath: path, version: "x", fda: .granted, automation: .granted, accessibility: .granted)
+        })
+        XCTAssertEqual(result.installs.first?.status, "changed")
+        XCTAssertNil(result.installs.first?.grants)
+    }
+
+    // spec-example: permission-check / A symlinked server folder is not run, even inside the extension
+    func testASymlinkedServerFolderIsNotRunEvenInsideTheExtension() {
+        let folder = extensionFolder()
+        let log = recorder(at: folder + "/real-server/CheAppleMailMCP", name: "inside")
+        try? FileManager.default.removeItem(atPath: folder + "/server")
+        XCTAssertEqual(symlink(folder + "/real-server", folder + "/server"), 0)
+        let result = check()
+        XCTAssertEqual(calls(log), [])
+        XCTAssertEqual(result.installs.first?.status, "not-run")
+    }
+
     // spec-example: permission-check / The running binary reports itself in process
     func testTheRunningBinaryReportsItselfInProcess() {
         let path = home + "/bin/CheAppleMailMCP"
@@ -580,43 +621,84 @@ final class InstallCheckTests: XCTestCase {
 /// kill the supervised group before it ends.
 final class InstallCheckSignalTests: XCTestCase {
 
-    // spec-example: permission-check / An outer alarm kills the supervised group
-    func testAnOuterAlarmKillsTheSupervisedGroup() throws {
-        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
-        let server = products.appendingPathComponent("CheAppleMailMCP")
-        try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
-                          "server executable not built next to the test bundle")
-        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+    private func fixtureHome(stub script: String) throws -> String {
+        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else {
+            throw CocoaError(.fileNoSuchFile, userInfo: [NSLocalizedDescriptionKey: "no temporary folder"])
+        }
         var template = Array((base + "/install-check-alarm.XXXXXX").utf8CString)
-        guard let made = mkdtemp(&template) else { return XCTFail("mkdtemp failed") }
+        guard let made = mkdtemp(&template) else {
+            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "mkdtemp failed"])
+        }
         let home = String(cString: made)
-        defer { try? FileManager.default.removeItem(atPath: home) }
-
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: home) }
         let folder = home + "/Library/Application Support/Claude/Claude Extensions/local.mcpb.test.che-apple-mail-mcp"
         try FileManager.default.createDirectory(atPath: folder + "/server", withIntermediateDirectories: true)
         try Data(#"{"name":"che-apple-mail-mcp","version":"6.0.1"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/manifest.json"))
-        let pidFile = home + "/helper.pid"
         let stub = folder + "/server/CheAppleMailMCP"
-        try Data("#!/bin/sh\n# \(InstallCapability.marker)\nsleep 60 &\necho $! > '\(pidFile)'\nsleep 60\n".utf8)
-            .write(to: URL(fileURLWithPath: stub))
+        try Data(script.replacingOccurrences(of: "HOME_DIR", with: home).utf8).write(to: URL(fileURLWithPath: stub))
         chmod(stub, 0o755)
+        return home
+    }
 
+    private func uniqueSleep() -> String {
+        let duration = "60.\(Int.random(in: 100_000...999_999))"
+        addTeardownBlock {
+            let killer = Process()
+            killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
+            killer.arguments = ["-KILL", "-f", "sleep \(duration)"]
+            try? killer.run()
+            killer.waitUntilExit()
+        }
+        return "sleep \(duration)"
+    }
+
+    private func checker(_ server: URL, home: String, perl: String) -> Process {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/perl")
-        process.arguments = ["-e", "alarm 2; exec { $ARGV[0] } @ARGV or exit 127", server.path, "--version", "--check-installs"]
+        process.arguments = ["-e", perl, server.path, "--version", "--check-installs"]
         process.environment = ["CFFIXED_USER_HOME": home, "HOME": home, "PATH": "/usr/bin:/bin"]
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = Pipe()
         process.standardError = Pipe()
-        try process.run()
-        process.waitUntilExit()
+        return process
+    }
 
+    // spec-example: permission-check / An alarm kills the supervised group
+    func testAnAlarmKillsTheSupervisedGroup() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let server = products.appendingPathComponent("CheAppleMailMCP")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
+                          "server executable not built next to the test bundle")
+        let sleeper = uniqueSleep()
+        let home = try fixtureHome(stub: "#!/bin/sh\n# \(InstallCapability.marker)\n\(sleeper) &\necho $! > HOME_DIR/helper.pid\nwait\n")
+        let pidFile = home + "/helper.pid"
+        let process = checker(server, home: home, perl: "exec { $ARGV[0] } @ARGV or exit 127")
+        try process.run()
+        // The helper is ready before the signal is sent, so the check is supervising the install.
+        var text: String?
+        for _ in 0..<300 where text == nil {
+            if let read = try? String(contentsOfFile: pidFile, encoding: .utf8), read.hasSuffix("\n") { text = read }
+            else { usleep(20_000) }
+        }
+        let pid = try XCTUnwrap(text.flatMap { pid_t($0.trimmingCharacters(in: .whitespacesAndNewlines)) })
+        kill(process.processIdentifier, SIGALRM)
+        process.waitUntilExit()
         XCTAssertEqual(process.terminationStatus, 130, "the handler did not end the check")
-        let text = try String(contentsOfFile: pidFile, encoding: .utf8)
-        let pid = try XCTUnwrap(pid_t(text.trimmingCharacters(in: .whitespacesAndNewlines)))
-        addTeardownBlock { _ = kill(pid, SIGKILL) }
         usleep(300_000)
         XCTAssertNotEqual(kill(pid, 0), 0, "the helper of the supervised install outlived the alarm")
+    }
+
+    // spec-example: permission-check / An inherited alarm ends the check with status 130
+    func testAnInheritedAlarmEndsTheCheckWithStatus130() throws {
+        let products = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
+        let server = products.appendingPathComponent("CheAppleMailMCP")
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
+                          "server executable not built next to the test bundle")
+        let home = try fixtureHome(stub: "#!/bin/sh\n# \(InstallCapability.marker)\nexec \(uniqueSleep())\n")
+        let process = checker(server, home: home, perl: "alarm 2; exec { $ARGV[0] } @ARGV or exit 127")
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 130, "the alarm set before the exec was not handled")
     }
 
     // spec-example: permission-check / A closed standard input does not take the capture

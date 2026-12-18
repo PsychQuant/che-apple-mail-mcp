@@ -23,8 +23,7 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 B="$HOME/bin/CheAppleMailMCP"
 if [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
   echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
-elif [ "$(/usr/bin/stat -f %z "$B" 2>/dev/null || echo x)" -gt 536870912 ] 2>/dev/null \
-  || ! /usr/bin/perl -e 'alarm 30; exec { $ARGV[0] } @ARGV or exit 127' /usr/bin/grep -q -a -F 'che-apple-mail-mcp/check-installs/1' "$B" 2>/dev/null; then
+elif ! /usr/bin/perl -e 'alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = read($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
   echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read within 30 s and 512 MB), so it is not run"
 else
   /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
@@ -32,7 +31,7 @@ fi
 ```
 <!-- check-tcc-call:end -->
 
-這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它；找的時候限 512 MB 與 30 秒），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
+這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它；用 perl 從開啟的檔案讀，最多讀 512 MB、30 秒，讀不了也算沒有），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
 
 這一段對 `~/bin/CheAppleMailMCP` 的檢查只看最後一段路徑：`~/bin` 本身若是 symlink 不會被擋下，檢查與執行之間檔案被換掉也擋不住。二進位檔對另一個安裝做的是同一類檢查再加一步：執行前重新解析路徑、比對檔案身分並確認標記，縮小但沒有消除這段空窗；它同樣接受 symlink 的 `~/bin` 資料夾（解析後的檔案本身不能是 symlink）。
 
@@ -90,7 +89,7 @@ JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地
 | Full Disk Access `[undetermined]` | 開啟時出現預期外的錯誤，不代表被拒；重跑一次，仍然出現就把輸出給使用者，不要改授權 |
 | Automation `[denied]` | 先在失敗的伺服器上跑 `check_automation`；它也是 denied，就照它的指引（系統設定 ▸ 隱私權與安全性 ▸ 自動化） |
 | Automation `[mail-not-running]` | 打開 Mail 再跑一次這個指令 |
-| Automation `[not-determined]` | 透過失敗的伺服器呼叫任何會送 Apple Event 的 Mail 工具（例如 `get_mail_app_info`，不是 `open_mailto`），在跳出的視窗按「好」 |
+| Automation `[not-determined]` | 先在失敗的伺服器上跑 `check_automation`；它也還沒有決定時，透過那個伺服器呼叫一個只讀的 Mail 工具（例如 `get_mail_app_info`，不是 `open_mailto`），跳出授權視窗就按「好」 |
 | Automation `[unknown …]` | 預期外的狀態碼：把輸出給使用者，請他在失敗的伺服器上跑 `check_automation` |
 | Accessibility `[denied]` | 先在失敗的伺服器上跑 `check_accessibility`；它也是 denied，就照它的指引。不打開時 GUI 寫信會具名拒絕，可以改用 `open_mailto` |
 | Accessibility `[unsupported]` | 不是 macOS 環境，這個伺服器本來就不支援 |

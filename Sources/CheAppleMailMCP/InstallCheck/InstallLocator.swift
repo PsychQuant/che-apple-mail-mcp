@@ -63,7 +63,15 @@ struct InstallLocator {
             return [.searchFailure(place: "~/bin", reason: "cannot be resolved: \(errnoDescription(code))")]
         }
         let path = binReal + "/" + Self.binaryName
-        switch FileIdentity.read(path) {
+        // The identity comes from the folder that was resolved, opened without following a link, so a
+        // component swapped for a symbolic link after `realpath` cannot lend another file's identity.
+        let binFd = open(binReal, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard binFd >= 0 else {
+            let code = errno
+            return [.searchFailure(place: "~/bin", reason: "cannot be opened: \(errnoDescription(code))")]
+        }
+        defer { close(binFd) }
+        switch Self.identity(in: binFd, name: Self.binaryName) {
         case .failure(.failed(let code)):
             return code == ENOENT ? [] : [.searchFailure(place: "~/bin/\(Self.binaryName)", reason: errnoDescription(code))]
         case .success(let identity):
@@ -71,7 +79,7 @@ struct InstallLocator {
                 return [.refused(kind: .claudeCode, extensionName: nil, status: "not-run",
                                  reason: "~/bin/\(Self.binaryName) is a symbolic link; the plugin's wrapper puts a regular file there")]
             }
-            guard identity.isRegularFile, access(path, X_OK) == 0 else {
+            guard identity.isRegularFile, faccessat(binFd, Self.binaryName, X_OK, 0) == 0 else {
                 return [.refused(kind: .claudeCode, extensionName: nil, status: "binary-missing",
                                  reason: "~/bin/\(Self.binaryName) is not an executable regular file")]
             }
@@ -91,10 +99,8 @@ struct InstallLocator {
             if code == ENOENT, !Self.exists(extensionsFolder) { return [] }
             return [.searchFailure(place: "the Claude Desktop extensions folder", reason: "cannot be resolved: \(errnoDescription(code))")]
         }
-        let listing: (names: [String], undecodable: Int)
-        switch listFolder(rootReal) {
-        case .success(let entries): listing = entries
-        case .failure(.failed(let code)):
+        let listing = listFolder(rootReal)
+        if let code = listing.openError {
             return [.searchFailure(place: "the Claude Desktop extensions folder", reason: errnoDescription(code))]
         }
         let suffix = Array(Self.extensionSuffix.utf8)
@@ -104,6 +110,11 @@ struct InstallLocator {
         if listing.undecodable > 0 {
             findings.append(.searchFailure(place: "the Claude Desktop extensions folder",
                                            reason: "\(listing.undecodable) entry name(s) ending in \(Self.extensionSuffix) are not valid UTF-8"))
+        }
+        if let code = listing.readError {
+            // The entries read before the error are still checked; the rest of the folder is not known.
+            findings.append(.searchFailure(place: "the Claude Desktop extensions folder",
+                                           reason: "reading it stopped early: \(errnoDescription(code))"))
         }
         return findings
     }
@@ -143,30 +154,52 @@ struct InstallLocator {
             guard manifest.name == Self.extensionName else { return nil }
             declared = DeclaredVersion.manifest(manifest.version)
         }
-        let binaryPath = folder + "/server/" + Self.binaryName
-        let binary: String
-        switch resolvedPath(binaryPath) {
-        case .success(let path): binary = path
+        // From the extension folder down, every step is taken on a descriptor and never follows a link:
+        // `server` must be a folder and the binary a regular file, both directly inside the extension.
+        let place = "the extension entry \(name)"
+        let folderFd = open(folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folderFd >= 0 else {
+            let code = errno
+            if code == ENOENT { return nil }
+            if code == ELOOP || code == ENOTDIR {
+                return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
+                                reason: "the extension folder changed while it was checked")
+            }
+            return .searchFailure(place: place, reason: "cannot be opened: \(errnoDescription(code))")
+        }
+        defer { close(folderFd) }
+        let serverFd = openat(folderFd, "server", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard serverFd >= 0 else {
+            let code = errno
+            if code == ENOENT {
+                return .refused(kind: .claudeDesktop, extensionName: name, status: "binary-missing",
+                                reason: "server/\(Self.binaryName) does not exist")
+            }
+            if code == ELOOP || code == ENOTDIR {
+                return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
+                                reason: "server is a symbolic link or not a folder, so the binary could be outside the extension")
+            }
+            return .searchFailure(place: place, reason: "server cannot be opened: \(errnoDescription(code))")
+        }
+        defer { close(serverFd) }
+        switch Self.identity(in: serverFd, name: Self.binaryName) {
         case .failure(.failed(let code)):
             if code == ENOENT {
                 return .refused(kind: .claudeDesktop, extensionName: name, status: "binary-missing",
                                 reason: "server/\(Self.binaryName) does not exist")
             }
-            return .searchFailure(place: "the extension entry \(name)", reason: "server/\(Self.binaryName) cannot be resolved: \(errnoDescription(code))")
-        }
-        guard Self.isInside(binary, folder: folder) else {
-            return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
-                            reason: "server/\(Self.binaryName) resolves outside the extension")
-        }
-        switch FileIdentity.read(binary) {
-        case .failure(.failed(let code)):
-            return .searchFailure(place: "the extension entry \(name)", reason: "the binary cannot be read: \(errnoDescription(code))")
+            return .searchFailure(place: place, reason: "the binary cannot be read: \(errnoDescription(code))")
         case .success(let identity):
-            guard identity.isRegularFile, access(binary, X_OK) == 0 else {
+            if identity.isSymbolicLink {
+                return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
+                                reason: "server/\(Self.binaryName) is a symbolic link, so it could resolve outside the extension")
+            }
+            guard identity.isRegularFile, faccessat(serverFd, Self.binaryName, X_OK, 0) == 0 else {
                 return .refused(kind: .claudeDesktop, extensionName: name, status: "binary-missing",
                                 reason: "server/\(Self.binaryName) is not an executable regular file")
             }
-            return .candidate(InstallCandidate(kind: .claudeDesktop, extensionName: name, path: binary, identity: identity,
+            return .candidate(InstallCandidate(kind: .claudeDesktop, extensionName: name,
+                                               path: folder + "/server/" + Self.binaryName, identity: identity,
                                                declaredVersion: declared))
         }
     }
@@ -206,6 +239,13 @@ struct InstallLocator {
         String(validating: bytes, as: UTF8.self)
     }
 
+    /// The identity of `name` inside the folder open on `folder`, read without following a final link.
+    static func identity(in folder: Int32, name: String) -> Result<FileIdentity, FileIdentity.ReadError> {
+        var info = stat()
+        guard fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { return .failure(.failed(errno: errno)) }
+        return .success(FileIdentity(info))
+    }
+
     /// True when something (a file, folder or symbolic link) is at `path` itself.
     static func exists(_ path: String) -> Bool {
         if case .success = FileIdentity.read(path) { return true }
@@ -215,8 +255,8 @@ struct InstallLocator {
     /// The entry names of a folder that are valid UTF-8, and how many names ending in the extension suffix
     /// are not (those cannot be named exactly, so they are reported, not decoded with replacement).
     /// `readdir` errors are reported instead of read as the end of the folder.
-    private func listFolder(_ path: String) -> Result<(names: [String], undecodable: Int), FileIdentity.ReadError> {
-        guard let folder = opendir(path) else { return .failure(.failed(errno: errno)) }
+    private func listFolder(_ path: String) -> (names: [String], undecodable: Int, openError: Int32?, readError: Int32?) {
+        guard let folder = opendir(path) else { return ([], 0, errno, nil) }
         var names: [String] = []
         var undecodable = 0
         let suffix = Array(Self.extensionSuffix.utf8)
@@ -225,7 +265,7 @@ struct InstallLocator {
             guard let entry = readdir(folder) else {
                 let code = errno
                 closedir(folder)
-                return code == 0 ? .success((names, undecodable)) : .failure(.failed(errno: code))
+                return (names, undecodable, nil, code == 0 ? nil : code)
             }
             let bytes = withUnsafeBytes(of: entry.pointee.d_name) { Array($0.prefix(Int(entry.pointee.d_namlen))) }
             guard let name = Self.decodedName(bytes) else {

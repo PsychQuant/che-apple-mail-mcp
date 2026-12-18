@@ -70,6 +70,18 @@ class CheckTccCallTests(unittest.TestCase):
         self.assertFalse(log.exists())
         self.assertIn("check-tcc: needs-update:", out)
 
+    # spec-example: permission-check / The command finds the marker across a read boundary
+    def test_the_command_finds_the_marker_across_a_read_boundary(self):
+        target = self.home / "bin" / "CheAppleMailMCP"
+        log = self.stub(target)
+        script = target.read_bytes()
+        body = script.replace(f"# {MARKER}\n".encode(), b"")
+        padding = b"#" + b"." * (1048576 - 5 - len(body) - 2) + b"\n#"
+        target.write_bytes(body + padding + MARKER.encode() + b"\n")
+        target.chmod(0o755)
+        self.run_call()
+        self.assertEqual(log.read_text(encoding="utf-8").splitlines(), ["[--version][--check-installs]"])
+
     def test_the_marker_in_the_call_is_the_binarys(self):
         source = (PLUGIN.parent / "Sources/CheAppleMailMCP/InstallCheck/InstallCapability.swift").read_text(encoding="utf-8")
         self.assertIn(f'static let marker = "{MARKER}"', source)

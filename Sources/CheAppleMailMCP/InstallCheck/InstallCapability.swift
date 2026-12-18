@@ -38,7 +38,8 @@ enum InstallCapability {
         var buffer = [UInt8](repeating: 0, count: chunkSize)
         var total = 0
         while true {
-            let count = Darwin.read(fd, &buffer, buffer.count)
+            // Never ask for more than one byte past the budget, so a file that grows is noticed at the limit.
+            let count = Darwin.read(fd, &buffer, min(buffer.count, scanLimit + 1 - total))
             if count < 0 {
                 if errno == EINTR { continue }
                 return .unreadable(errnoDescription(errno))
