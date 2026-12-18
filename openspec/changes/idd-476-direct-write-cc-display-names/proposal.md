@@ -33,10 +33,11 @@
 
 ### Modified Capabilities
 
+- `compose-timing`: Requirement: Direct-write path marks（timing code `ccOrBcc` → `bcc`、`displayName` → `displayNameControlCharacter`）。
 - `message-composition`: Requirement: Direct-write draft path（適用條件、收件人怎麼寫、工具說明的但書）；Requirement: Ineligible composing calls fail without side effects（第 6 項措辭）；Requirement: Draft display-name recipients are filled through AX-addressed fields 與 Requirement: Draft recipient receipt verifies addresses after save（限定 GUI 路徑）。
 
 ## Impact
 
-- Affected specs: `message-composition`
+- Affected specs: `message-composition`, `compose-timing`
 - Affected code: `Sources/CheAppleMailMCP/DirectDraft/DirectDraft.swift`, `Sources/CheAppleMailMCP/DirectDraft/DirectDraftPath.swift`（`timer.mark("inserted")` 之前）, `Sources/MailSQLite/DraftStoreWriter.swift`, `Sources/CheAppleMailMCP/Server.swift`（`create_draft` 說明）, `.claude/rules/compose-wrapper-free.md`, `plugin/rules/compose-wrapper-free.md`, `CHANGELOG.md`
 - Tests: `Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift`, `Tests/CheAppleMailMCPTests/DirectDraftPathTests.swift`, `Tests/MailSQLiteTests/DraftStoreWriterTests.swift`（或新檔）, 工具說明的測試

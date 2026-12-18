@@ -37,10 +37,10 @@ final class DirectDraftPathTests: XCTestCase {
 
     func testIneligibleCallNamesTheReasonBeforeTouchingAnything() async {
         let outcome = await DirectDraftPath(controller: MailController.shared, reader: nil, enabled: true)
-            .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: ["c@example.org"], bcc: nil,
+            .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: nil, bcc: ["c@example.org"],
                      attachments: nil, format: .plain, fromAddress: "me@example.org")
-        XCTAssertEqual(outcome, .notAttempted(.ineligible(.ccOrBcc)))
-        XCTAssertEqual(outcome.timingCode, "not_attempted:ccOrBcc")
+        XCTAssertEqual(outcome, .notAttempted(.ineligible(.bcc)))
+        XCTAssertEqual(outcome.timingCode, "not_attempted:bcc")
     }
 
     func testANamedSignatureTakesTheGuiPathBeforeTouchingAnything() async {
@@ -97,8 +97,8 @@ final class DirectDraftPathTests: XCTestCase {
 
     func testIneligibleCodesMatchTheSpecList() {
         let cases: [(DirectDraft.Ineligible, String)] = [
-            (.format, "format"), (.attachments, "attachments"), (.ccOrBcc, "ccOrBcc"),
-            (.noRecipient, "noRecipient"), (.displayName, "displayName"),
+            (.format, "format"), (.attachments, "attachments"), (.bcc, "bcc"),
+            (.noRecipient, "noRecipient"), (.displayNameControlCharacter, "displayNameControlCharacter"),
             (.unsupportedAddress, "unsupportedAddress"), (.emptySubject, "emptySubject"),
             (.missingFromAddress, "missingFromAddress"), (.fromNotBare, "fromNotBare"),
             (.signature, "signature"),
@@ -138,12 +138,12 @@ final class DirectDraftPathTests: XCTestCase {
 
     // MARK: - #475 Direct-write path marks
 
-    private func directSegments(enabled: Bool, cc: [String]?, from: String? = "me@example.org")
+    private func directSegments(enabled: Bool, cc: [String]?, bcc: [String]? = nil, from: String? = "me@example.org")
         async -> [ComposeTiming.Segment] {
         let run = ComposeTiming.Run()
         _ = await ComposeTiming.$currentRun.withValue(run) {
             await DirectDraftPath(controller: MailController.shared, reader: nil, enabled: enabled)
-                .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: cc, bcc: nil,
+                .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: cc, bcc: bcc,
                          attachments: nil, format: .plain, fromAddress: from)
         }
         return run.collected
@@ -155,11 +155,12 @@ final class DirectDraftPathTests: XCTestCase {
     }
 
     func testIneligibleCallRecordsExactlyEnterAndReturned() async {
-        let segments = await directSegments(enabled: true, cc: ["c@example.org"])
+        // spec-example: compose-timing / a bcc call records enter and returned with the bcc code
+        let segments = await directSegments(enabled: true, cc: nil, bcc: ["c@example.org"])
         XCTAssertEqual(segments.count, 1)
         guard let segment = segments.first else { return XCTFail("no direct segment recorded") }
         XCTAssertEqual(segment.path, "direct")
-        XCTAssertEqual(segment.outcome, "not_attempted:ccOrBcc")
+        XCTAssertEqual(segment.outcome, "not_attempted:bcc")
         XCTAssertEqual(segment.marks.map(\.label), ["enter", "returned"])
         XCTAssertTrue(segment.marks.allSatisfy { $0.source == "swift" })
         XCTAssertEqual(segment.config["from_address_set"], "true")
@@ -176,9 +177,17 @@ final class DirectDraftPathTests: XCTestCase {
         // Timing off: no run context; the attempt must still behave exactly as before.
         XCTAssertNil(ComposeTiming.currentRun)
         let outcome = await DirectDraftPath(controller: MailController.shared, reader: nil, enabled: true)
-            .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: ["c@example.org"], bcc: nil,
+            .attempt(to: ["a@example.org"], subject: "S", body: "B", cc: nil, bcc: ["c@example.org"],
                      attachments: nil, format: .plain, fromAddress: "me@example.org")
-        XCTAssertEqual(outcome, .notAttempted(.ineligible(.ccOrBcc)))
+        XCTAssertEqual(outcome, .notAttempted(.ineligible(.bcc)))
+    }
+
+    // spec-example: message-composition / the create_draft description carries the #480 caveat
+    func testTheCreateDraftDescriptionCarriesThe480Caveat() throws {
+        let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "create_draft" })
+        let text = try XCTUnwrap(tool.description)
+        XCTAssertTrue(text.contains("NOT YET RUN AGAINST A REAL MAIL STORE"), text)
+        XCTAssertTrue(text.contains("#480"), text)
     }
 
     // MARK: - #475 One run per create_draft call

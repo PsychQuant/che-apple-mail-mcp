@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
+  now writes Cc recipients and display names on To and Cc (#476). The store rows
+  follow what Mail records: `addresses.comment` holds the decoded name,
+  `recipients.type` is 0 for To and 1 for Cc, and positions run on from To into Cc.
+  The `To:` and `Cc:` headers carry the names, non-ASCII ones as RFC 2047 encoded
+  words, folded only between mailboxes. A call with any Bcc, a name holding a
+  control character, or a name with an unquoted comma still takes the GUI path.
+  This has not run against a real Mail store yet; the live check is #480, and the
+  `create_draft` description says so.
+- Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
+  is now `displayNameControlCharacter` (#476).
+
 ## [6.0.0] - 2026-12-18
 
 ### Changed

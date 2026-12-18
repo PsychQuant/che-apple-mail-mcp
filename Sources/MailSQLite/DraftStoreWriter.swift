@@ -14,11 +14,26 @@ import SQLite3
 /// subjects and global-data cleanup.
 public final class DraftStoreWriter {
 
+    /// #476 — one To or Cc recipient as Mail records it: `displayName` goes into
+    /// `addresses.comment` as decoded text, '' when the recipient has none.
+    public struct Recipient: Equatable {
+        public enum Kind: Int64 { case to = 0, cc = 1 }   // `recipients.type`
+        public let address: String
+        public let displayName: String
+        public let kind: Kind
+
+        public init(address: String, displayName: String, kind: Kind) {
+            self.address = address; self.displayName = displayName; self.kind = kind
+        }
+    }
+
     public struct Draft {
         public let mailboxRowId: Int64
         public let mailboxURL: String
         public let senderAddressRowId: Int64
-        public let toAddresses: [String]
+        /// To entries first, then Cc entries; `position` is the index in this list (#476).
+        public let recipients: [Recipient]
+        public var toAddresses: [String] { recipients.filter { $0.kind == .to }.map(\.address) }
         public let subject: String
         public let messageIdHash: Int64
         public let messageIdHeader: String
@@ -27,13 +42,23 @@ public final class DraftStoreWriter {
         public let flags: Int64
         public let date: Date
 
-        public init(mailboxRowId: Int64, mailboxURL: String, senderAddressRowId: Int64, toAddresses: [String],
+        public init(mailboxRowId: Int64, mailboxURL: String, senderAddressRowId: Int64, recipients: [Recipient],
                     subject: String, messageIdHash: Int64, messageIdHeader: String, documentUUID: UUID,
                     size: Int, flags: Int64, date: Date) {
             self.mailboxRowId = mailboxRowId; self.mailboxURL = mailboxURL
-            self.senderAddressRowId = senderAddressRowId; self.toAddresses = toAddresses
+            self.senderAddressRowId = senderAddressRowId; self.recipients = recipients
             self.subject = subject; self.messageIdHash = messageIdHash; self.messageIdHeader = messageIdHeader
             self.documentUUID = documentUUID; self.size = size; self.flags = flags; self.date = date
+        }
+
+        /// Bare To recipients only, as the direct write recorded them before #476.
+        public init(mailboxRowId: Int64, mailboxURL: String, senderAddressRowId: Int64, toAddresses: [String],
+                    subject: String, messageIdHash: Int64, messageIdHeader: String, documentUUID: UUID,
+                    size: Int, flags: Int64, date: Date) {
+            self.init(mailboxRowId: mailboxRowId, mailboxURL: mailboxURL, senderAddressRowId: senderAddressRowId,
+                      recipients: toAddresses.map { Recipient(address: $0, displayName: "", kind: .to) },
+                      subject: subject, messageIdHash: messageIdHash, messageIdHeader: messageIdHeader,
+                      documentUUID: documentUUID, size: size, flags: flags, date: date)
         }
     }
 
@@ -216,13 +241,16 @@ public final class DraftStoreWriter {
         do {
             guard let url = try scalarText("SELECT url FROM mailboxes WHERE ROWID = \(d.mailboxRowId)"),
                   url == d.mailboxURL, url.hasPrefix("imap://") else { throw WriteError.unexpectedMailbox }
-            var toIds: [Int64] = []
-            for addr in d.toAddresses {
-                try run("INSERT OR IGNORE INTO addresses(address, comment) VALUES (?, '')", [.text(addr)])
-                guard let id = try scalarInt("SELECT ROWID FROM addresses WHERE address = ? AND comment = ''", [.text(addr)]) else {
+            // #476: Mail keys `addresses` on (address NOCASE, comment BINARY) and keeps the
+            // decoded display name in `comment`; an existing row is reused, never changed.
+            var recipientIds: [(id: Int64, type: Int64)] = []
+            for r in d.recipients {
+                try run("INSERT OR IGNORE INTO addresses(address, comment) VALUES (?, ?)", [.text(r.address), .text(r.displayName)])
+                guard let id = try scalarInt("SELECT ROWID FROM addresses WHERE address = ? AND comment = ?",
+                                             [.text(r.address), .text(r.displayName)]) else {
                     throw WriteError.sql("recipient address row missing")
                 }
-                toIds.append(id)
+                recipientIds.append((id, r.kind.rawValue))
             }
             try run("INSERT INTO conversations(flags, sync_key) VALUES (0, NULL)")
             let cid = sqlite3_last_insert_rowid(db)
@@ -250,9 +278,10 @@ public final class DraftStoreWriter {
             try placementHook?(.filePlaced(placed!))
             try run("INSERT INTO conversation_id_message_id(conversation_id, message_id, date_sent) VALUES (?, ?, ?)",
                     [.int(cid), .int(d.messageIdHash), .int(now)])
-            for (position, id) in toIds.enumerated() {
-                try run("INSERT INTO recipients(message, address, type, position) VALUES (?, ?, 0, ?)",
-                        [.int(mid), .int(id), .int(Int64(position))])
+            // Positions run on from the To entries into the Cc entries, as in Mail's own rows (#476).
+            for (position, r) in recipientIds.enumerated() {
+                try run("INSERT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
+                        [.int(mid), .int(r.id), .int(r.type), .int(Int64(position))])
             }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",
                     [.int(mid), .int(mid)])

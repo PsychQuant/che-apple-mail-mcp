@@ -1,0 +1,166 @@
+import XCTest
+import SQLite3
+@testable import MailSQLite
+
+/// #476 — the direct write records To and Cc recipients, named or bare, the way Mail records
+/// them: `addresses.comment` holds the decoded display name ('' for none), `recipients.type` is
+/// 0 for To and 1 for Cc, and `position` runs on from the To entries into the Cc entries.
+///
+/// The store is synthetic (never a copy of the real one), so these run without Full Disk
+/// Access. Its `addresses` and `recipients` tables carry the UNIQUE constraints of Mail's own
+/// store, read from its schema on 2026-12-18; without them the reuse tests would prove nothing.
+final class DraftStoreWriterRecipientTests: XCTestCase {
+
+    private static let account = "11111111-2222-4333-8444-555555555555"
+    private var root: URL!
+    private var originalOverride: String?
+
+    private var databasePath: String { root.appendingPathComponent("Envelope Index").path }
+
+    override func setUpWithError() throws {
+        root = FileManager.default.temporaryDirectory.appendingPathComponent("draft-recipients-\(UUID().uuidString)")
+        let mailRoot = root.appendingPathComponent("Mail")
+        try FileManager.default.createDirectory(
+            at: mailRoot.appendingPathComponent("\(Self.account)/Drafts.mbox/5FCC6F13-2CE3-48B1-907D-686244C0229A/Data"),
+            withIntermediateDirectories: true)
+        let columns = DraftStoreWriter.verifiedMessageColumns.dropFirst().joined(separator: ", ")
+        try exec("""
+            CREATE TABLE messages (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, \(columns));
+            CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT, total_count INTEGER DEFAULT 0);
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+                address TEXT COLLATE NOCASE NOT NULL, comment TEXT COLLATE BINARY NOT NULL,
+                UNIQUE(address, comment) ON CONFLICT ABORT);
+            CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT UNIQUE);
+            CREATE TABLE message_global_data (ROWID INTEGER PRIMARY KEY, message_id, validation_state, model_high_impact, message_id_header);
+            CREATE TABLE conversations (conversation_id INTEGER PRIMARY KEY, flags, sync_key);
+            CREATE TABLE conversation_id_message_id (conversation_id, message_id, date_sent);
+            CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL,
+                type INTEGER, position INTEGER, UNIQUE(message, type, position) ON CONFLICT ABORT);
+            CREATE TABLE searchable_messages (message_id, message, transaction_id, message_body_indexed, reindex_type);
+            CREATE TABLE local_message_actions (ROWID INTEGER PRIMARY KEY, mailbox, source_mailbox, destination_mailbox, action_type, user_initiated);
+            CREATE TABLE action_messages (action, action_phase, message, remote_id, destination_message);
+            CREATE TABLE properties (key TEXT, value);
+            CREATE TABLE server_messages (message, mailbox);
+            INSERT INTO properties VALUES ('WriteTransactionGeneration', 1);
+            INSERT INTO mailboxes (ROWID, url) VALUES (1, 'imap://\(Self.account)/Drafts');
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, 'me@example.invalid', 'Fixture Sender');
+            INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read) VALUES (19999, 1, 1, 0, 1, 1);
+            """)
+        originalOverride = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = mailRoot.path
+    }
+
+    override func tearDown() {
+        EnvelopeIndexReader.mailStoragePathOverride = originalOverride
+        if let root { try? FileManager.default.removeItem(at: root) }
+        super.tearDown()
+    }
+
+    private func exec(_ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open(databasePath, &db) == SQLITE_OK,
+              sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else {
+            throw NSError(domain: "DraftStoreWriterRecipientTests", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: String(cString: sqlite3_errmsg(db))])
+        }
+    }
+
+    private func rows(_ sql: String) -> [[String]] {
+        var db: OpaquePointer?, st: OpaquePointer?
+        defer { sqlite3_finalize(st); sqlite3_close(db) }
+        guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK,
+              sqlite3_prepare_v2(db, sql, -1, &st, nil) == SQLITE_OK else { return [] }
+        var out: [[String]] = []
+        while sqlite3_step(st) == SQLITE_ROW {
+            out.append((0..<sqlite3_column_count(st)).map {
+                sqlite3_column_text(st, $0).map { String(cString: $0) } ?? "NULL"
+            })
+        }
+        return out
+    }
+
+    private func draft(_ recipients: [DraftStoreWriter.Recipient]) -> DraftStoreWriter.Draft {
+        DraftStoreWriter.Draft(
+            mailboxRowId: 1, mailboxURL: "imap://\(Self.account)/Drafts", senderAddressRowId: 1,
+            recipients: recipients, subject: "[idd-476-test] \(UUID().uuidString)",
+            messageIdHash: 476, messageIdHeader: "<476@example.invalid>", documentUUID: UUID(),
+            size: 10, flags: 0, date: Date(timeIntervalSince1970: 1_791_083_098))
+    }
+
+    private func recipientRows(_ message: Int64) -> [[String]] {
+        rows("""
+            SELECT r.type, r.position, a.address, a.comment FROM recipients r
+            JOIN addresses a ON a.ROWID = r.address WHERE r.message = \(message) ORDER BY r.position
+            """)
+    }
+
+    // spec-example: message-composition / rows for two To recipients and one Cc recipient
+    func testRowsForTwoToRecipientsAndOneCcRecipient() throws {
+        try exec("INSERT INTO addresses (ROWID, address, comment) VALUES (5, 'ann@example.invalid', '')")
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
+            .init(address: "bob@example.invalid", displayName: "", kind: .to),
+            .init(address: "ming@example.invalid", displayName: "王小明", kind: .cc),
+        ]), emlx: Data("x".utf8))
+
+        XCTAssertEqual(recipientRows(inserted.messageRowId), [
+            ["0", "0", "ann@example.invalid", "Ann Lee"],
+            ["0", "1", "bob@example.invalid", ""],
+            ["1", "2", "ming@example.invalid", "王小明"],
+        ])
+        XCTAssertEqual(rows("SELECT ROWID, address, comment FROM addresses WHERE ROWID = 5"),
+                       [["5", "ann@example.invalid", ""]], "the bare row is not changed")
+        XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE address = 'ann@example.invalid'"), [["2"]],
+                       "one row per address and name, as Mail keeps them")
+    }
+
+    // spec-example: message-composition / an address already known under the same name is reused
+    func testAnAddressAlreadyKnownUnderTheSameNameIsReused() throws {
+        try exec("INSERT INTO addresses (ROWID, address, comment) VALUES (7, 'ann@example.invalid', 'Ann Lee')")
+        let before = rows("SELECT count(*) FROM addresses")
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(draft([
+            .init(address: "ANN@example.invalid", displayName: "Ann Lee", kind: .to),
+        ]), emlx: Data("x".utf8))
+
+        XCTAssertEqual(rows("SELECT address FROM recipients WHERE message = \(inserted.messageRowId)"), [["7"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM addresses"), before, "no addresses row is added")
+    }
+
+    func testTheSameAddressUnderAnotherNameGetsItsOwnRow() throws {
+        try exec("INSERT INTO addresses (ROWID, address, comment) VALUES (7, 'ann@example.invalid', 'Ann Lee')")
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann L.", kind: .cc),
+        ]), emlx: Data("x".utf8))
+
+        XCTAssertEqual(recipientRows(inserted.messageRowId), [["1", "0", "ann@example.invalid", "Ann L."]],
+                       "a Cc with no To starts at position 0")
+        XCTAssertEqual(rows("SELECT comment FROM addresses WHERE ROWID = 7"), [["Ann Lee"]])
+    }
+
+    func testTheToAddressesInitializerStillWritesBareToRows() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let d = DraftStoreWriter.Draft(
+            mailboxRowId: 1, mailboxURL: "imap://\(Self.account)/Drafts", senderAddressRowId: 1,
+            toAddresses: ["a@example.invalid", "b@example.invalid"], subject: "s", messageIdHash: 1,
+            messageIdHeader: "<1@example.invalid>", documentUUID: UUID(), size: 1, flags: 0, date: Date())
+        let inserted = try writer.insert(d, emlx: Data("x".utf8))
+        XCTAssertEqual(recipientRows(inserted.messageRowId), [
+            ["0", "0", "a@example.invalid", ""],
+            ["0", "1", "b@example.invalid", ""],
+        ])
+    }
+
+    func testAFailedWriteLeavesNoNewAddressRow() throws {
+        try exec("DELETE FROM properties WHERE key = 'WriteTransactionGeneration'")
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "new@example.invalid", displayName: "New Person", kind: .to),
+        ]), emlx: Data("x".utf8)))
+        XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE address = 'new@example.invalid'"), [["0"]],
+                       "the addresses row is inside the transaction that rolled back")
+    }
+}
