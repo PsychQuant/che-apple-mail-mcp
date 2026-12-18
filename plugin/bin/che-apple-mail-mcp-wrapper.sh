@@ -90,23 +90,24 @@ PLUGIN_JSON="$PLUGIN_ROOT/.claude-plugin/plugin.json"
 #
 # Keep this block in its current form (#818). plugin-update reads the pin from
 # this file with plugin_binary_pin (che-plugin-devtools), which accepts a
-# closed set of shell forms: one leading DESIRED_VERSION="", the binary_version
-# read inside `if [[ -f "$PLUGIN_JSON" ]]`, and the version fallback only
-# inside `if [[ -z "$DESIRED_VERSION" ]]`. The fallback in an `else` made it
-# report the pin as unreadable. plugin/tests/test-wrapper-download.sh pins the
-# block verbatim.
-DESIRED_VERSION=""
+# closed set of shell forms. This one: the binary_version read as the first
+# assignment to DESIRED_VERSION, then the version fallback only inside
+# `if [[ -z "$DESIRED_VERSION" ]]`. The fallback in an `else` made the reader
+# report the pin as unreadable. There is no leading DESIRED_VERSION="" and no
+# `if [[ -f "$PLUGIN_JSON" ]]` around the reads: when plugin.json is missing or
+# unreadable, grep fails silently and `|| true` leaves both reads empty, which
+# is what the guard used to give. plugin/tests/test-wrapper-download.sh
+# snapshots the block (Case 48); that snapshot does not prove the reader still
+# reads it, so check plugin_binary_pin after changing anything here.
 HAS_BINARY_VERSION=false
-if [[ -f "$PLUGIN_JSON" ]]; then
-    DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+DESIRED_VERSION=$(grep -oE '"binary_version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+    | head -1 | cut -d'"' -f4 || true)
+if [[ -n "$DESIRED_VERSION" ]]; then
+    HAS_BINARY_VERSION=true
+fi
+if [[ -z "$DESIRED_VERSION" ]]; then
+    DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
         | head -1 | cut -d'"' -f4 || true)
-    if [[ -n "$DESIRED_VERSION" ]]; then
-        HAS_BINARY_VERSION=true
-    fi
-    if [[ -z "$DESIRED_VERSION" ]]; then
-        DESIRED_VERSION=$(grep -oE '"version":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
-            | head -1 | cut -d'"' -f4 || true)
-    fi
 fi
 
 # Read currently installed version from sidecar (empty string if file missing/unreadable).
