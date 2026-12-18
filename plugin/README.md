@@ -148,6 +148,10 @@ archive-mail v2.17.0+ 會:
 
 背景（[#319](https://github.com/PsychQuant/che-apple-mail-mcp/issues/319)、[#389](https://github.com/PsychQuant/che-apple-mail-mcp/issues/389)）：曾有 session 在缺真 Message-ID 時建立 synthetic 佔位符。已觀察到以信件日期、寄件人、截斷主旨產生的 deterministic 格式；同一 target 內可能穩定去重，但不能與跨 target／重新取得的真 ID 對齊，也有截斷碰撞風險。不能由目前 5 個樣本推定所有歷史格式都使用執行時間。SOP 禁止新增任何 synthetic 佔位符。
 
+### `/check-tcc` — 兩個安裝的授權與寫信路徑（#817）
+
+找出 Claude Code 的 `~/bin/CheAppleMailMCP` 與 Claude Desktop 的 `.mcpb` extension，對每一個執行 `--print-tcc-path`，把 Full Disk Access、Automation、Accessibility 與因此可用的寫信路徑整理成一張表，每個狀態附下一步，並說明這是誰的狀態。不比 6.0.0 新的二進位檔不執行旗標（舊版會改成啟動伺服器），回報要更新。詳見 [指令](commands/check-tcc.md)。
+
 ## Skills (v2.7.0+)
 
 3 個 skills 由 `/archive-mail` 內部觸發，也可被其他工作流引用：

@@ -21,6 +21,10 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+### Added
+
+- `/check-tcc` finds both installs, Claude Code's `~/bin/CheAppleMailMCP` and the Claude Desktop `.mcpb` extension, runs the binary's `--print-tcc-path` on each, and presents one table of the Full Disk Access, Automation and Accessibility states and the compose paths they allow, with the next step per state and whose states they are ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). It reads `--version` first and does not run the flag on a binary that is not newer than 6.0.0 or whose version cannot be read: such a binary would start the stdio server instead. Every run has standard input closed and a time limit. Until a binary release newer than 6.0.0 ships and `binary_version` points to it, the command reports every install as `needs-update`. The recipe is tested by `plugin/tests/test-check-tcc-command.py` with stub binaries.
+
 ## [6.0.0] - 2026-12-18
 
 - `binary_version` 5.0.0 → 6.0.0, so the plugin ships the binary that knows `transport: "imap"` and `CHE_MAIL_APP_ACCESS` ([#780](https://github.com/PsychQuant/che-apple-mail-mcp/issues/780)). The full list is the server CHANGELOG's [6.0.0].
