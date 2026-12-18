@@ -21,3 +21,25 @@ enum LiveCheckSubjects {
         }
     }
 }
+
+/// The caveat a tool carries in its registered description while a subject of it has a latest row in the
+/// live-check record that is not `passed` (#816; the rule that was .claude/rules/deferred-live-verification.md).
+/// The set is written here, never read from the record at run time; the guard test
+/// (LiveCheckRecordGuardTests) checks that it matches docs/live-checks.csv.
+enum LiveCheckCaveat {
+    static let sentence =
+        "Live check: no passed live run of this tool is in the record yet (docs/live-checks.csv in the repository)."
+
+    /// Tools every subject of which has a `passed` latest row. Add a tool here in the commit that records the
+    /// passed run of its last subject.
+    static let toolsWithPassedLiveResult: Set<String> = []
+
+    static var caveatedTools: Set<String> {
+        Set(MailToolRoute.allCases.flatMap(\.names)).subtracting(toolsWithPassedLiveResult)
+    }
+
+    static func describe(_ name: String, _ description: String?) -> String? {
+        guard caveatedTools.contains(name) else { return description }
+        return (description ?? "") + " " + sentence
+    }
+}

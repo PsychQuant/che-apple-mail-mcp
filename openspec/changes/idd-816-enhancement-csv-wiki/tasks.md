@@ -11,9 +11,9 @@
 
 ## 3. caveat、頁面與 guard
 
-- [ ] 3.1 測試（先紅）：`spec-example: live-check-record / the record covers exactly the expected subjects`、`every caveated tool ends with the caveat`、`a non-passed latest row needs its issue`、`the page first line and the comparison`、`a pipe in a cell is escaped in the page`。驗證：實作前失敗
-- [ ] 3.2 `LiveCheckCaveat`：`caveatedTools` 與 `defineTools()` 在 description 結尾加 caveat；`REGENERATE_MCPB_MANIFEST=1` 重新產生 `mcpb/manifest.json` 的 `tools[]`。驗證：3.1 的 caveat 測試與 `ManifestToolsSetEqualityTests` 全綠（Requirement: A tool whose latest result is not passed carries a caveat）
-- [ ] 3.3 頁面產生器與 `LiveChecksTool page`，寫出 `docs/live-checks.md`。驗證：3.1 的頁面測試全綠（Requirement: The page is generated from the record）
+- [x] 3.1 測試（先紅）：`spec-example: live-check-record / the record covers exactly the expected subjects`、`every caveated tool ends with the caveat`、`a non-passed latest row needs its issue`、`the page first line and the comparison`、`a pipe in a cell is escaped in the page`。驗證：實作前失敗
+- [x] 3.2 `LiveCheckCaveat`：`caveatedTools` 與 `defineTools()` 在 description 結尾加 caveat；`REGENERATE_MCPB_MANIFEST=1` 重新產生 `mcpb/manifest.json` 的 `tools[]`。驗證：3.1 的 caveat 測試與 `ManifestToolsSetEqualityTests` 全綠（Requirement: A tool whose latest result is not passed carries a caveat）
+- [x] 3.3 頁面產生器與 `LiveChecksTool page`，寫出 `docs/live-checks.md`。驗證：3.1 的頁面測試全綠（Requirement: The page is generated from the record）
 
 ## 4. release 前的 open-issue 檢查
 

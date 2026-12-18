@@ -35,3 +35,56 @@ final class LiveCheckRecordGuardTests: XCTestCase {
         XCTAssertTrue(expected.allSatisfy { MailLiveChecks.variants.contains($0.variant) })
     }
 }
+
+extension LiveCheckRecordGuardTests {
+
+    // spec-example: live-check-record / the record covers exactly the expected subjects
+    func testTheRecordCoversExactlyTheExpectedSubjects() throws {
+        let text = try Self.recordText()
+        // Checks 1 and 2: the header row, every row and every subject.
+        XCTAssertEqual(MailLiveChecks.recordProblems(text), [])
+        // Check 3: every expected subject has a row, and no row names a subject that is not expected.
+        let recorded = Set(MailLiveChecks.rows(text).map {
+            LiveCheckSubject(tool: $0.row.value("tool"), variant: $0.row.value("variant"))
+        })
+        let expected = Set(LiveCheckSubjects.expected)
+        XCTAssertEqual(expected.subtracting(recorded).map { "\($0.tool)/\($0.variant)" }.sorted(), [],
+                       "expected subjects without a row in \(MailLiveChecks.recordPath)")
+        XCTAssertEqual(recorded.subtracting(expected).map { "\($0.tool)/\($0.variant)" }.sorted(), [],
+                       "rows whose subject is not registered")
+    }
+
+    // spec-example: live-check-record / every caveated tool ends with the caveat
+    func testEveryCaveatedToolEndsWithTheCaveat() throws {
+        // Check 4: a tool with a subject whose latest row is not passed carries the caveat.
+        let latest = MailLiveChecks.latest(try Self.recordText())
+        let notPassed = Set(latest.filter { $0.value.value("result") != "passed" }.map { $0.key[0] })
+        for (subject, row) in latest where row.value("result") != "passed" {
+            XCTAssertFalse(row.value("issue").isEmpty, "\(subject): a latest row that is not passed needs its issue")
+        }
+        XCTAssertEqual(LiveCheckCaveat.caveatedTools, notPassed,
+                       "LiveCheckCaveat.caveatedTools must list exactly the tools with a latest row that is not passed")
+        for tool in CheAppleMailMCPServer.defineTools() {
+            let description = tool.description ?? ""
+            if LiveCheckCaveat.caveatedTools.contains(tool.name) {
+                XCTAssertTrue(description.hasSuffix(" " + LiveCheckCaveat.sentence), "\(tool.name) lacks the caveat")
+                XCTAssertEqual(description.components(separatedBy: LiveCheckCaveat.sentence).count, 2,
+                               "\(tool.name) carries the caveat more than once")
+            } else {
+                XCTAssertFalse(description.contains(LiveCheckCaveat.sentence), "\(tool.name) carries a stale caveat")
+            }
+        }
+    }
+
+    // spec-example: live-check-record / the page first line and the comparison
+    func testThePageFirstLineAndTheComparison() throws {
+        // Check 5: the committed page is what the generator produces.
+        let page = LiveCheckPage.render(try Self.recordText())
+        XCTAssertTrue(page.hasPrefix(LiveCheckPage.firstLine + "\n"))
+        XCTAssertEqual(LiveCheckPage.firstLine,
+                       "<!-- Generated from docs/live-checks.csv by swift run LiveChecksTool page. Do not edit by hand. -->")
+        let committed = try String(contentsOf: Self.repoRoot.appendingPathComponent(MailLiveChecks.pagePath),
+                                   encoding: .utf8)
+        XCTAssertEqual(committed, page, "\(MailLiveChecks.pagePath) is stale: run `\(MailLiveChecks.pageCommand)`")
+    }
+}

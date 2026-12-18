@@ -231,8 +231,12 @@ class CheAppleMailMCPServer {
 
     static func defineTools() -> [Tool] {
         definedTools().map { tool in
-            guard let access = ToolAccess.of(tool.name) else { return tool }
-            var annotated = tool
+            // #816: the live-check caveat goes on every tool whose record has no passed latest run.
+            var annotated = Tool(name: tool.name, title: tool.title,
+                                 description: LiveCheckCaveat.describe(tool.name, tool.description),
+                                 inputSchema: tool.inputSchema, annotations: tool.annotations,
+                                 outputSchema: tool.outputSchema, icons: tool.icons, _meta: tool._meta)
+            guard let access = ToolAccess.of(tool.name) else { return annotated }
             annotated.annotations = access.annotations
             return annotated
         }
