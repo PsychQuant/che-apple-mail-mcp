@@ -9,7 +9,8 @@ import LiveChecks
 let repository = "PsychQuant/che-apple-mail-mcp"
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
-    FileHandle.standardError.write(Data((message + "\n").utf8))
+    // fputs, not FileHandle.write: the non-throwing write aborts on a broken pipe (#346).
+    fputs(message + "\n", stderr)
     exit(code)
 }
 
