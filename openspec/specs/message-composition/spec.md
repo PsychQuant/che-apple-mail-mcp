@@ -555,9 +555,11 @@ The set of ineligibility reasons SHALL be exactly the following eight, and SHALL
 3. Accessibility is not granted (GUI keystrokes are unavailable)
 4. a supplied `from_address` is not a simple addr-spec
 5. an attachment path contains non-ASCII characters
-6. a `to`, `cc`, or `bcc` recipient carries a display name on a send (`compose_email`); on a draft, display-name recipients are filled through the GUI and are not a refusal reason
+6. a `to`, `cc`, or `bcc` recipient carries a display name on a send (`compose_email`); on a draft, display-name recipients are filled through the GUI, or written by Requirement: Direct-write draft path when it creates the draft, and are not a refusal reason
 7. `signature` has mode `named` and the name is missing or not unique among Mail's signatures, refused before the mailto hand-off (#322)
 8. the percent-encoded `mailto:` URL is longer than 8000 characters (`MAILTO_URL_TOO_LONG`), refused on the GUI path before any GUI operation, and for `compose_email` and `update_draft` before any Mail query (the direct write has no such limit); `check_compose_length` reports the exact total, body and overhead sizes
+
+No executable check: the change to reason 6 only names the direct write as a second path for draft display names; the GUI path's behaviour is unchanged, and the direct write's handling of display names is checked by the examples of Requirement: Direct-write draft path.
 
 #### Scenario: Missing Accessibility fails and names the zero-TCC alternative
 
@@ -614,9 +616,13 @@ Such a failure is distinct from the pre-flight ineligibility contract: it occurs
 ---
 ### Requirement: Draft display-name recipients are filled through AX-addressed fields
 
-When `create_draft` (or `update_draft`, which reuses its mechanism) receives a `to`, `cc`, or `bcc` list in which any entry carries a display name (`Name <addr>`), the system SHALL omit that entire list from the `mailto:` URL and SHALL fill it through the compose window's GUI. For each such list the system SHALL locate the address field by its Accessibility identifier — `Mail.toField`, `Mail.ccField`, or `Mail.bccField` — set keyboard focus on that field, paste the comma-joined recipient list from the clipboard, and press Tab to commit the tokens. The system SHALL NOT locate a field by Tab order and SHALL NOT assign the list through the field's AX value.
+This requirement governs the GUI path. When `create_draft` takes the GUI path (the direct write of Requirement: Direct-write draft path is off, ineligible, or did not create the draft), or `update_draft`, which reuses its mechanism, receives a `to`, `cc`, or `bcc` list in which any entry carries a display name (`Name <addr>`), the system SHALL omit that entire list from the `mailto:` URL and SHALL fill it through the compose window's GUI. For each such list the system SHALL locate the address field by its Accessibility identifier — `Mail.toField`, `Mail.ccField`, or `Mail.bccField` — set keyboard focus on that field, paste the comma-joined recipient list from the clipboard, and press Tab to commit the tokens. The system SHALL NOT locate a field by Tab order and SHALL NOT assign the list through the field's AX value.
 
 The field lookup SHALL be polled (the AX tree settles for a beat after the window opens) rather than judged on a single probe. After committing, the system SHALL read the field's child token elements and SHALL require (a) the token count to equal the number of recipients in that list and (b) for each recipient that carries a display name, that token's AX value to equal the display name. A bare address's token value SHALL NOT be compared: Mail renders an address that has a Contacts card as the card's name, so the token text is not an invariant — cc and bcc addresses are verified by the post-save receipt; `to` addresses are not receipt-verified (the count gate is their only check). Any count mismatch, any named-token mismatch, and any field that cannot be located, SHALL abort before the save keystroke, close only the compose window this call opened, and fail the call naming the field and the mismatch.
+
+A draft that the direct write creates fills no compose window, so no field is located or read back for it.
+
+No executable check: the scope sentence adds no behaviour to the GUI path; that the direct write fills no window is checked by the direct-write tests, which run with no compose window at all.
 
 #### Scenario: Named cc recipients become tokens in the Cc field
 
@@ -668,9 +674,13 @@ When a display-name `bcc` list is to be filled and the compose window exposes no
 ---
 ### Requirement: Draft recipient receipt verifies addresses after save
 
-When a draft was created with any display-name `cc` or `bcc` recipient, then after the save keystroke the system SHALL locate the new draft in the drafts mailbox by exact subject match (the same subject-match strategy as `update_draft`'s post-create id receipt — currently two independent reads; merging them is tracked in #409), read the address of every cc recipient and every bcc recipient, and compare each set with the addresses the caller supplied. When both sets match, the result SHALL include `recipients_verified: true`. When either set differs, or the draft cannot be located, the result SHALL include `recipients_verified: false` and a `recipients_diff` JSON object (`{"cc":{"expected":[…],"found":[…]},"bcc":{…}}`) listing, per field, the expected and found addresses; the draft SHALL be kept, and the call SHALL NOT be reported as failed. When the receipt script itself cannot run (timeout, Automation refusal, runtime error), the result SHALL include `recipients_verified: false` and `recipients_receipt: unavailable` with the reason, SHALL NOT claim the draft was not found, and SHALL NOT retry the failed script (only a not-found result is polled, because the save can land asynchronously). The AX token read-back and this receipt are both required: the read-back proves the fill landed, the receipt proves the addresses Mail stored.
+When a draft was created through the GUI path with any display-name `cc` or `bcc` recipient, then after the save keystroke the system SHALL locate the new draft in the drafts mailbox by exact subject match (the same subject-match strategy as `update_draft`'s post-create id receipt — currently two independent reads; merging them is tracked in #409), read the address of every cc recipient and every bcc recipient, and compare each set with the addresses the caller supplied. When both sets match, the result SHALL include `recipients_verified: true`. When either set differs, or the draft cannot be located, the result SHALL include `recipients_verified: false` and a `recipients_diff` JSON object (`{"cc":{"expected":[…],"found":[…]},"bcc":{…}}`) listing, per field, the expected and found addresses; the draft SHALL be kept, and the call SHALL NOT be reported as failed. When the receipt script itself cannot run (timeout, Automation refusal, runtime error), the result SHALL include `recipients_verified: false` and `recipients_receipt: unavailable` with the reason, SHALL NOT claim the draft was not found, and SHALL NOT retry the failed script (only a not-found result is polled, because the save can land asynchronously). The AX token read-back and this receipt are both required: the read-back proves the fill landed, the receipt proves the addresses Mail stored.
 
 `update_draft` SHALL gate its delete of the old draft on this receipt only after its post-create id receipt has confirmed the replacement exists: when the confirmed replacement's receipt reports a definitive mismatch, the old draft SHALL be kept and the result SHALL say `deleted_old: false` with a note that states what was observed, says the receipt identifies a draft by subject only, and SHALL NOT instruct the caller to delete anything; an unavailable or not-found receipt SHALL NOT gate the delete, and a phantom create SHALL keep being reported as unconfirmed rather than as a mismatch.
+
+A draft created by Requirement: Direct-write draft path is not read back this way: its recipient rows are the ones the write recorded, and its result SHALL NOT include `recipients_verified`.
+
+No executable check: the scope sentence adds no behaviour to the GUI path, and the direct write's result text is checked by its own tests (`DirectDraftPathOutcomeTests`).
 
 #### Scenario: Receipt matches
 
@@ -751,16 +761,20 @@ Before writing anything, the system SHALL check eligibility. The call is ineligi
 
 1. `format` is not `plain`.
 2. `attachments` is non-empty.
-3. `cc` or `bcc` is non-empty.
+3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
-5. A `to` entry carries a display name.
-6. A `to` entry is not a plain addr-spec, or is longer than 254 octets, the SMTP path limit (RFC 5321 section 4.5.3.1.3). Header folding cannot split an address, so the length is bounded here.
+5. A `to` or `cc` entry carries a display name that contains a control character (U+0000 to U+001F, or U+007F).
+6. A `to` or `cc` entry, once its optional display name is removed, is not a plain addr-spec, or is longer than 254 octets, the SMTP path limit (RFC 5321 section 4.5.3.1.3); or its display name contains an ASCII comma outside a quoted string (#411: the GUI path refuses that form, and the direct write SHALL NOT accept what the GUI path refuses). Header folding cannot split an address, so the length is bounded here.
 7. `subject` is empty.
 8. `from_address` is absent or empty.
 9. `from_address` is not a bare addr-spec.
 10. `signature` has mode `named`. The direct write inserts no signature yet (#587), so a named one is applied on the GUI path. Mode `none` is what the direct write produces; mode `mail_default` is checked by gate (3).
 
 After eligibility passes and before writing, the system SHALL also require all of the following, checked in this order, and SHALL take the GUI path at the first that fails: (1) Mail's version is 16.x and the macOS major version is 27; (2) `from_address` maps to exactly one Mail account; (3) when `signature` is `mail_default`, Mail's `AccountsMap.plist` lists no signature for that account (an unreadable list fails this gate), because a signature Mail would insert is not written directly; (4) the Envelope Index is readable; (5) the account's Drafts mailbox is identified and matched to a mailbox path in the index; (6) the store opens for writing; (7) the store's `messages` columns equal the verified set and every other table it writes has its required columns; (8) that Drafts path corresponds to exactly one mailbox row and its URL is an IMAP URL; (9) a sender address row already exists for `from_address` in that account. On each call, gate (2) SHALL read Mail's `AccountsMap.plist`, and gate (3) SHALL treat the signature list as unreadable while iCloud-synced signatures exist (Mail's `Signatures` folder in iCloud Drive) and SHALL otherwise read it from `AccountsMap.plist`; the exception is a server built with an account mapping (a test seam): then gate (2) SHALL answer from that mapping alone, and gate (3) SHALL treat the signature list as unreadable. A draft created by the direct write SHALL carry a disclosure that no signature was inserted.
+
+The write SHALL record the recipients the way Mail records them. Each `to` and `cc` entry SHALL become one `recipients` row, with `type` 0 for a `to` entry and 1 for a `cc` entry, and `position` numbered from 0 across all `to` entries in the order given and then all `cc` entries in the order given. Each row SHALL point at the `addresses` row whose `address` equals the entry's address and whose `comment` equals the entry's display name, or the empty string when the entry has none; the write SHALL create that `addresses` row when none exists and SHALL NOT change an existing one. The display name SHALL be stored as decoded text: without the surrounding quotes and quoted-pair escapes of the input, and not as RFC 2047 encoded words. The message SHALL carry a `To:` header naming every `to` entry and, when `cc` is non-empty, a `Cc:` header naming every `cc` entry, in the same order as the rows. A display name made only of printable ASCII SHALL be written as given, quoted when it contains an RFC 5322 special; any other display name SHALL be written as RFC 2047 encoded words. No header line SHALL exceed 998 octets, and a header SHALL be folded only between mailboxes: a list of bare addresses folds at the spaces after its commas, as before #476; a list with a display name that does not fit one line, or that holds encoded words, SHALL put each mailbox on its own folded line. A call whose `to` holds only bare addresses and whose `cc` is empty SHALL produce the same `To:` header as before #476 and no `Cc:` header.
+
+Until #480 records a live check of a draft written this way, the `create_draft` tool description SHALL state that writing `cc` recipients and display names directly has not yet been run against a real Mail store, and SHALL name #480.
 
 The write SHALL happen inside a single `BEGIN IMMEDIATE` transaction, with the `.emlx` file renamed into place inside that transaction. A failure during the write SHALL roll the transaction back and remove the file, and the call SHALL take the GUI path. The write SHALL record, as the directories it created, only the directory levels its own creation call made; a level that already existed, or that another process created first, SHALL NOT be recorded. When the write fails, and when a committed write is reversed, the system SHALL remove the recorded directories after the `.emlx` file, deepest first, removing a directory only while it is empty and without removing anything inside it. A recorded directory that no longer exists SHALL be skipped and the removal SHALL go on to the next level up; the removal SHALL stop at the first recorded directory that still exists and cannot be removed. When a removal fails for a reason other than the directory not being empty or no longer existing, the system SHALL write a line naming the directory and the reason to stderr. Removing those directories SHALL NOT change the error a failed write reports, and a directory that cannot be removed SHALL NOT make reversing the write fail.
 
@@ -780,10 +794,10 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 
 #### Scenario: An ineligible call names its reason and writes nothing
 
-- **WHEN** `create_draft` is invoked with the variable set to `1` and a non-empty `cc`
+- **WHEN** `create_draft` is invoked with the variable set to `1` and a non-empty `bcc`
 - **THEN** the system SHALL NOT open the store for writing
 - **AND** the draft SHALL be created through the GUI path
-- **AND** the tool result SHALL end with ` [experimental direct-write not used: cc/bcc are not written directly — GUI path]`
+- **AND** the tool result SHALL end with ` [experimental direct-write not used: bcc is not written directly — GUI path]`
 
 #### Scenario: A failed upload request reverses the write
 
@@ -931,6 +945,71 @@ Whenever the call takes the GUI path after the direct write was attempted or fou
 - **GIVEN** an `AccountsMap.plist` whose account `A` lists no signatures, and no iCloud `Signatures` folder
 - **WHEN** the signature list of `A` is looked up, then the folder is created and it is looked up again
 - **THEN** the first answer is an empty list and the second is "cannot be read"
+
+#### Scenario: Recipient forms decide eligibility
+
+- **WHEN** `create_draft` is invoked with the variable set to `1` and every other condition met
+- **THEN** a `to` or `cc` entry that is a bare address, a bare address in angle brackets, or a display name with an address SHALL be eligible
+- **AND** an entry whose display name holds a control character, or an unquoted comma, SHALL be ineligible and name its condition
+
+##### Example: recipient forms and their eligibility
+
+| Field | Entry | Result |
+| --- | --- | --- |
+| `cc` | `c@example.invalid` | eligible |
+| `to` | `Ann Lee <ann@example.invalid>` | eligible |
+| `to` | `<ann@example.invalid>` | eligible |
+| `cc` | `"Doe, Jane" <jane@example.invalid>` | eligible |
+| `cc` | `Doe, Jane <jane@example.invalid>` | ineligible, condition 6 |
+| `to` | `Ann\nBcc: x@example.invalid <ann@example.invalid>` (a line feed in the name) | ineligible, condition 5 |
+| `bcc` | `b@example.invalid` | ineligible, condition 3 |
+
+#### Scenario: Named To and Cc recipients are recorded as Mail records them
+
+- **WHEN** the direct write creates a draft with named and bare `to` entries and a named `cc` entry
+- **THEN** the `recipients` rows SHALL carry type 0 for the `to` entries and 1 for the `cc` entry, numbered from 0 across both
+- **AND** each row SHALL point at the `addresses` row holding that address and that decoded display name
+
+##### Example: rows for two To recipients and one Cc recipient
+- **GIVEN** a store whose `addresses` table holds `(ann@example.invalid, '')`
+- **WHEN** the write records `to: ["Ann Lee <ann@example.invalid>", "bob@example.invalid"]` and `cc: ["王小明 <ming@example.invalid>"]`
+- **THEN** the rows are `(type 0, position 0) → (ann@example.invalid, 'Ann Lee')`, `(type 0, position 1) → (bob@example.invalid, '')` and `(type 1, position 2) → (ming@example.invalid, '王小明')`, and the row `(ann@example.invalid, '')` is unchanged
+
+##### Example: an address already known under the same name is reused
+- **GIVEN** a store whose `addresses` table holds `(ann@example.invalid, 'Ann Lee')` as row 7
+- **WHEN** the write records `to: ["Ann Lee <ANN@example.invalid>"]`
+- **THEN** the recipient row points at row 7 and no `addresses` row is added
+
+#### Scenario: To and Cc headers name the recipients
+
+- **WHEN** the direct write builds the message for named and bare recipients
+- **THEN** the `To:` and `Cc:` headers SHALL name them in order, with non-ASCII names as encoded words
+- **AND** no header line SHALL exceed 998 octets
+
+##### Example: headers for a named To and a non-ASCII Cc
+- **GIVEN** `to: ["Ann Lee <ann@example.invalid>", "bob@example.invalid"]` and `cc: ["王小明 <ming@example.invalid>"]`
+- **WHEN** the message is built
+- **THEN** it has the line `To: Ann Lee <ann@example.invalid>, bob@example.invalid` and a `Cc:` header that decodes to `王小明 <ming@example.invalid>`
+
+##### Example: a bare To with no Cc keeps its header
+- **GIVEN** `to: ["a@example.invalid", "b@example.invalid"]` and no `cc`
+- **WHEN** the message is built
+- **THEN** it has the line `To: a@example.invalid, b@example.invalid` and no `Cc:` header
+
+##### Example: a long Cc list folds one mailbox per line
+- **GIVEN** a `cc` of 40 entries `Person Number NN <personNN@example.invalid>`
+- **WHEN** the message is built
+- **THEN** every line of the header block is at most 998 octets, and unfolding the `Cc:` header gives all 40 mailboxes in order
+
+#### Scenario: The tool description names the pending live check
+
+- **WHEN** a caller reads the `create_draft` tool description
+- **THEN** it SHALL say that writing `cc` and display names directly has not yet run against a real Mail store, and SHALL name #480
+
+##### Example: the create_draft description carries the #480 caveat
+- **GIVEN** the registered `create_draft` tool
+- **WHEN** its description is read
+- **THEN** it contains `NOT YET RUN AGAINST A REAL MAIL STORE` and `#480`
 
 ---
 ### Requirement: Attachment paths must be regular files
