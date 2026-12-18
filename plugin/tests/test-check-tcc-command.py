@@ -112,6 +112,8 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.assertLess(out.index("=== Claude Code"), out.index("REPORT from code"))
         self.assertNotIn("run-failed", out)
         self.assertNotIn("no-install", out)
+        self.assertEqual(out.count("version: 6.1.0"), 2, out)
+        self.assertLess(out.index("version: 6.1.0"), out.index("REPORT from desktop"))
 
     # spec-example: permission-check / 6.0.0 is not run
     def test_old_binary_is_not_run(self):
@@ -145,6 +147,62 @@ class CheckTccRecipeTests(unittest.TestCase):
         log = self.code_stub("6.1.0" + " " * 40)
         self.run_recipe()
         self.assertEqual(self.calls(log), ["--version"])
+
+    # spec-example: permission-check / Standard error from --version is not accepted
+    def test_standard_error_from_version_is_not_accepted(self):
+        directory = self.home / "bin"
+        directory.mkdir(parents=True)
+        log = self.home / "code.log"
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          "[ \"$1\" = --version ] && { echo 6.1.0; echo extra >&2; }\n", encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"])
+        self.assertIn("needs-update", out)
+
+    # spec-example: permission-check / Cancelled run leaves no helper
+    def test_cancelled_run_leaves_no_helper(self):
+        directory = self.home / "bin"
+        directory.mkdir(parents=True)
+        pid_file = self.home / "helper.pid"
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text("#!/bin/sh\n"
+                          f"sleep 60 &\necho $! > \"{pid_file}\"\nsleep 60\n", encoding="utf-8")
+        binary.chmod(0o755)
+        env = {"HOME": str(self.home), "PATH": "/usr/bin:/bin"}
+        process = subprocess.Popen(["/bin/bash", "-c", recipe()], env=env, stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        deadline = time.monotonic() + 8
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(pid_file.exists(), "the binary never started")
+        time.sleep(0.3)
+        os.killpg(process.pid, 15)
+        process.communicate(timeout=20)
+        pid = int(pid_file.read_text().strip())
+        time.sleep(0.5)
+        alive = subprocess.run(["/bin/kill", "-0", str(pid)], capture_output=True).returncode == 0
+        if alive:
+            os.kill(pid, 9)
+        self.assertFalse(alive, "the helper outlived the cancelled recipe")
+
+    # spec-example: permission-check / Replaced binary is not given the flag
+    def test_replaced_binary_is_not_given_the_flag(self):
+        directory = self.home / "bin"
+        directory.mkdir(parents=True)
+        log = self.home / "code.log"
+        replacement = self.home / "replacement"
+        replacement.write_text(f"#!/bin/sh\nprintf 'new %s\\n' \"$*\" >> \"{log}\"\n", encoding="utf-8")
+        replacement.chmod(0o755)
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          f"[ \"$1\" = --version ] && {{ echo 6.1.0; /bin/mv \"{replacement}\" \"{binary}\"; }}\n",
+                          encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"])
+        self.assertIn("changed", out)
 
     def test_versions_are_compared_by_number(self):
         cases = [("5.9.9", False), ("6.0.0", False), ("6.0.1", True), ("6.1.0", True), ("10.0.0", True),
@@ -210,6 +268,24 @@ class CheckTccRecipeTests(unittest.TestCase):
         out = self.run_recipe()
         self.assertIn("run-failed", out)
 
+    # spec-example: permission-check / Labels without values are run-failed
+    def test_labels_without_values_are_run_failed(self):
+        labels = ("  Full Disk Access:\\n  Automation (Mail):\\n  Accessibility:\\n"
+                  "  Direct-write draft:\\n  GUI compose:\\n  open_mailto:\\n")
+        self.code_stub("6.1.0", report=labels)
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    def test_report_lines_on_standard_error_do_not_count(self):
+        directory = self.home / "bin"
+        directory.mkdir(parents=True)
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text("#!/bin/sh\n[ \"$1\" = --version ] && { echo 6.1.0; exit 0; }\n"
+                          f"printf '{REPORT.format(name='code')}' >&2\n", encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
     def test_partial_report_is_run_failed(self):
         self.code_stub("6.1.0", report="  Full Disk Access: granted [granted] — x.\\n")
         out = self.run_recipe()
@@ -261,6 +337,37 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.run_recipe()
         self.assertEqual(self.calls(outside), [])
 
+    # spec-example: permission-check / Resolved path ending in a newline is run as checked
+    def test_resolved_path_ending_in_a_newline_is_run_as_checked(self):
+        outside = self.write_binary(self.home / "elsewhere", "outside", "6.1.0")
+        root = self.desktop_root()
+        server = root / "server"
+        inside = self.write_binary(server, "inside", "6.1.0")
+        (server / "CheAppleMailMCP").rename(server / "bin\n")
+        (server / "bin").symlink_to(self.home / "elsewhere" / "CheAppleMailMCP")
+        (server / "CheAppleMailMCP").symlink_to(server / "bin\n")
+        out = self.run_recipe()
+        self.assertEqual(self.calls(outside), [], out)
+        self.assertIn("--version", self.calls(inside), out)
+
+    def test_a_large_manifest_is_still_read(self):
+        # The shipped mcpb/manifest.json lists every tool and is over 64 KB.
+        log = self.desktop_stub("6.1.0", manifest={"name": "che-apple-mail-mcp", "pad": "x" * 200_000})
+        out = self.run_recipe()
+        self.assertIn("--print-tcc-path", self.calls(log), out)
+
+    # spec-example: permission-check / FIFO manifest does not stall the search
+    def test_fifo_manifest_does_not_stall_the_search(self):
+        root = self.home / EXTENSIONS / EXTENSION
+        (root / "server").mkdir(parents=True)
+        os.mkfifo(root / "manifest.json")
+        self.write_binary(root / "server", "desktop", "6.1.0")
+        self.code_stub("6.1.0")
+        started = time.monotonic()
+        out = self.run_recipe(timeout=60)
+        self.assertLess(time.monotonic() - started, 30, out)
+        self.assertIn("REPORT from code", out)
+
     # spec-example: permission-check / Manifest name with a trailing newline is not run
     def test_manifest_name_with_a_trailing_newline_is_not_run(self):
         log = self.desktop_stub("6.1.0", manifest={"name": "che-apple-mail-mcp\n"})
@@ -291,6 +398,15 @@ class CheckTccRecipeTests(unittest.TestCase):
         extensions.mkdir(parents=True)
         claude = extensions.parent
         claude.chmod(0o600)
+        out = self.run_recipe()
+        self.assertIn("search-failed", out)
+        self.assertNotIn("no-install", out)
+
+    # spec-example: permission-check / Readable but unsearchable extensions directory is reported
+    def test_readable_but_unsearchable_extensions_directory_is_reported(self):
+        self.desktop_stub("6.1.0")
+        extensions = self.home / EXTENSIONS
+        extensions.chmod(0o444)
         out = self.run_recipe()
         self.assertIn("search-failed", out)
         self.assertNotIn("no-install", out)

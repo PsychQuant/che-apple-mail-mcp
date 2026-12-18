@@ -150,7 +150,7 @@ archive-mail v2.17.0+ 會:
 
 ### `/check-tcc` — 兩個安裝的授權與寫信路徑（#817）
 
-找出 Claude Code 的 `~/bin/CheAppleMailMCP` 與 Claude Desktop 的 `.mcpb` extension，對每一個執行 `--print-tcc-path`，把 Full Disk Access、Automation、Accessibility 與因此可用的寫信路徑整理成一張表，每個狀態附下一步，並說明這是誰的狀態。`--version` 要結束碼 0、完整輸出是一行大於 6.0.0 的 `x.y.z` 才執行旗標（舊版會改成啟動伺服器），否則回報要更新；每次執行都在自己的 process group、關閉標準輸入、有時間上限，結束或逾時都殺掉整個 group。Claude Desktop 只認 manifest 名稱相符、解析 symlink 後仍在 extension 裡的執行檔；`~/bin` 的 symlink 不執行；Mail 關著的情況還沒實跑（#819）；指令不預先核准 Bash，改系統設定前先看失敗伺服器自己的 `check_*` 結果。詳見 [指令](commands/check-tcc.md)。
+找出 Claude Code 的 `~/bin/CheAppleMailMCP` 與 Claude Desktop 的 `.mcpb` extension，對每一個執行 `--print-tcc-path`，把 Full Disk Access、Automation、Accessibility 與因此可用的寫信路徑整理成一張表，每個狀態附下一步，並說明這是誰的狀態。`--version` 要結束碼 0、完整輸出是一行大於 6.0.0 的 `x.y.z` 才執行旗標（舊版會改成啟動伺服器），否則回報要更新；整段是一支 Perl 程式，檢查過的路徑原樣執行；每次執行都在自己的 process group、關閉標準輸入、有硬時限，結束、逾時或被取消都殺掉整個 group；兩次執行之間二進位檔變了就不執行報告。Claude Desktop 只認 manifest 名稱相符、解析 symlink 後仍在 extension 裡的執行檔；`~/bin` 的 symlink 不執行；Mail 關著的情況還沒實跑（#819）；指令不預先核准 Bash，改系統設定前先看失敗伺服器自己的 `check_*` 結果。詳見 [指令](commands/check-tcc.md)。
 
 ## Skills (v2.7.0+)
 
