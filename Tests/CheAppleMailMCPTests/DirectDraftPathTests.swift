@@ -496,4 +496,58 @@ final class DirectDraftPathTests: XCTestCase {
             for token in lengthTokens { XCTAssertFalse(text.contains(token), "\(file) must not reference \(token)") }
         }
     }
+
+    // MARK: - Rich bodies (#477)
+
+    // spec-example: message-composition / an image-only HTML body is ineligible
+    func testAnImageOnlyHTMLBodyIsIneligible() {
+        XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .html, body: "<img src=\"x\">", to: ["a@example.org"],
+                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                       .format)
+        XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .html, body: "<p>hi</p>", to: ["a@example.org"],
+                                             cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"))
+        XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .markdown, body: "**hi**", to: ["a@example.org"],
+                                             cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"))
+    }
+
+    // spec-example: message-composition / a rich call with Bcc fails naming the Bcc reason
+    func testARichCallWithBccFailsNamingTheBccReason() async throws {
+        var guiCalls = 0
+        do {
+            _ = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: .markdown,
+                direct: { .notAttempted(.ineligible(.bcc)) },
+                gui: { guiCalls += 1; return "gui" })
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) {
+            for part in ["markdown", "bcc is not written directly", "format: \"plain\"", "transport: \"imap\""] {
+                XCTAssertTrue(message.contains(part), "missing \(part): \(message)")
+            }
+            XCTAssertFalse(message.contains(" — GUI path]"), message)
+        }
+        XCTAssertEqual(guiCalls, 0)
+    }
+
+    // spec-example: message-composition / a rich call whose upload request failed fails after the rollback
+    func testARichCallWhoseUploadRequestFailedFailsAfterTheRollback() async throws {
+        var guiCalls = 0
+        do {
+            _ = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: .html,
+                direct: { .fellBack("Mail could not be asked to upload it (x); the write was rolled back") },
+                gui: { guiCalls += 1; return "gui" })
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("html"), message)
+            XCTAssertTrue(message.contains("the write was rolled back"), message)
+        }
+        XCTAssertEqual(guiCalls, 0)
+    }
+
+    func testACreatedRichDraftIsReturnedAndAPlainCallStillFallsBack() async throws {
+        let created = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: .markdown,
+            direct: { .created("made", pending: false) }, gui: { XCTFail("no GUI"); return "gui" })
+        XCTAssertEqual(created, "made")
+        let plain = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: .plain,
+            direct: { .notAttempted(.ineligible(.bcc)) }, gui: { "gui" })
+        XCTAssertTrue(plain.hasPrefix("gui") && plain.hasSuffix(" — GUI path]"), plain)
+    }
 }

@@ -1540,4 +1540,15 @@ final class ServerSchemaTests: XCTestCase {
         XCTAssertTrue(body.contains("getSpecialMailboxes(accountId:"),
                       "handler must thread the resolved selector into getSpecialMailboxes (#179)")
     }
+
+    // spec-example: message-composition / the format description of create_draft
+    func testTheFormatDescriptionOfCreateDraft() throws {
+        let props = try XCTUnwrap(propertiesObject(of: try XCTUnwrap(tool(named: "create_draft"))))
+        guard case .object(let format)? = props["format"], case .string(let text)? = format["description"] else {
+            return XCTFail("create_draft format description missing")
+        }
+        for part in ["transport=imap", "CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT", "#480"] {
+            XCTAssertTrue(text.contains(part), "missing \(part): \(text)")
+        }
+    }
 }

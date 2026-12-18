@@ -508,4 +508,16 @@ func XCTAssertThrowsErrorAsync<T>(
         _ = try await expression()
         XCTFail("expected error", file: file, line: line)
     } catch {}
+
+    // spec-example: message-composition / markdown is accepted with the direct write and refused without it
+    func testMarkdownIsAcceptedWithTheDirectWriteAndRefusedWithoutIt() throws {
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string("markdown"), directEnabled: true), .markdown)
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string("html"), directEnabled: true), .html)
+        XCTAssertEqual(try parseCreateDraftBodyFormat(nil, directEnabled: true), .plain)
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("markdown"), directEnabled: false)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(message, ComposeRefusal.richTextFormat(.markdown).message)
+        }
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: true))
+    }
 }

@@ -468,4 +468,62 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(DirectDraft.messageIdHash("probe@example.invalid"), 2030007984244379960)
         XCTAssertEqual(build().messageIdNoBrackets, "0E5F3C1A-1111-4222-8333-944455556666@example.org")
     }
+
+    // MARK: - Rich bodies (#477)
+
+    private func buildRich(_ body: String, _ format: BodyFormat) throws -> String {
+        let rendered = try DirectDraft.renderBody(body, format: format)
+        let m = DirectDraft.buildMessage(fromName: "Me Example", fromAddress: "me@example.org", to: ["a@example.org"],
+                                         subject: "Hello", rendered: rendered, date: date, documentUUID: doc,
+                                         messageIdLocalPart: local, boundary: boundary,
+                                         mailVersion: "16.0 (3901.200.41)",
+                                         timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
+        return text(m)
+    }
+
+    /// The content of the part of the given type, between its blank line and the next delimiter.
+    private func partContent(_ s: String, _ type: String) throws -> String {
+        let marker = "--Apple-Mail=_9685C001-8FB1-45DF-BCD1-AD7AB5F8542C"
+        let part = try XCTUnwrap(s.components(separatedBy: marker).first { $0.contains("Content-Type: text/\(type);") })
+        let afterHeaders = try XCTUnwrap(part.range(of: "\n\n"))
+        return String(part[afterHeaders.upperBound...].dropLast())   // the "\n" before the delimiter
+    }
+
+    // spec-example: message-composition / Markdown gives strong text in HTML and its words in plain text
+    func testMarkdownGivesStrongTextInHTMLAndItsWordsInPlainText() throws {
+        let s = try buildRich("**Hi** there", .markdown)
+        let html = try partContent(s, "html")
+        XCTAssertTrue(html.contains("<strong>Hi</strong> there"), html)
+        XCTAssertTrue(html.hasPrefix("<html><head></head><body dir=\"auto\""), html)
+        XCTAssertTrue(html.hasSuffix("</body></html>"), html)
+        XCTAssertEqual(try partContent(s, "plain"), "Hi there")
+        XCTAssertTrue(s.contains("Content-Type: multipart/alternative;"))
+    }
+
+    // spec-example: message-composition / HTML keeps the caller's markup and gets a plain alternative
+    func testHTMLKeepsTheCallersMarkupAndGetsAPlainAlternative() throws {
+        let s = try buildRich("<p>Hello <b>you</b></p>", .html)
+        XCTAssertEqual(try partContent(s, "html"), "<p>Hello <b>you</b></p>")
+        XCTAssertEqual(try partContent(s, "plain"), "Hello you")
+    }
+
+    // spec-example: message-composition / a plain body keeps its layout
+    func testAPlainBodyKeepsItsLayout() throws {
+        let viaRender = try buildRich("**Hi**", .plain)
+        XCTAssertEqual(viaRender, text(build(body: "**Hi**", name: "Me Example", to: ["a@example.org"])),
+                       "plain renders exactly as the plain builder")
+        XCTAssertEqual(try partContent(viaRender, "plain"), "")
+        XCTAssertTrue(try partContent(viaRender, "html").contains("**Hi**"))
+    }
+
+    func testANonASCIIRichBodyIsQuotedPrintableUTF8InBothParts() throws {
+        let s = try buildRich("**你好**", .markdown)
+        XCTAssertEqual(s.components(separatedBy: "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/").count - 1, 2, s)
+        XCTAssertFalse(s.contains("charset=us-ascii"))
+    }
+
+    func testAnImageOnlyHTMLBodyCannotBeRendered() {
+        XCTAssertThrowsError(try DirectDraft.renderBody("<img src=\"x\">", format: .html))
+        XCTAssertNoThrow(try DirectDraft.renderBody("", format: .html))
+    }
 }
