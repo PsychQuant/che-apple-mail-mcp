@@ -144,6 +144,12 @@ The expected subjects SHALL come from the server's code, never from the record: 
 - **WHEN** the guard's caveat check reads it
 - **THEN** it reports the missing subject and compares neither the caveat set nor the passed set
 
+##### Example: the page command refuses an unregistered subject
+
+- **GIVEN** a directory whose `docs/live-checks.csv` holds a row for the unregistered tool `mail.example.org` on line 3
+- **WHEN** `LiveChecksTool page` runs there
+- **THEN** it exits 1, its output names line 3 and not the tool, and `docs/live-checks.md` is not written
+
 ---
 ### Requirement: A tool whose latest result is not passed carries a caveat
 
@@ -226,7 +232,7 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 
 - **GIVEN** `scripts/release.sh`
 - **WHEN** its text is read
-- **THEN** it runs `LiveChecksTool open-issues` before the line that creates the git tag, and the branch taken when the check fails calls `die`
+- **THEN** it runs `LiveChecksTool open-issues` before the line that creates the git tag, and the branch taken when the check fails calls `die` before any `else`
 
 ##### Example: one issue under two spellings is asked once
 
@@ -237,7 +243,7 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 ---
 ### Requirement: A completed run is recorded with LiveChecksTool record
 
-`swift run LiveChecksTool record` SHALL take one `column=value` argument for each of the thirteen header columns, each exactly once (an empty value is written `column=`), and SHALL refuse any other argument. It SHALL build the row, delete every `not run` row of the row's subject when the row's `result` is not `not run`, refuse a `not run` row for a subject that already has a row (naming the lines of its rows), refuse any row whose subject is not in `MailLiveChecks.expectedSubjects` (a run or a `not run` row alike), and append the row. `MailLiveChecks.expectedSubjects` SHALL list the expected subjects, and the guard test SHALL check that it equals the route-derived expected subjects. `LiveChecksTool record` and `LiveChecksTool page` SHALL hold an exclusive lock on the `docs` directory from reading the record to writing the page, so two recordings never lose a row, and when the record is written but the page is not, it SHALL say that the record was saved and that `swift run LiveChecksTool page` regenerates the page. It SHALL write the record and regenerate `docs/live-checks.md` only when the new record has no problem; otherwise it SHALL print the problems (lines and columns, never values) and write nothing. As soon as the record is written, before the page, it SHALL print the tools every expected subject of which has a `passed` latest row, which `LiveCheckCaveat.toolsWithPassedLiveResult` must equal.
+`swift run LiveChecksTool record` SHALL take one `column=value` argument for each of the thirteen header columns, each exactly once (an empty value is written `column=`), and SHALL refuse any other argument. It SHALL build the row, delete every `not run` row of the row's subject when the row's `result` is not `not run`, refuse a `not run` row for a subject that already has a row (naming the lines of its rows), refuse any row whose subject is not in `MailLiveChecks.expectedSubjects` (a run or a `not run` row alike), and append the row. `MailLiveChecks.expectedSubjects` SHALL list the expected subjects, and the guard test SHALL check that it equals the route-derived expected subjects. `LiveChecksTool record` and `LiveChecksTool page` SHALL hold an exclusive lock on the `docs` directory from reading the record to writing the page, so two recordings never lose a row, and when the record is written but the page is not, it SHALL say that the record was saved and that `swift run LiveChecksTool page` regenerates the page. It SHALL write the record and regenerate `docs/live-checks.md` only when the new record has no problem; otherwise it SHALL print the problems (lines and columns, never values) and write nothing. As soon as the record is written, before the page, it SHALL print and flush to standard output the tools every expected subject of which has a `passed` latest row, which `LiveCheckCaveat.toolsWithPassedLiveResult` must equal.
 
 #### Scenario: A first run replaces the subject's not run row
 
@@ -277,7 +283,7 @@ A subject whose latest row is not `passed` SHALL have a tracking issue in that r
 ---
 ### Requirement: The checker compares by Unicode scalars and keeps every copy's rules
 
-The checker SHALL compare header names and subject values by their Unicode scalars, not by canonical equivalence. An `input_scale` word SHALL hold no character that Python's `str.isspace()` treats as whitespace, U+001C to U+001F included. Under a repeated shared header name, every physical copy SHALL keep its column's rules on its own: a filled copy is checked against the column's format (also when it is reported as filled in a `not run` row) and for `@` (except `evidence`) and surrounding whitespace, and an empty copy is reported when the column must be filled in the row: `when` and `result` always, `issue` unless `result` is `passed`, and the run cells unless `result` is `not run` or `unknown` (an invalid result is checked as a run). When repeated `result` copies do not agree, `issue` SHALL be required when no copy is `passed`, and the run cells when no copy is `not run` or `unknown`, each rule on its own. Column names SHALL be used in problems only when the header row has no problem and is in the project's order; otherwise columns are named by number. The project's columns `variant` and `account_type` SHALL be checked in every row where their column can be identified (its header name appears once and has no problem), by column number when the row's width or the header's order is wrong; the row's result for the `account_type` rule comes only from a unique `result` column with no problem; it is never inferred from repeated or malformed `result` columns (such a header is refused by the shared header checks), and then a filled `account_type` is checked against the account types only. Every row whose `tool` and `variant` can be identified, with a valid `variant`, and whose subject is not in `MailLiveChecks.expectedSubjects` SHALL be reported by its line as "line N: the subject is not one of the expected subjects", never by its values. The record SHALL be read from its bytes as strict UTF-8, so a byte order mark at the start is seen and reported.
+The checker SHALL compare header names and subject values by their Unicode scalars, not by canonical equivalence. An `input_scale` word SHALL hold no character that Python's `str.isspace()` treats as whitespace, U+001C to U+001F included. A row's `when` or `result` SHALL be taken from repeated copies only when every copy agrees and no copy's header has a problem of its own (a quoting problem included); otherwise nothing is inferred and the header errors refuse the record. Under a repeated shared header name, every physical copy SHALL keep its column's rules on its own: a filled copy is checked against the column's format (also when it is reported as filled in a `not run` row) and for `@` (except `evidence`) and surrounding whitespace, and an empty copy is reported when the column must be filled in the row: `when` and `result` always, `issue` unless `result` is `passed`, and the run cells unless `result` is `not run` or `unknown` (an invalid result is checked as a run). When repeated `result` copies do not agree, `issue` SHALL be required when no copy is `passed`, and the run cells when no copy is `not run` or `unknown`, each rule on its own. Column names SHALL be used in problems only when the header row has no problem and is in the project's order; otherwise columns are named by number. The project's columns `variant` and `account_type` SHALL be checked in every row where their column can be identified (its header name appears once and has no problem), by column number when the row's width or the header's order is wrong; the row's result for the `account_type` rule comes only from a unique `result` column with no problem; it is never inferred from repeated or malformed `result` columns (such a header is refused by the shared header checks), and then a filled `account_type` is checked against the account types only. Every row whose `tool` and `variant` can be identified, with a valid `variant`, and whose subject is not in `MailLiveChecks.expectedSubjects` SHALL be reported by its line as "line N: the subject is not one of the expected subjects", never by its values. The record SHALL be read from its bytes as strict UTF-8, so a byte order mark at the start is seen and reported.
 
 #### Scenario: The comparisons are exact
 
@@ -346,5 +352,11 @@ The checker SHALL compare header names and subject values by their Unicode scala
 - **GIVEN** a record whose line 3 names the tool `mail.example.org` with variant `default`
 - **WHEN** the project checker reads it, and `LiveChecksTool page` is run on it
 - **THEN** it reports "line 3: the subject is not one of the expected subjects" and no cell of that row, and the page is not written
+
+##### Example: a misquoted copy stops the inference
+
+- **GIVEN** the shared example record with a 13th header name `"wh"en`, which decodes to `when` with a quoting problem, and in the `move_email` row a 13th cell that differs from its first `when`, plus a second `move_email` / `Exchange` row at the first one's instant
+- **WHEN** the checker reads the record
+- **THEN** it reports the header's quoting problem and no tie built from the first `when` alone
 
 ---
