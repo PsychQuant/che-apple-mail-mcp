@@ -36,12 +36,14 @@ final class InstallCheckTests: XCTestCase {
 
     /// A script that records each argument list in `<name>.log` and answers like the binary.
     @discardableResult
-    private func recorder(at path: String, name: String, version: String = "6.1.0") -> String {
+    private func recorder(at path: String, name: String, version: String = "6.1.0", capable: Bool = true) -> String {
         let log = home + "/\(name).log"
         let report = PermissionReport(binaryPath: path, version: version, fda: .granted, automation: .granted,
                                       accessibility: .granted).text
+        let marker = capable ? "# \(InstallCapability.marker)" : "# no marker"
         let script = """
         #!/bin/sh
+        \(marker)
         printf '%s\\n' "$*" >> '\(log)'
         cat <<'REPORT'
         \(report)
@@ -82,7 +84,7 @@ final class InstallCheckTests: XCTestCase {
     }
 
     private func check(selfPath: String = "/nonexistent/CheAppleMailMCP") -> InstallCheck.Result {
-        InstallCheck.check(home: home, selfPath: selfPath, selfReport: {
+        InstallCheck.check(home: home, selfPath: selfPath, selfIdentity: nil, selfReport: {
             PermissionReport(binaryPath: selfPath, version: "x", fda: .granted, automation: .granted, accessibility: .granted)
         })
     }
@@ -99,20 +101,20 @@ final class InstallCheckTests: XCTestCase {
 
     // MARK: classification
 
-    // spec-example: permission-check / An old binary is reported as needing an update
-    func testAnOldBinaryIsReportedAsNeedingAnUpdate() {
-        let run = SupervisedRun(outcome: .exited(0), stdout: Data("6.0.0\n".utf8), stderr: Data())
-        XCTAssertEqual(InstallCheck.classify(run), .needsUpdate(version: "6.0.0"))
-    }
-
     // spec-example: permission-check / A new binary's report is read
     func testANewBinarysReportIsRead() {
         let text = PermissionReport(binaryPath: "/x", version: "6.1.0", fda: .granted, automation: .granted,
                                     accessibility: .granted).text
         let run = SupervisedRun(outcome: .exited(0), stdout: Data(text.utf8), stderr: Data())
-        guard case .report(let grants, let paths) = InstallCheck.classify(run) else { return XCTFail("not a report") }
+        guard case .report(let version, let grants, let paths) = InstallCheck.classify(run) else { return XCTFail("not a report") }
+        XCTAssertEqual(version, "6.1.0")
         XCTAssertEqual(grants.map(\.state), ["granted", "granted", "granted"])
         XCTAssertEqual(paths.map(\.availability), ["available", "available", "available"])
+    }
+
+    func testABareVersionFromAnInstallWithTheMarkerIsAFailedRun() {
+        let run = SupervisedRun(outcome: .exited(0), stdout: Data("6.0.0\n".utf8), stderr: Data())
+        guard case .failed = InstallCheck.classify(run) else { return XCTFail("a bare version was accepted") }
     }
 
     func testEveryPairThePermissionReportPrintsIsAccepted() {
@@ -130,22 +132,60 @@ final class InstallCheckTests: XCTestCase {
         }
     }
 
+    private func report(_ edit: (String) -> String) -> InstallCheck.Classification {
+        let text = edit(PermissionReport(binaryPath: "/x", version: "6.1.0", fda: .granted, automation: .granted,
+                                         accessibility: .denied).text)
+        return InstallCheck.classify(SupervisedRun(outcome: .exited(0), stdout: Data(text.utf8), stderr: Data()))
+    }
+
     // spec-example: permission-check / A contradictory pair is a failed run
     func testAContradictoryPairIsAFailedRun() {
-        let text = PermissionReport(binaryPath: "/x", version: "6.1.0", fda: .granted, automation: .granted,
-                                    accessibility: .granted).text
-            .replacingOccurrences(of: "Accessibility: granted [granted]", with: "Accessibility: granted [denied]")
-        let run = SupervisedRun(outcome: .exited(0), stdout: Data(text.utf8), stderr: Data())
-        guard case .failed = InstallCheck.classify(run) else { return XCTFail("accepted a contradictory pair") }
+        let classification = report { $0.replacingOccurrences(of: "Accessibility: not granted [denied]",
+                                                               with: "Accessibility: granted [denied]") }
+        guard case .failed = classification else { return XCTFail("accepted a contradictory pair") }
+    }
+
+    // spec-example: permission-check / A path that the grants cannot give is a failed run
+    func testAPathThatTheGrantsCannotGiveIsAFailedRun() {
+        guard case .report = report({ $0 }) else { return XCTFail("the unedited report was refused") }
+        let gui = report { text in
+            text.split(separator: "\n", omittingEmptySubsequences: false).map {
+                $0.hasPrefix("  GUI compose: ") ? "  GUI compose: available" : String($0)
+            }.joined(separator: "\n")
+        }
+        guard case .failed = gui else { return XCTFail("accepted GUI compose available with Accessibility denied") }
+        let mailto = report { text in
+            text.split(separator: "\n", omittingEmptySubsequences: false).map {
+                $0.hasPrefix("  open_mailto: ") ? "  open_mailto: not available — x" : String($0)
+            }.joined(separator: "\n")
+        }
+        guard case .failed = mailto else { return XCTFail("accepted open_mailto not available") }
+    }
+
+    func testUnknownAutomationCodesMustBeCanonical() {
+        XCTAssertEqual(InstallCheck.automationState("unknown -50"), .unknown(-50))
+        for code in ["unknown -0", "unknown 000", "unknown +5", "unknown  5", "unknown 99999999999"] {
+            XCTAssertNil(InstallCheck.automationState(code), code)
+        }
     }
 
     func testVersionsThatAreNotPlainAreNotOldReleases() {
-        for text in ["6.1.0\n", "6.01.0\n", "6.0.0-rc.1\n", "6.0.0 \n", "6.0.0\n\n", "v6.0.0\n"] {
-            let run = SupervisedRun(outcome: .exited(0), stdout: Data(text.utf8), stderr: Data())
-            if case .needsUpdate = InstallCheck.classify(run) { XCTFail("\(text.debugDescription) read as an old release") }
+        for text in ["6.01.0", "6.0.0-rc.1", "6.0.0 ", "v6.0.0", "6.0"] {
+            XCTAssertNil(InstallCheck.plainVersion(text), text)
         }
-        let withStderr = SupervisedRun(outcome: .exited(0), stdout: Data("6.0.0\n".utf8), stderr: Data("x".utf8))
-        if case .needsUpdate = InstallCheck.classify(withStderr) { XCTFail("stderr ignored") }
+    }
+
+    // spec-example: permission-check / A declared version is parsed strictly
+    func testADeclaredVersionIsParsedStrictly() {
+        XCTAssertEqual(DeclaredVersion.manifest("6.0.1"), "6.0.1")
+        for value in ["v6.0.1", "6.0.1\n", " 6.0.1", "6.0. 1", "6.01.0"] {
+            XCTAssertNil(DeclaredVersion.manifest(value), value)
+        }
+        XCTAssertEqual(DeclaredVersion.sidecar("  v6.0.1\r\n"), "6.0.1")
+        XCTAssertEqual(DeclaredVersion.sidecar("6.0.1\n"), "6.0.1")
+        for text in ["6.0. 1", "6.0.\n1", "vv6.0.1", "6.0.1 x"] {
+            XCTAssertNil(DeclaredVersion.sidecar(text), text)
+        }
     }
 
     // MARK: locating
@@ -210,29 +250,30 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertEqual(result.installs.first?.grants?.count, 3)
     }
 
-    // spec-example: permission-check / An install declaring 6.0.0 is not run
-    func testAnInstallDeclaring600IsNotRun() {
-        let log = codeInstall(declared: "6.0.0")
+    // spec-example: permission-check / A newer declaration beside a binary without the marker is not run
+    func testANewerDeclarationBesideABinaryWithoutTheMarkerIsNotRun() {
+        let folder = extensionFolder(version: "6.0.1")
+        let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop", capable: false)
         let result = check()
         XCTAssertEqual(calls(log), [])
         XCTAssertEqual(result.installs.first?.status, "needs-update")
-        XCTAssertEqual(result.installs.first?.version, "6.0.0")
+        XCTAssertEqual(result.installs.first?.version, "6.0.1")
     }
 
-    // spec-example: permission-check / An install without a declared version is not run
-    func testAnInstallWithoutADeclaredVersionIsNotRun() {
+    // spec-example: permission-check / A binary with the marker is run whatever it declares
+    func testABinaryWithTheMarkerIsRunWhateverItDeclares() {
         let folder = extensionFolder(version: nil)
         let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
         let result = check()
-        XCTAssertEqual(calls(log), [])
-        XCTAssertEqual(result.installs.first?.status, "not-run")
+        XCTAssertEqual(calls(log), ["--version --print-tcc-path"])
+        XCTAssertEqual(result.installs.first?.status, "checked")
+        XCTAssertEqual(result.installs.first?.version, "6.1.0")
     }
 
-    func testAnOldExtensionManifestVersionIsNotRun() {
-        let folder = extensionFolder(version: "1.0.0")
-        let log = recorder(at: folder + "/server/CheAppleMailMCP", name: "desktop")
-        XCTAssertEqual(check().installs.first?.status, "needs-update")
-        XCTAssertEqual(calls(log), [])
+    func testTheMarkerIsFoundAcrossAReadBoundary() {
+        let needle = Array(InstallCapability.marker.utf8)
+        XCTAssertTrue(InstallCapability.contains(Array("xx".utf8) + needle + Array("yy".utf8), needle))
+        XCTAssertFalse(InstallCapability.contains(Array(needle.dropLast()), needle))
     }
 
     // MARK: identity
@@ -310,8 +351,50 @@ final class InstallCheckTests: XCTestCase {
     func testOutputPast64KiBIsCut() {
         write("#!/bin/sh\n/usr/bin/head -c 81920 /dev/zero | /usr/bin/tr '\\000' x\n", to: home + "/loud")
         let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
-        XCTAssertLessThanOrEqual(run.stdout.count, 65_536)
+        XCTAssertEqual(run.stdout.count, 65_536)
         XCTAssertNotEqual(run.outcome, .exited(0))
+        if case .spawnFailed = run.outcome { XCTFail("the binary was not started") }
+    }
+
+    // spec-example: permission-check / A stricter inherited limit is kept
+    func testAStricterInheritedLimitIsKept() {
+        write("#!/bin/sh\n/usr/bin/head -c 8192 /dev/zero | /usr/bin/tr '\\000' x\n", to: home + "/loud")
+        var previous = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &previous), 0)
+        var strict = previous
+        strict.rlim_cur = 1024
+        XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &strict), 0)
+        let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
+        XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &previous), 0)
+        XCTAssertEqual(run.stdout.count, 1024)
+        var after = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &after), 0)
+        XCTAssertEqual(after.rlim_cur, previous.rlim_cur)
+    }
+
+    // spec-example: permission-check / A precheck that outlives the deadline starts nothing
+    func testAPrecheckThatOutlivesTheDeadlineStartsNothing() {
+        let log = recorder(at: home + "/slow-check", name: "slow")
+        let started = InstallSupervisor.spawnCount
+        let run = InstallSupervisor.run(path: home + "/slow-check", arguments: [], timeout: 0.2,
+                                        precheck: { usleep(400_000); return true })
+        XCTAssertEqual(run.outcome, .timedOut)
+        XCTAssertEqual(InstallSupervisor.spawnCount, started, "a child was started after the deadline")
+        XCTAssertEqual(calls(log), [])
+    }
+
+    // spec-example: permission-check / The capture leaves nothing on disk
+    func testTheCaptureLeavesNothingOnDisk() throws {
+        guard case .success(let base) = resolvedPath(NSTemporaryDirectory()) else { return XCTFail("no temp folder") }
+        func captures() -> Set<String> {
+            Set(((try? FileManager.default.contentsOfDirectory(atPath: base)) ?? []).filter { $0.hasPrefix("check-installs.") })
+        }
+        let before = captures()
+        write("#!/bin/sh\necho out\necho err >&2\n", to: home + "/talker")
+        let run = InstallSupervisor.run(path: home + "/talker", arguments: [], timeout: 10, precheck: { true })
+        XCTAssertEqual(String(decoding: run.stdout, as: UTF8.self), "out\n")
+        XCTAssertEqual(String(decoding: run.stderr, as: UTF8.self), "err\n")
+        XCTAssertEqual(captures().subtracting(before), [])
     }
 
     func testStandardInputIsClosed() {
@@ -371,7 +454,7 @@ final class InstallCheckTests: XCTestCase {
     // spec-example: permission-check / Line separators are escaped in the JSON
     func testLineSeparatorsAreEscapedInTheJSON() {
         let result = InstallCheck.Result(
-            checkedBy: "a\nb", checkerVersion: "x",
+            capability: InstallCapability.marker, checkedBy: "a\nb", checkerVersion: "x",
             installs: [InstallCheck.InstallResult(install: "claude-code", extensionName: nil, binary: nil,
                                                   status: "run-failed", reason: "x\u{85}y\u{2028}z\u{2029}w\u{7F}v\u{90}",
                                                   version: nil, ranInProcess: false, grants: nil, paths: nil)],
@@ -384,11 +467,29 @@ final class InstallCheckTests: XCTestCase {
         XCTAssertNotNil(try? JSONSerialization.jsonObject(with: Data(text.utf8)))
     }
 
+    // spec-example: permission-check / A replaced running binary is reported as changed
+    func testAReplacedRunningBinaryIsReportedAsChanged() {
+        let path = home + "/bin/CheAppleMailMCP"
+        recorder(at: path, name: "old")
+        let started = try? FileIdentity.read(path).get()
+        XCTAssertNotNil(started)
+        let log = recorder(at: home + "/new", name: "new")
+        XCTAssertEqual(rename(home + "/new", path), 0)
+        let result = InstallCheck.check(home: home, selfPath: path, selfIdentity: started, selfReport: {
+            XCTFail("the old image reported for the new file")
+            return PermissionReport(binaryPath: path, version: "x", fda: .granted, automation: .granted, accessibility: .granted)
+        })
+        XCTAssertEqual(calls(log), [])
+        XCTAssertEqual(result.installs.first?.status, "changed")
+        XCTAssertEqual(result.installs.first?.ranInProcess, false)
+    }
+
     // spec-example: permission-check / The running binary reports itself in process
     func testTheRunningBinaryReportsItselfInProcess() {
         let path = home + "/bin/CheAppleMailMCP"
         let log = recorder(at: path, name: "self")
-        let result = InstallCheck.check(home: home, selfPath: path, selfReport: {
+        let result = InstallCheck.check(home: home, selfPath: path,
+                                        selfIdentity: try? FileIdentity.read(path).get(), selfReport: {
             PermissionReport(binaryPath: path, version: "x", fda: .denied, automation: .granted, accessibility: .granted)
         }, runOther: { _, _ in
             XCTFail("the running binary was spawned")
@@ -421,7 +522,8 @@ final class InstallCheckSignalTests: XCTestCase {
         try Data(#"{"name":"che-apple-mail-mcp","version":"6.0.1"}"#.utf8).write(to: URL(fileURLWithPath: folder + "/manifest.json"))
         let pidFile = home + "/helper.pid"
         let stub = folder + "/server/CheAppleMailMCP"
-        try Data("#!/bin/sh\nsleep 60 &\necho $! > '\(pidFile)'\nsleep 60\n".utf8).write(to: URL(fileURLWithPath: stub))
+        try Data("#!/bin/sh\n# \(InstallCapability.marker)\nsleep 60 &\necho $! > '\(pidFile)'\nsleep 60\n".utf8)
+            .write(to: URL(fileURLWithPath: stub))
         chmod(stub, 0o755)
 
         let process = Process()

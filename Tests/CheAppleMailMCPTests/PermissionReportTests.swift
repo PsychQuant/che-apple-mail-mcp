@@ -49,10 +49,12 @@ final class PermissionReportTests: XCTestCase {
         XCTAssertEqual(r.availability(of: .guiCompose), .available)
         XCTAssertEqual(r.availability(of: .openMailto), .available)
         let text = r.text
-        XCTAssertTrue(line(text, startingWith: "Direct-write draft").contains("available"))
-        XCTAssertFalse(line(text, startingWith: "Direct-write draft").contains("not available"))
-        XCTAssertFalse(line(text, startingWith: "GUI compose").contains("not available"))
-        XCTAssertTrue(line(text, startingWith: "open_mailto").contains("available"))
+        XCTAssertEqual(line(text, startingWith: "Direct-write draft").trimmingCharacters(in: .whitespaces),
+                       "Direct-write draft: available")
+        XCTAssertEqual(line(text, startingWith: "GUI compose").trimmingCharacters(in: .whitespaces),
+                       "GUI compose: available")
+        XCTAssertEqual(line(text, startingWith: "open_mailto").trimmingCharacters(in: .whitespaces),
+                       "open_mailto: available — needs no permission")
     }
 
     // spec-example: permission-check / Accessibility denied

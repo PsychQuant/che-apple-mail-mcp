@@ -36,10 +36,12 @@ case .server:
         exit(2)
     }
 case .checkInstalls:
-    // #817: other installs run under a supervisor; INT/TERM/HUP kill the supervised group.
+    // #817: the identity of this binary's file is read first, so a file replaced while the check runs is
+    // not reported with this image's readings. Other installs run under a supervisor whose signal
+    // handlers kill the supervised group (InstallSupervisor.handledSignals).
+    let startIdentity = InstallCheck.runningFileIdentity()
     InstallSupervisor.installSignalHandlers()
-    print(InstallCheck.json(InstallCheck.live()))
-    InstallSupervisor.exitIfCancelled()
+    print(InstallCheck.json(InstallCheck.live(selfIdentity: startIdentity)))
 case .printTCCPath:
     // #817: status only — no prompt, no settings pane, Mail is not launched.
     print(PermissionReport.live().text)

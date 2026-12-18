@@ -13,8 +13,9 @@ struct InstallCandidate: Equatable {
     let extensionName: String?
     let path: String
     let identity: FileIdentity
-    /// The version the install declares without running it: the Claude Desktop manifest's `version`, or
-    /// the Claude Code wrapper's `.CheAppleMailMCP.version` file. Nil when there is none or it is unreadable.
+    /// The version the install declares without running it (the Claude Desktop manifest's `version`, or the
+    /// Claude Code wrapper's `.CheAppleMailMCP.version` file), parsed by `DeclaredVersion`; nil when there is
+    /// none or it is not a plain version. Shown only: whether an install is run depends on `InstallCapability`.
     let declaredVersion: String?
 }
 
@@ -69,8 +70,7 @@ struct InstallLocator {
                 return [.refused(kind: .claudeCode, extensionName: nil, status: "binary-missing",
                                  reason: "~/bin/\(Self.binaryName) is not an executable regular file")]
             }
-            let declared = readSmallText(binReal + "/." + Self.binaryName + ".version", limit: 64)
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            let declared = DeclaredVersion.sidecar(readSmallText(binReal + "/." + Self.binaryName + ".version", limit: 64))
             return [.candidate(InstallCandidate(kind: .claudeCode, extensionName: nil, path: path, identity: identity,
                                                 declaredVersion: declared))]
         }
@@ -112,7 +112,12 @@ struct InstallLocator {
             return .searchFailure(place: "the extension entry \(name)", reason: "cannot be resolved: \(errnoDescription(code))")
         }
         var folderInfo = stat()
-        guard stat(folder, &folderInfo) == 0, folderInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
+        guard stat(folder, &folderInfo) == 0 else {
+            let code = errno
+            if code == ENOENT { return nil }
+            return .searchFailure(place: "the extension entry \(name)", reason: "cannot be read: \(errnoDescription(code))")
+        }
+        guard folderInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
         guard parent(of: folder) == root else {
             return .refused(kind: .claudeDesktop, extensionName: name, status: "not-run",
                             reason: "the extension folder resolves outside the extensions folder")
@@ -124,7 +129,7 @@ struct InstallLocator {
             return .searchFailure(place: "the extension entry \(name)", reason: "manifest.json cannot be read: \(errnoDescription(code))")
         case .success(let manifest):
             guard manifest.name == Self.extensionName else { return nil }
-            declared = manifest.version
+            declared = DeclaredVersion.manifest(manifest.version)
         }
         let binaryPath = folder + "/server/" + Self.binaryName
         let binary: String
@@ -220,10 +225,16 @@ struct InstallLocator {
         defer { close(fd) }
         var info = stat()
         guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return nil }
+        var bytes: [UInt8] = []
         var buffer = [UInt8](repeating: 0, count: limit + 1)
-        let count = Darwin.read(fd, &buffer, buffer.count)
-        guard count >= 0, count <= limit else { return nil }
-        return String(decoding: buffer[0..<count], as: UTF8.self)
+        while bytes.count <= limit {
+            let count = Darwin.read(fd, &buffer, buffer.count)
+            if count < 0 { if errno == EINTR { continue }; return nil }
+            if count == 0 { break }
+            bytes.append(contentsOf: buffer[0..<count])
+        }
+        guard bytes.count <= limit else { return nil }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 

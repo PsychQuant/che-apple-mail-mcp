@@ -20,8 +20,7 @@ enum InstallCheck {
     }
 
     enum Classification: Equatable {
-        case needsUpdate(version: String)
-        case report(grants: [GrantValue], paths: [PathValue])
+        case report(version: String, grants: [GrantValue], paths: [PathValue])
         case failed(reason: String)
     }
 
@@ -43,6 +42,9 @@ enum InstallCheck {
     }
 
     struct Result: Codable, Equatable {
+        /// The capability marker this binary looks for in the other installs; printing it also keeps it in
+        /// the binary.
+        let capability: String
         let checkedBy: String
         let checkerVersion: String
         let installs: [InstallResult]
@@ -58,9 +60,10 @@ enum InstallCheck {
 
     // MARK: Running
 
-    /// Checks the installs under `home`. `selfPath` is the resolved path of the running binary;
-    /// `selfReport` gives its own report in process; `runOther` runs another install.
-    static func check(home: String, selfPath: String, selfReport: () -> PermissionReport,
+    /// Checks the installs under `home`. `selfPath` is the resolved path of the running binary and
+    /// `selfIdentity` the identity of the file there when the check started (nil when it could not be
+    /// read); `selfReport` gives its own report in process; `runOther` runs another install.
+    static func check(home: String, selfPath: String, selfIdentity: FileIdentity?, selfReport: () -> PermissionReport,
                       runOther: (InstallCandidate, InstallLocator) -> SupervisedRun = runSupervised) -> Result {
         let locator = InstallLocator(home: home)
         var installs: [InstallResult] = []
@@ -74,10 +77,10 @@ enum InstallCheck {
                                               reason: reason, version: nil, ranInProcess: false, grants: nil, paths: nil))
             case .candidate(let candidate):
                 installs.append(result(for: candidate, locator: locator, selfPath: selfPath,
-                                       selfReport: selfReport, runOther: runOther))
+                                       selfIdentity: selfIdentity, selfReport: selfReport, runOther: runOther))
             }
         }
-        return Result(checkedBy: selfPath, checkerVersion: AppVersion.current, installs: installs,
+        return Result(capability: InstallCapability.marker, checkedBy: selfPath, checkerVersion: AppVersion.current, installs: installs,
                       searchFailures: failures, note: note)
     }
 
@@ -87,7 +90,7 @@ enum InstallCheck {
     }
 
     private static func result(for candidate: InstallCandidate, locator: InstallLocator, selfPath: String,
-                               selfReport: () -> PermissionReport,
+                               selfIdentity: FileIdentity?, selfReport: () -> PermissionReport,
                                runOther: (InstallCandidate, InstallLocator) -> SupervisedRun) -> InstallResult {
         func make(_ status: String, reason: String? = nil, version: String? = nil, inProcess: Bool = false,
                   grants: [GrantValue]? = nil, paths: [PathValue]? = nil) -> InstallResult {
@@ -96,33 +99,39 @@ enum InstallCheck {
                           ranInProcess: inProcess, grants: grants, paths: paths)
         }
         if candidate.path == selfPath {
+            // The running image is the file this check started from only when the identity read then is
+            // the one found now; otherwise the file was replaced, and the image's readings are not its.
+            guard let selfIdentity, selfIdentity == candidate.identity else {
+                return make("changed", reason: "the file at this path is not the one this check started from; "
+                            + "run the check again", version: candidate.declaredVersion)
+            }
             let report = selfReport()
             return make("checked", version: AppVersion.current, inProcess: true,
                         grants: grants(of: report), paths: paths(of: report))
         }
-        // Only a binary whose release says it knows --print-tcc-path is run: an older one could start
-        // the stdio server instead (releases before 2.27.0 have no --version).
-        // The wrapper's sidecar holds the release tag, which may carry a leading "v".
-        let declaredText = candidate.declaredVersion.map { $0.hasPrefix("v") ? String($0.dropFirst()) : $0 }
-        guard let declared = declaredText, let version = plainVersion(declared) else {
-            return make("not-run", reason: "the install declares no readable version (manifest.json `version` "
-                        + "or ~/bin/.CheAppleMailMCP.version), so it is not run")
-        }
-        if version.numbers.lexicographicallyPrecedes([6, 0, 1]) {
-            return make("needs-update", reason: "the install declares \(version.text); releases up to 6.0.0 do not "
-                        + "know --print-tcc-path, so it is not run", version: version.text)
+        // Only an executable that carries the capability marker is run. A declared version is not proof:
+        // the binary and its declaration are replaced separately, and a release that predates the flags may
+        // start the stdio server (releases from 2.1.0 to 6.0.0 also ask Mail to check for mail).
+        switch InstallCapability.evidence(at: candidate.path, expected: candidate.identity) {
+        case .notSupported:
+            return make("needs-update", reason: "the binary does not have --check-installs, so it is not run",
+                        version: candidate.declaredVersion)
+        case .unreadable(let why):
+            return make("not-run", reason: "the binary could not be checked for --check-installs (\(why)), "
+                        + "so it is not run", version: candidate.declaredVersion)
+        case .supported:
+            break
         }
         let run = runOther(candidate, locator)
         if run.outcome == .changed {
-            return make("changed", reason: "the binary changed after it was found; run the check again")
+            return make("changed", reason: "the binary changed after it was found; run the check again",
+                        version: candidate.declaredVersion)
         }
         switch classify(run) {
-        case .needsUpdate(let version):
-            return make("needs-update", reason: "releases up to 6.0.0 do not know --print-tcc-path", version: version)
-        case .report(let grants, let paths):
-            return make("checked", version: version.text, grants: grants, paths: paths)
+        case .report(let version, let grants, let paths):
+            return make("checked", version: version, grants: grants, paths: paths)
         case .failed(let reason):
-            return make("run-failed", reason: reason)
+            return make("run-failed", reason: reason, version: candidate.declaredVersion)
         }
     }
 
@@ -134,20 +143,18 @@ enum InstallCheck {
         case .signaled(let number): return .failed(reason: "ended by signal \(number)")
         case .spawnFailed(let why): return .failed(reason: "could not start: \(why)")
         case .changed: return .failed(reason: "the binary changed")
+        case .lost(let why): return .failed(reason: why)
         case .exited(let code) where code != 0: return .failed(reason: "exited \(code)")
         case .exited: break
         }
         let stdout = String(decoding: run.stdout, as: UTF8.self)
-        if run.stderr.isEmpty, run.stdout.count <= 32, let version = plainVersion(stdout) {
-            if version.numbers.lexicographicallyPrecedes([6, 0, 1]) {
-                return .needsUpdate(version: version.text)
-            }
+        if let version = plainVersion(stdout) {
             return .failed(reason: "printed only its version \(version.text)")
         }
-        guard let (grants, paths) = parseReport(stdout) else {
-            return .failed(reason: "the report is incomplete or has an unexpected value")
+        guard let (version, grants, paths) = parseReport(stdout) else {
+            return .failed(reason: "the report is incomplete or has a value the report cannot produce")
         }
-        return .report(grants: grants, paths: paths)
+        return .report(version: version, grants: grants, paths: paths)
     }
 
     /// A whole output that is one line holding a plain `x.y.z` without leading zeros.
@@ -167,46 +174,45 @@ enum InstallCheck {
 
     // MARK: Parsing a report
 
-    /// The `state [code]` pairs `PermissionReport` can print for each grant, from its own decision table.
-    static let allowedPairs: [String: Set<String>] = {
-        func pairs(_ reports: [PermissionReport], _ grant: PermissionReport.Grant) -> Set<String> {
-            Set(reports.map { "\($0.state(grant).word) [\($0.code(grant))]" })
-        }
-        func report(fda: FDAStatus.Probe = .granted, automation: AutomationStatus.State = .granted,
-                    accessibility: AccessibilityStatus.Probe = .granted) -> PermissionReport {
-            PermissionReport(binaryPath: "", version: "", fda: fda, automation: automation, accessibility: accessibility)
-        }
-        return [
-            PermissionReport.Grant.fullDiskAccess.name: pairs(
-                [FDAStatus.Probe.granted, .denied, .noMailData, .undetermined].map { report(fda: $0) }, .fullDiskAccess),
-            PermissionReport.Grant.automation.name: pairs(
-                [AutomationStatus.State.granted, .denied, .notDetermined, .targetNotRunning].map { report(automation: $0) },
-                .automation),
-            PermissionReport.Grant.accessibility.name: pairs(
-                [AccessibilityStatus.Probe.granted, .denied, .unsupported].map { report(accessibility: $0) }, .accessibility),
-        ]
-    }()
-
     static let availabilities: Set<String> = ["available", "not available", "cannot tell"]
 
-    private static func isAllowed(_ pair: String, for grant: String) -> Bool {
-        if allowedPairs[grant]?.contains(pair) == true { return true }
-        // Automation's unknown status carries its number: `cannot tell [unknown -50]`.
-        guard grant == PermissionReport.Grant.automation.name,
-              pair.hasPrefix("cannot tell [unknown "), pair.hasSuffix("]") else { return false }
-        let number = pair.dropFirst("cannot tell [unknown ".count).dropLast()
-        let digits = number.hasPrefix("-") ? number.dropFirst() : number
-        return !digits.isEmpty && digits.count <= 11 && digits.utf8.allSatisfy { $0 >= 48 && $0 <= 57 }
+    /// The probe result whose code is `code`, for each grant; nil for a code `PermissionReport` cannot print.
+    static func fdaProbe(_ code: String) -> FDAStatus.Probe? {
+        [FDAStatus.Probe.granted, .denied, .noMailData, .undetermined].first { probeReport(fda: $0).code(.fullDiskAccess) == code }
     }
 
-    /// Each grant once under `Grants:` with an allowed pair, each path once under `Compose paths:`.
-    static func parseReport(_ text: String) -> ([GrantValue], [PathValue])? {
+    static func automationState(_ code: String) -> AutomationStatus.State? {
+        if let known = [AutomationStatus.State.granted, .denied, .notDetermined, .targetNotRunning]
+            .first(where: { probeReport(automation: $0).code(.automation) == code }) { return known }
+        guard code.hasPrefix("unknown "), let status = OSStatus(code.dropFirst("unknown ".count)) else { return nil }
+        let state = AutomationStatus.State.unknown(status)
+        return probeReport(automation: state).code(.automation) == code ? state : nil
+    }
+
+    static func accessibilityProbe(_ code: String) -> AccessibilityStatus.Probe? {
+        [AccessibilityStatus.Probe.granted, .denied, .unsupported].first { probeReport(accessibility: $0).code(.accessibility) == code }
+    }
+
+    private static func probeReport(fda: FDAStatus.Probe = .granted, automation: AutomationStatus.State = .granted,
+                                    accessibility: AccessibilityStatus.Probe = .granted) -> PermissionReport {
+        PermissionReport(binaryPath: "", version: "", fda: fda, automation: automation, accessibility: accessibility)
+    }
+
+    /// The report's version (from its first line), and each grant once under `Grants:` and each path once
+    /// under `Compose paths:`. The codes are turned back into probe results, and the states and paths must
+    /// be exactly the ones `PermissionReport` prints for those results; anything else is not a report.
+    static func parseReport(_ text: String) -> (String, [GrantValue], [PathValue])? {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        let prefix = "CheAppleMailMCP "
+        let suffix = " — permission check (--print-tcc-path)"
+        guard let first = lines.first, first.hasPrefix(prefix), first.hasSuffix(suffix),
+              let version = plainVersion(String(first.dropFirst(prefix.count).dropLast(suffix.count))) else { return nil }
         let grantNames = PermissionReport.Grant.allCases.map(\.name)
         let pathNames = PermissionReport.ComposePath.allCases.map(\.label)
         var section = ""
-        var grants: [String: GrantValue] = [:]
-        var paths: [String: PathValue] = [:]
-        for line in text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init) {
+        var grants: [String: (state: String, code: String)] = [:]
+        var paths: [String: String] = [:]
+        for line in lines.dropFirst() {
             if line == "Grants:" { section = "grants"; continue }
             if line == "Compose paths:" { section = "paths"; continue }
             for name in grantNames where line.hasPrefix("  \(name): ") {
@@ -214,20 +220,27 @@ enum InstallCheck {
                 let rest = String(line.dropFirst("  \(name): ".count))
                 guard let dash = rest.range(of: " — ") else { return nil }
                 let pair = String(rest[..<dash.lowerBound])
-                guard isAllowed(pair, for: name), let open = pair.firstIndex(of: "[") else { return nil }
-                grants[name] = GrantValue(name: name, state: String(pair[..<open].dropLast()),
-                                          code: String(pair[pair.index(after: open)...].dropLast()))
+                guard pair.hasSuffix("]"), let open = pair.range(of: " [") else { return nil }
+                grants[name] = (String(pair[..<open.lowerBound]), String(pair[open.upperBound...].dropLast()))
             }
             for name in pathNames where line.hasPrefix("  \(name): ") {
                 guard section == "paths", paths[name] == nil else { return nil }
                 let rest = String(line.dropFirst("  \(name): ".count))
                 let value = rest.range(of: " — ").map { String(rest[..<$0.lowerBound]) } ?? rest
                 guard availabilities.contains(value) else { return nil }
-                paths[name] = PathValue(name: name, availability: value)
+                paths[name] = value
             }
         }
-        guard grants.count == grantNames.count, paths.count == pathNames.count else { return nil }
-        return (grantNames.compactMap { grants[$0] }, pathNames.compactMap { paths[$0] })
+        guard let fda = grants[PermissionReport.Grant.fullDiskAccess.name].flatMap({ fdaProbe($0.code) }),
+              let automation = grants[PermissionReport.Grant.automation.name].flatMap({ automationState($0.code) }),
+              let accessibility = grants[PermissionReport.Grant.accessibility.name].flatMap({ accessibilityProbe($0.code) })
+        else { return nil }
+        let expected = probeReport(fda: fda, automation: automation, accessibility: accessibility)
+        let expectedGrants = Self.grants(of: expected)
+        let expectedPaths = Self.paths(of: expected)
+        for grant in expectedGrants where grants[grant.name]?.state != grant.state { return nil }
+        for path in expectedPaths where paths[path.name] != path.availability { return nil }
+        return (version.text, expectedGrants, expectedPaths)
     }
 
     static func grants(of report: PermissionReport) -> [GrantValue] {
@@ -267,8 +280,14 @@ enum InstallCheck {
     }
 
     /// The live check: this process's own resolved path and report.
-    static func live() -> Result {
+    /// The identity of the running binary's file, read as early as the check can (nil when it cannot).
+    static func runningFileIdentity() -> FileIdentity? {
+        try? FileIdentity.read(FullDiskAccessHelp.binaryPath()).get()
+    }
+
+    static func live(selfIdentity: FileIdentity?) -> Result {
         let me = FullDiskAccessHelp.binaryPath()
-        return check(home: NSHomeDirectory(), selfPath: me, selfReport: { PermissionReport.live() })
+        return check(home: NSHomeDirectory(), selfPath: me, selfIdentity: selfIdentity,
+                     selfReport: { PermissionReport.live() })
     }
 }

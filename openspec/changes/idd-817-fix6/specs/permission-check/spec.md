@@ -1,0 +1,238 @@
+## MODIFIED Requirements
+
+### Requirement: The binary checks every install with --check-installs
+
+The binary SHALL accept the flag `--check-installs`, which SHALL take precedence over every other onboarding flag (`--print-tcc-path`, `--setup`, `--check-fda`, `--version`); the direct-transport commands keep their exact-argument rules. It SHALL print one JSON object and exit 0.
+
+The Claude Code install is `CheAppleMailMCP` in the resolved `~/bin` folder; it SHALL be checked with `lstat`, SHALL NOT be a symbolic link, and SHALL be a regular executable file. A Claude Desktop install is an entry of `~/Library/Application Support/Claude/Claude Extensions/`, read with an error-checked directory read, whose name ends with `.che-apple-mail-mcp`, whose resolved path is a directory directly under the resolved extensions folder, whose `manifest.json`, opened without blocking, is a regular file of at most 1 MB that parses as JSON with a `name` exactly equal to `che-apple-mail-mcp`, and whose `server/CheAppleMailMCP` resolves to a regular executable file inside that folder. An entry that does not meet the name or manifest rules SHALL be skipped. A missing `~/bin`, extensions folder or entry SHALL count as absent; any other error reaching or reading them SHALL be reported as a search failure, and the check SHALL go on with the other entries and installs.
+
+For each install the identity (device, inode, size, and modification and change times as seconds and nanoseconds) SHALL be read with `lstat` when it is resolved; a failed read SHALL make the install an error, never a match. Immediately before running an install the binary SHALL resolve it again and SHALL run it only when the path and identity are the ones first read; otherwise it SHALL report that the binary changed. The window between that check and the spawn is not closed: macOS cannot start an open file descriptor.
+
+Whether another install is run SHALL depend only on evidence read from its executable: the binary SHALL open the file without following a final symbolic link and without blocking, check with `fstat` that it is the file whose identity was read, and run it only when the file, at most 512 MB, contains the capability marker `che-apple-mail-mcp/check-installs/1`, which every binary that has `--check-installs` compiles in and prints in its JSON. A file without the marker SHALL NOT be run and SHALL be reported as needing an update; a file that cannot be read or is not the one resolved SHALL NOT be run and SHALL be reported as not run. A declared version (the Claude Desktop manifest's `version`, or the wrapper's `.CheAppleMailMCP.version`) is not evidence, because the wrapper replaces the binary and that file separately; it SHALL only be shown, and only when it is a plain version `x.y.z`: the manifest's value exactly, the sidecar's after trimming leading and trailing ASCII whitespace and dropping one leading `v`, the whole sidecar read (at most 64 bytes).
+
+The running binary SHALL report itself in process only when the identity of its file, read when the check starts, is the identity found for the install at the same path; otherwise the install SHALL be reported as changed. Every other install SHALL be run once as `<binary> --version --print-tcc-path` through a supervisor that starts it with `posix_spawn` in a new process group, standard input from `/dev/null`, standard output and standard error in files the binary created, unlinked and keeps open (read back through those descriptors, never reopened by path), a soft file-size limit of 64 KiB inherited by the child (a stricter inherited limit is kept, a limit that cannot be read or set means the install is not run, and a child can raise its own soft limit, so the read back is also bounded), and a deadline of 20 seconds on the monotonic clock computed before the identity check; an identity check that ends after the deadline SHALL start nothing. The supervisor SHALL kill the process group when the leader's exit is observed, at the deadline, and when the binary receives an interrupt, termination, hang-up, alarm or quit signal. The group number SHALL be given to the signal handler only while the leader is unreaped, and taken back before the leader is reaped; when the leader can no longer be waited for, the group SHALL NOT be signalled and the run SHALL be reported as failed. One of those five signals SHALL end the binary at once with status 130 when no child is being started; one that arrives while a child is being started SHALL be acted on as soon as the group is known. Other signals keep their default action. An outer `alarm` set before the binary was executed survives the exec, which is why the alarm signal is covered. A timeout SHALL be reported apart from the exit status.
+
+An install whose run exits 0 with a report whose first line names a plain version, whose `Grants:` section holds each grant once and whose `Compose paths:` section holds each compose path once SHALL be reported with that version and those values only when the codes are ones `PermissionReport` prints (an unknown Automation status in its canonical decimal form) and the states and path availabilities are exactly the ones `PermissionReport` prints for those codes. Any other result SHALL be reported as a failed run with its reason. Every string in the JSON SHALL have control characters (U+0000 to U+001F and U+007F to U+009F), U+2028 and U+2029 escaped.
+
+#### Scenario: The flag selects the install check
+
+- **WHEN** the binary is started with `--check-installs`, alone or together with `--version` or `--print-tcc-path`
+- **THEN** the run mode is the install check
+
+##### Example: Check-installs wins over version
+
+- **GIVEN** the arguments `bin --version --check-installs`
+- **WHEN** the run mode is parsed
+- **THEN** the run mode is the install check, not the version
+
+#### Scenario: Old and new installs
+
+- **WHEN** an install answers `--version --print-tcc-path`
+- **THEN** the install is classified from that one run
+
+##### Example: A newer declaration beside a binary without the marker is not run
+
+- **GIVEN** a Claude Desktop install whose manifest declares `6.0.1` and whose binary does not contain the marker
+- **WHEN** the installs are checked
+- **THEN** the binary was never run, and the install needs an update with version `6.0.1`
+
+##### Example: A binary with the marker is run whatever it declares
+
+- **GIVEN** a Claude Desktop install whose manifest has no `version` and whose binary contains the marker and prints a report for `6.1.0`
+- **WHEN** the installs are checked
+- **THEN** it was run once with `--version --print-tcc-path` and is reported as checked with version `6.1.0`
+
+##### Example: A declared version is parsed strictly
+
+- **GIVEN** the manifest values `v6.0.1`, `6.0.1` followed by a newline and `6.0. 1`, and the sidecar texts `6.0. 1` and `  v6.0.1` followed by CR LF
+- **WHEN** they are parsed
+- **THEN** the manifest values and the first sidecar give no version, and the second sidecar gives `6.0.1`
+
+##### Example: A new binary's report is read
+
+- **GIVEN** an install that prints a complete report with every grant granted and every path available
+- **WHEN** its run is classified
+- **THEN** it is reported with three granted grants and three available paths
+
+##### Example: A contradictory pair is a failed run
+
+- **GIVEN** an install whose report reads `Accessibility: granted [denied] — x.`
+- **WHEN** its run is classified
+- **THEN** it is a failed run
+
+##### Example: A path that the grants cannot give is a failed run
+
+- **GIVEN** a report with Accessibility denied whose `GUI compose` line reads `available`, and one whose `open_mailto` line reads `not available`
+- **WHEN** each run is classified
+- **THEN** both are failed runs
+
+#### Scenario: Only the real installs are run
+
+- **WHEN** a candidate is a symbolic link, resolves outside its extension, or does not name this extension
+- **THEN** it is not run
+
+##### Example: A symlinked Claude Code binary is not run
+
+- **GIVEN** `~/bin/CheAppleMailMCP` is a symbolic link to an executable that records its arguments
+- **WHEN** the installs are checked
+- **THEN** that executable was never run and the Claude Code install is reported as a symbolic link
+
+##### Example: A binary resolving outside the extension is not run
+
+- **GIVEN** a qualifying extension whose `server/CheAppleMailMCP` is a symbolic link to an executable outside it that records its arguments
+- **WHEN** the installs are checked
+- **THEN** that executable was never run and the install is reported as outside its extension
+
+##### Example: A lookalike extension is skipped
+
+- **GIVEN** an entry `local.mcpb.someone.che-apple-mail-mcp-tools` and an entry ending in `.che-apple-mail-mcp` whose manifest names another extension, each with a recording `server/CheAppleMailMCP`
+- **WHEN** the installs are checked
+- **THEN** neither file was run and no Claude Desktop install is reported
+
+#### Scenario: The file run is the file checked
+
+- **WHEN** the install's file changes after it was resolved, or its identity cannot be read
+- **THEN** it is not run
+
+##### Example: A replaced binary is not run
+
+- **GIVEN** an install whose file is replaced at the same path after it was resolved
+- **WHEN** it is about to be run
+- **THEN** it is reported as changed and the new file was never run
+
+##### Example: An identity read failure is not a match
+
+- **GIVEN** a path whose `lstat` fails
+- **WHEN** its identity is read and compared with another failed read
+- **THEN** the read is an error and the two are not equal
+
+#### Scenario: The supervisor bounds each run
+
+- **WHEN** a run outlives its deadline, leaves a helper, exits with 124 or writes more than 64 KiB
+- **THEN** the outcome reported is the one that happened and no process of its group is left
+
+##### Example: A timeout kills the group
+
+- **GIVEN** a binary that starts a helper and both sleep for a minute, with a deadline of one second
+- **WHEN** it is supervised
+- **THEN** the outcome is a timeout and the helper no longer exists
+
+##### Example: An outer alarm kills the supervised group
+
+- **GIVEN** the built binary started through `perl -e 'alarm 2; exec ...'` with `--version --check-installs` in a home whose Claude Desktop install declares `6.0.1` and starts a helper, both sleeping for a minute
+- **WHEN** the alarm fires while that install runs
+- **THEN** the binary exits with status 130 and the helper no longer exists
+
+##### Example: A helper left by an exited leader is killed
+
+- **GIVEN** a binary that starts a helper sleeping for a minute and exits at once
+- **WHEN** it is supervised
+- **THEN** the outcome is its exit status and the helper no longer exists
+
+##### Example: Exit status 124 is an exit status
+
+- **GIVEN** a binary that exits 124 at once
+- **WHEN** it is supervised
+- **THEN** the outcome is an exit with status 124, not a timeout
+
+##### Example: Output past 64 KiB is cut
+
+- **GIVEN** a binary that writes 80 KiB to standard output
+- **WHEN** it is supervised
+- **THEN** its captured output is exactly 64 KiB, the binary was started, and the run did not end with exit status 0
+
+##### Example: A stricter inherited limit is kept
+
+- **GIVEN** a soft file-size limit of 1024 bytes in the checking process, and a binary that writes 8 KiB
+- **WHEN** it is supervised
+- **THEN** its captured output is 1024 bytes and the checking process's limit is unchanged afterwards
+
+##### Example: A precheck that outlives the deadline starts nothing
+
+- **GIVEN** a deadline of 0.2 seconds and an identity check that takes 0.4 seconds
+- **WHEN** a binary that records its runs is supervised
+- **THEN** the outcome is a timeout and the binary never ran
+
+##### Example: The capture leaves nothing on disk
+
+- **GIVEN** a binary that writes one line to standard output and one to standard error
+- **WHEN** it is supervised
+- **THEN** both lines are captured and no capture folder is left in the temporary folder
+
+#### Scenario: Search failures are reported
+
+- **WHEN** the extensions folder or a candidate folder cannot be read
+- **THEN** a search failure is reported and other installs are still checked
+
+##### Example: An unreadable extensions folder is a search failure
+
+- **GIVEN** an extensions folder without read permission
+- **WHEN** the installs are checked
+- **THEN** the result holds a search failure for the extensions folder
+
+##### Example: An unsearchable candidate folder is a search failure
+
+- **GIVEN** a qualifying entry whose folder has no search permission, and a valid Claude Code install
+- **WHEN** the installs are checked
+- **THEN** the result holds a search failure for that entry and still reports the Claude Code install
+
+##### Example: An empty home has no installs
+
+- **GIVEN** a home folder without `~/bin` or an extensions folder
+- **WHEN** the installs are checked
+- **THEN** the result has no installs and no search failures
+
+#### Scenario: Output is safe to render
+
+- **WHEN** a path or report holds control characters or Unicode line separators
+- **THEN** the JSON escapes them
+
+##### Example: Line separators are escaped in the JSON
+
+- **GIVEN** a result whose reason holds a newline, U+0085 and U+2028
+- **WHEN** it is encoded
+- **THEN** the JSON text holds none of those characters unescaped
+
+##### Example: A replaced running binary is reported as changed
+
+- **GIVEN** a Claude Code install whose file was replaced after the check read its identity
+- **WHEN** the installs are checked with that identity
+- **THEN** the install is reported as changed and is neither reported in process nor run
+
+##### Example: The running binary reports itself in process
+
+- **GIVEN** a Claude Code install whose resolved path is the running binary
+- **WHEN** the installs are checked
+- **THEN** that install is reported from the running process without spawning it
+
+### Requirement: The plugin command renders the binary's install check
+
+The plugin command `check-tcc` SHALL run `~/bin/CheAppleMailMCP --version --check-installs` with standard input closed and an outer time limit of 120 seconds, only after checking that the path is a regular executable file that is not a symbolic link and that the file contains the capability marker `che-apple-mail-mcp/check-installs/1` (found with `grep -F`). Otherwise it SHALL NOT run the binary and SHALL print one line starting with `check-tcc:` that says which check failed; a binary without the marker, or one that cannot be read, needs an update. The wrapper's version file SHALL NOT be used as evidence. The command SHALL render the table from the JSON fields only, showing strings that come from the file system as they appear in the JSON (escapes kept) with a table delimiter escaped, so that no cell spans lines; any other output is a check that did not finish. It SHALL say that the Claude Desktop extension was not found only when there is no Claude Desktop row and no search failure. The command SHALL NOT preapprove `Bash` in its `allowed-tools`. The command's own check of `~/bin/CheAppleMailMCP` looks only at the last path component and cannot close the window between its check and the exec, and the binary's check of another install narrows that window without closing it; the command SHALL say so.
+
+#### Scenario: The command calls the flag
+
+- **WHEN** the command's call is run against a stub binary
+- **THEN** the stub receives `--version --check-installs` with standard input closed
+
+#### Scenario: The command does not run an old binary
+
+- **WHEN** the binary does not contain the capability marker
+- **THEN** the binary is not run and the command prints a `check-tcc:` line
+
+##### Example: The command does not run a binary without the marker
+
+- **GIVEN** a home folder whose `~/bin/CheAppleMailMCP` does not contain the marker, with a version file holding `6.0.1`
+- **WHEN** the command's call runs
+- **THEN** the binary is not run and the output holds `check-tcc: needs-update:`
+
+##### Example: The command passes both flags with stdin closed
+
+- **GIVEN** a home folder whose `~/bin/CheAppleMailMCP` records its arguments and whether standard input is readable
+- **WHEN** the command's call runs
+- **THEN** the stub was given `--version --check-installs` once and read nothing from standard input
+
+##### Example: Command does not preapprove Bash
+
+- **GIVEN** `plugin/commands/check-tcc.md`
+- **WHEN** its `allowed-tools` line is read
+- **THEN** it contains no `Bash`

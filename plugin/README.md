@@ -150,7 +150,7 @@ archive-mail v2.17.0+ 會:
 
 ### `/check-tcc` — 兩個安裝的授權與寫信路徑（#817）
 
-`~/bin/.CheAppleMailMCP.version` 記的版本大於 6.0.0 時，呼叫 `~/bin/CheAppleMailMCP --version --check-installs`（標準輸入關閉），把二進位檔印出的 JSON 整理成一張表：Claude Code 的 `~/bin/CheAppleMailMCP` 與 Claude Desktop 的 `.mcpb` extension 各一列，列出 Full Disk Access、Automation、Accessibility 與因此可用的寫信路徑，每個狀態附下一步，並說明這是誰的狀態。找安裝、確認檔案沒被換掉、限制每次執行的時間、收掉留下的子程序，都在二進位檔的 `--check-installs` 裡做（Swift，有 unit test）。宣告的版本不大於 6.0.0 的安裝不執行（舊版會改成啟動伺服器），回報要更新；`~/bin` 那一支也一樣，指令先看版本，不執行舊版。Mail 關著的情況還沒實跑（#819）；指令不預先核准 Bash，改系統設定前先看失敗伺服器自己的 `check_*` 結果。詳見 [指令](commands/check-tcc.md)。
+`~/bin/CheAppleMailMCP` 帶有 `--check-installs` 的能力標記時，呼叫 `~/bin/CheAppleMailMCP --version --check-installs`（標準輸入關閉），把二進位檔印出的 JSON 整理成一張表：Claude Code 的 `~/bin/CheAppleMailMCP` 與 Claude Desktop 的 `.mcpb` extension 各一列，列出 Full Disk Access、Automation、Accessibility 與因此可用的寫信路徑，每個狀態附下一步，並說明這是誰的狀態。找安裝、確認檔案沒被換掉、限制每次執行的時間、收掉留下的子程序，都在二進位檔的 `--check-installs` 裡做（Swift，有 unit test）。執行檔裡沒有這個標記的安裝不執行（舊版會改成啟動伺服器），回報要更新；宣告的版本只用來顯示，因為二進位檔與版本檔是分開換的。Mail 關著的情況還沒實跑（#819）；指令不預先核准 Bash，改系統設定前先看失敗伺服器自己的 `check_*` 結果。詳見 [指令](commands/check-tcc.md)。
 
 ## Skills (v2.7.0+)
 

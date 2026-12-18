@@ -23,12 +23,29 @@ struct FileIdentity: Equatable {
     static func read(_ path: String) -> Result<FileIdentity, ReadError> {
         var info = stat()
         guard lstat(path, &info) == 0 else { return .failure(.failed(errno: errno)) }
+        return .success(FileIdentity(info))
+    }
+
+    /// The identity in a `stat` record (from `lstat` or from `fstat` on an opened descriptor).
+    init(_ info: stat) {
         let type = info.st_mode & S_IFMT
-        return .success(FileIdentity(
-            device: Int64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
-            modifiedSeconds: Int(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec),
-            changedSeconds: Int(info.st_ctimespec.tv_sec), changedNanoseconds: Int(info.st_ctimespec.tv_nsec),
-            isRegularFile: type == S_IFREG, isSymbolicLink: type == S_IFLNK))
+        self.init(device: Int64(info.st_dev), inode: UInt64(info.st_ino), size: Int64(info.st_size),
+                  modifiedSeconds: Int(info.st_mtimespec.tv_sec), modifiedNanoseconds: Int(info.st_mtimespec.tv_nsec),
+                  changedSeconds: Int(info.st_ctimespec.tv_sec), changedNanoseconds: Int(info.st_ctimespec.tv_nsec),
+                  isRegularFile: type == S_IFREG, isSymbolicLink: type == S_IFLNK)
+    }
+
+    init(device: Int64, inode: UInt64, size: Int64, modifiedSeconds: Int, modifiedNanoseconds: Int,
+         changedSeconds: Int, changedNanoseconds: Int, isRegularFile: Bool, isSymbolicLink: Bool) {
+        self.device = device
+        self.inode = inode
+        self.size = size
+        self.modifiedSeconds = modifiedSeconds
+        self.modifiedNanoseconds = modifiedNanoseconds
+        self.changedSeconds = changedSeconds
+        self.changedNanoseconds = changedNanoseconds
+        self.isRegularFile = isRegularFile
+        self.isSymbolicLink = isSymbolicLink
     }
 }
 
