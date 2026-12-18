@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address and name (`COLLATE BINARY` on the name) before inserting, so a store
   without the unique key gets no duplicate row; when a store refuses the requested
   name and no row holds it exactly, the call takes the GUI path.
+  Recipient rows are written with `INSERT OR ABORT`, so a store whose key would
+  replace an earlier row of the draft fails the write before the upload request.
   This has not run against a real Mail store yet; the live check is #480, and the
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`

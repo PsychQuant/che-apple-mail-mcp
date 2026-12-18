@@ -288,7 +288,9 @@ public final class DraftStoreWriter {
                     [.int(cid), .int(d.messageIdHash), .int(now)])
             // Positions run on from the To entries into the Cc entries, as in Mail's own rows (#476).
             for (position, r) in recipientIds.enumerated() {
-                try run("INSERT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
+                // OR ABORT: a store whose key would replace an earlier row of this draft fails the
+                // write instead of silently losing a recipient (#476).
+                try run("INSERT OR ABORT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
                         [.int(mid), .int(r.id), .int(r.type), .int(Int64(position))])
             }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",

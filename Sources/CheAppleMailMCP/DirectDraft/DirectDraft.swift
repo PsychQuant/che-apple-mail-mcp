@@ -33,7 +33,7 @@ enum DirectDraft {
             case .noRecipient: return "no To recipient"
             case .displayNameControlCharacter: return "a recipient display name contains a control character"
             case .unsupportedAddress:
-                return "a recipient is not a plain addr-spec of at most 254 octets, with an optional display name that has no unquoted comma"
+                return "a recipient is not a plain addr-spec of at most 254 octets, with an optional display name that has no unquoted comma and is not an empty quoted name"
             case .emptySubject: return "empty subject"
             case .missingFromAddress: return "from_address is required to pick the account"
             case .fromNotBare: return "from_address must be a bare address"
