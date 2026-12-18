@@ -5,9 +5,9 @@
 
 ## 2. 本專案的清單與紀錄
 
-- [ ] 2.1 測試（先紅）：`spec-example: live-check-record / project column cells and their outcomes`、`the expected subjects of three tools`。驗證：實作前失敗
-- [ ] 2.2 `MailLiveCheckProject`（subject 欄、`account_type`、header 順序、build component、作業系統、難度、路徑、variant、帳號類型）與 `account_type`／`variant` 的檢查；server 端 `LiveCheckSubjects.expected` 由 `MailToolRoute` 產生。驗證：2.1 的測試全綠（Requirement: The project's lists are written once in the LiveChecks library）
-- [ ] 2.3 開一張 tracking issue 給 `not run` 列（`imap` variant 的 `create_draft`、`move_email`、`copy_email`、`delete_email` 用 #790），寫出 `docs/live-checks.csv`，每個 expected subject 一列 `not run`。驗證：3.1 的 `the record covers exactly the expected subjects` 測試（Requirement: Every registered subject has a row）
+- [x] 2.1 測試（先紅）：`spec-example: live-check-record / project column cells and their outcomes`、`the expected subjects of three tools`。驗證：實作前失敗
+- [x] 2.2 `MailLiveCheckProject`（subject 欄、`account_type`、header 順序、build component、作業系統、難度、路徑、variant、帳號類型）與 `account_type`／`variant` 的檢查；server 端 `LiveCheckSubjects.expected` 由 `MailToolRoute` 產生。驗證：2.1 的測試全綠（Requirement: The project's lists are written once in the LiveChecks library）
+- [x] 2.3 開一張 tracking issue 給 `not run` 列（`imap` variant 的 `create_draft`、`move_email`、`copy_email`、`delete_email` 用 #790），寫出 `docs/live-checks.csv`，每個 expected subject 一列 `not run`。驗證：3.1 的 `the record covers exactly the expected subjects` 測試（Requirement: Every registered subject has a row）
 
 ## 3. caveat、頁面與 guard
 
