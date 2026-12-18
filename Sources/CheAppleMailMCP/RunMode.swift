@@ -14,6 +14,13 @@ public enum RunMode: Equatable {
     /// user's face on every session.
     case checkFDAQuiet
     case version       // --version — print AppVersion.current and exit (#303)
+    /// `--print-tcc-path` (#817): print the Full Disk Access, Automation and
+    /// Accessibility states this run sees and the compose paths they allow,
+    /// then exit. No prompt, no settings pane, Mail is not launched.
+    case printTCCPath
+    /// `--check-installs` (#817): find the Claude Code and Claude Desktop installs, run each other one's
+    /// `--version --print-tcc-path` under a supervisor, and print one JSON object.
+    case checkInstalls
     /// `--direct-transport-set-credential <address>` (#742): store the password
     /// read from standard input in the server's own keychain item.
     case setDirectTransportCredential(address: String)
@@ -47,6 +54,13 @@ public enum RunMode: Equatable {
             return .forgetDirectTransportSend(messageID: words[1])
         }
         let flags = Set(words)
+        // #817: a status report wins over the flags that act (open a window or a
+        // pane) and over --version, as che-ical-mcp dispatches its --print-tcc-path.
+        // #817: `--check-installs` wins over `--version`, so the plugin command can call
+        // `--version --check-installs`: a release from 2.27.0 to 6.0.0 answers with its version and stops. Older
+        // releases start the server on unknown flags, which is why callers first look for the capability marker.
+        if flags.contains("--check-installs") { return .checkInstalls }
+        if flags.contains("--print-tcc-path") { return .printTCCPath }
         if flags.contains("--setup") { return .setup }
         if flags.contains("--check-fda") {
             return flags.contains("--quiet") ? .checkFDAQuiet : .checkFDA
