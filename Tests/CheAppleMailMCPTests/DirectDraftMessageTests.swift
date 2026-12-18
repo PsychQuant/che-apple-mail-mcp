@@ -193,13 +193,17 @@ final class DirectDraftMessageTests: XCTestCase {
         if phrase.hasPrefix("\"") {
             return parseRecipient("\(phrase) <x@example.invalid>").name.map { ($0, address) }
         }
+        // RFC 5322 section 3.2.2: a reader collapses the whitespace between unquoted words.
+        if !phrase.contains("=?") {
+            return (phrase.split(whereSeparator: { $0 == " " }).joined(separator: " "), address)
+        }
         return (RFC822Parser.decodeRFC2047(phrase), address)
     }
 
     // spec-example: message-composition / hostile display names round-trip within the line limits
     func testHostileDisplayNamesRoundTripWithinTheLineLimits() throws {
         let names = [
-            "Ann Lee", "Doe, Jane", "He said \"hi\" \\ ok", "=?utf-8?B?QW5u?=", "王小明",
+            "Ann Lee", "Ann  Lee", "Doe, Jane", "He said \"hi\" \\ ok", "=?utf-8?B?QW5u?=", "王小明",
             String(repeating: "a", count: 300),
             String(repeating: "b", count: 490) + "=?utf-8?" + String(repeating: "c", count: 502),
             "e" + String(repeating: "\u{301}", count: 60),
@@ -220,6 +224,28 @@ final class DirectDraftMessageTests: XCTestCase {
             XCTAssertEqual(decoded.name, name, "the reader gets the stored name back")
             XCTAssertEqual(decoded.address, "x@example.invalid")
         }
+        // A name shaped like an encoded word goes out as an outer encoded word, not quoted.
+        let lookalike = build(to: ["=?utf-8?B?QW5u?= <x@example.invalid>"])
+        XCTAssertTrue(fieldLines(lookalike, "To").first?.hasPrefix("To: =?utf-8?B?") == true, headerBlock(lookalike))
+        XCTAssertFalse(headerBlock(lookalike).contains("\"=?utf-8?B?QW5u?=\""))
+    }
+
+    // spec-example: message-composition / a name with two spaces is quoted
+    func testANameWithTwoSpacesIsQuoted() throws {
+        let m = build(to: ["\"Ann  Lee\" <ann@example.invalid>"])
+        XCTAssertEqual(fieldLines(m, "To"), ["To: \"Ann  Lee\" <ann@example.invalid>"])
+        let decoded = try XCTUnwrap(decodedMailbox(m))
+        XCTAssertEqual(decoded.name, "Ann  Lee")
+    }
+
+    // spec-example: message-composition / names of 200 and 201 octets
+    func testNamesOf200And201Octets() {
+        let at200 = String(repeating: "a", count: 200), at201 = String(repeating: "a", count: 201)
+        let plain = headerBlock(build(to: ["\(at200) <x@example.invalid>"]))
+        XCTAssertTrue(plain.contains("To: \(at200) <x@example.invalid>"), plain)
+        let encoded = headerBlock(build(to: ["\(at201) <x@example.invalid>"]))
+        XCTAssertTrue(encoded.contains("To: =?utf-8?B?"), encoded)
+        XCTAssertFalse(encoded.contains(at200), "the letters are not written as given")
     }
 
     // spec-example: message-composition / a short encoded name and a bare address go on separate lines

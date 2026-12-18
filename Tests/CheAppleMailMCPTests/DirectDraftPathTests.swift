@@ -191,6 +191,18 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertEqual(outcome.timingCode, "not_attempted:displayNameControlCharacter")
     }
 
+    // spec-example: message-composition / a padded bare angle address is eligible and written trimmed
+    func testAPaddedBareAngleAddressIsEligibleAndWrittenTrimmed() {
+        XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .plain, to: ["< ann@example.invalid >"], cc: [], bcc: [],
+                                             attachments: [], subject: "S", fromAddress: "me@example.org"))
+        XCTAssertEqual(DirectDraftPath.storeRecipients(to: ["< ann@example.invalid >"], cc: []),
+                       [DraftStoreWriter.Recipient(address: "ann@example.invalid", displayName: "", kind: .to)])
+        let m = DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: ["< ann@example.invalid >"],
+                                         subject: "S", body: "B", date: Date(), documentUUID: UUID(),
+                                         messageIdLocalPart: UUID(), boundary: UUID(), mailVersion: "16.0 (1)")
+        XCTAssertTrue(String(decoding: m.mime, as: UTF8.self).contains("\nTo: ann@example.invalid\n"))
+    }
+
     // spec-example: message-composition / a padded bare To is stored without its spaces
     func testAPaddedBareToIsStoredWithoutItsSpaces() {
         XCTAssertEqual(DirectDraftPath.storeRecipients(to: ["  ann@example.invalid  "], cc: []),

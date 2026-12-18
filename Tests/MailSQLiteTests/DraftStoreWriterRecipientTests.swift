@@ -154,6 +154,25 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
         ])
     }
 
+    // spec-example: message-composition / a NOCASE comment column refuses a differently cased name
+    func testANocaseCommentColumnRefusesADifferentlyCasedName() throws {
+        try exec("""
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+                address TEXT COLLATE NOCASE NOT NULL, comment TEXT COLLATE NOCASE NOT NULL,
+                UNIQUE(address, comment) ON CONFLICT ABORT);
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, 'me@example.invalid', 'Fixture Sender');
+            INSERT INTO addresses (ROWID, address, comment) VALUES (9, 'ann@example.invalid', 'ANN LEE');
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        XCTAssertThrowsError(try writer.insert(draft([
+            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
+        ]), emlx: Data("x".utf8)))
+        XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]], "no draft row is left")
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]])
+        XCTAssertEqual(rows("SELECT comment FROM addresses WHERE ROWID = 9"), [["ANN LEE"]])
+    }
+
     struct HookFailure: Error, Equatable {}
 
     func testAFailedWriteLeavesNoNewAddressRow() throws {

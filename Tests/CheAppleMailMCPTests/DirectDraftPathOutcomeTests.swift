@@ -127,7 +127,9 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     func testABccCallEndsWithTheBccFallbackNote() async throws {
         let before = try store.rowCounts()
         let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested for a Bcc call") }
-        let (text, gui, _) = try await run(path(mail), bcc: ["c@example.invalid"])
+        let (text, gui, rows) = try await run(path(mail), bcc: ["c@example.invalid"])
+        XCTAssertEqual(rows.direct.map { $0.label }, ["enter", "returned"])
+        XCTAssertEqual(rows.direct.map { $0.outcome }, ["not_attempted:bcc", "not_attempted:bcc"])
         XCTAssertEqual(gui, 1)
         XCTAssertEqual(mail.triggers, 0)
         XCTAssertEqual(try store.rowCounts(), before)
