@@ -22,13 +22,37 @@ PASS=0
 FAIL=0
 FAIL_DETAIL=""
 
+# Case 50 runs the wrapper as its own process group (set -m), outside the
+# suite's group, so a signal sent to the suite does not reach it. GROUP_PID
+# holds that group's id while it runs; stop_group ends it from the case itself
+# (on a hang) and from cleanup (on exit, INT or TERM), so no wrapper or grep
+# blocked on the FIFO outlives the suite (#818).
+GROUP_PID=""
+stop_group() {
+    [ -n "$GROUP_PID" ] || return 0
+    # Signal before reaping: until `wait` collects the leader, its pid (the
+    # group id) cannot be given to another process.
+    if kill -0 -- "-$GROUP_PID" 2>/dev/null; then
+        kill -TERM -- "-$GROUP_PID" 2>/dev/null
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+            kill -0 -- "-$GROUP_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -0 -- "-$GROUP_PID" 2>/dev/null && kill -KILL -- "-$GROUP_PID" 2>/dev/null
+    fi
+    wait "$GROUP_PID" 2>/dev/null
+    GROUP_PID=""
+}
 cleanup() {
+    stop_group
     for pid in $(cat "$TEST_DIR/mock_pids" 2>/dev/null); do
         kill -KILL "$pid" 2>/dev/null || true
     done
     rm -rf "$TEST_DIR"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 BIN_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../bin" && pwd)"
 REAL_WRAPPER="$BIN_DIR/che-apple-mail-mcp-wrapper.sh"
@@ -1133,10 +1157,16 @@ reset_state
 seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
 rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
 printf '404\n' > "$SCEN/api_latest.code"
+WRAPPER_TEST_SCEN="$SCEN" WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" \
+    "$SHIM/curl" -s "https://probe.invalid/url-log-check" > /dev/null 2>&1
 run_wrapper
 assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
 assert "no plugin.json: no unbound-variable error" '! grep -Fq "unbound variable" "$TEST_DIR/err.txt"'
-assert "no plugin.json: no pinned release requested" '! grep -Fq "/releases/tags/" "$TEST_DIR/curl-urls.log"'
+# With no pin and a binary installed the wrapper makes no request at all. The
+# URL log holds only the probe written through the shim before the run, so an
+# unreadable or unwritten log cannot pass as "no request" (#818).
+assert "no plugin.json: the wrapper made no request (the log holds only the probe)" \
+    '[ "$(cat "$TEST_DIR/curl-urls.log")" = "https://probe.invalid/url-log-check" ]'
 assert "no plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
@@ -1147,9 +1177,10 @@ echo "Case 50: a FIFO at plugin.json does not block startup (#818)"
 # binary never starts (#818 verify round 2). The case refuses to run unless the
 # fixture really is a FIFO: on a missing manifest every assertion below would
 # pass without the guard. The wrapper runs as its own process group (set -m),
-# with a 10 s bound; on a hang that group alone (the wrapper and any grep
-# blocked on the FIFO) is terminated, then killed, so neither the suite nor a
-# stray process is left waiting.
+# with a 10 s bound checked again at the deadline; on a hang stop_group sends
+# that group alone (the wrapper and any grep blocked on the FIFO) TERM, then
+# KILL while it still has members. The suite's cleanup does the same if the
+# suite is interrupted while this case runs.
 reset_state
 seed_installed "OLD-RUN-FIFO" "1.0.0"
 FIFO_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
@@ -1160,19 +1191,15 @@ if [ -p "$FIFO_MANIFEST" ]; then
     printf '404\n' > "$SCEN/api_latest.code"
     set -m
     run_wrapper &
-    FIFO_PID=$!
+    GROUP_PID=$!
     set +m
     FIFO_HUNG=yes
     for _ in $(seq 1 100); do
-        kill -0 "$FIFO_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
+        kill -0 "$GROUP_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
         sleep 0.1
     done
-    if [ "$FIFO_HUNG" = yes ]; then
-        kill -TERM -- "-$FIFO_PID" 2>/dev/null
-        sleep 1
-        kill -KILL -- "-$FIFO_PID" 2>/dev/null
-    fi
-    wait "$FIFO_PID" 2>/dev/null
+    kill -0 "$GROUP_PID" 2>/dev/null || FIFO_HUNG=no
+    stop_group
     assert "FIFO plugin.json: the wrapper finished within 10 s" '[ "$FIFO_HUNG" = no ]'
     assert "FIFO plugin.json: old binary runs" 'grep -Fq OLD-RUN-FIFO "$TEST_DIR/out.txt"'
     assert "FIFO plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
