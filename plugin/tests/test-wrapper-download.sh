@@ -70,8 +70,20 @@ esac
 mt=""; prev2=""
 for a in "$@"; do [ "$prev2" = "--max-time" ] && mt="$a"; prev2="$a"; done
 [ -n "${WRAPPER_TEST_TIMEOUT_LOG:-}" ] && printf '%s %s\n' "$ep" "$mt" >> "$WRAPPER_TEST_TIMEOUT_LOG"
-# Record each requested URL, so a case can check which release the wrapper asked for (#818).
-[ -n "${WRAPPER_TEST_URL_LOG:-}" ] && printf '%s\n' "$url" >> "$WRAPPER_TEST_URL_LOG"
+# Record each call's URL ("(no url)" when it has none), so a case can check
+# which release the wrapper asked for, or that it asked for none (#818). A call
+# that cannot be recorded stops the whole suite: an unrecorded call must never
+# read as "no call".
+if [ -n "${WRAPPER_TEST_URL_LOG:-}" ]; then
+    if ! printf '%s\n' "${url:-(no url)}" >> "$WRAPPER_TEST_URL_LOG"; then
+        echo "curl shim: cannot record a call in $WRAPPER_TEST_URL_LOG; stopping the suite" >&2
+        case "${WRAPPER_TEST_SUITE_PID:-}" in
+            ''|*[!0-9]*) ;;
+            *) kill -TERM "$WRAPPER_TEST_SUITE_PID" 2>/dev/null ;;
+        esac
+        exit 98
+    fi
+fi
 if [ "$ep" = binary ] && [ -f "$SCEN/pause-download" ]; then
     touch "$SCEN/download-ready"
     while [ ! -f "$SCEN/release-download" ]; do sleep 0.02; done
@@ -152,7 +164,7 @@ seed_installed() {
 run_wrapper() {
     HOME="$TEST_HOME" PATH="$RUN_PATH" WRAPPER_TEST_SCEN="$SCEN" \
         WRAPPER_TEST_TIMEOUT_LOG="$TEST_DIR/curl-timeouts.log" \
-        WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" \
+        WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" WRAPPER_TEST_SUITE_PID="$$" \
         bash "$FAKE_PLUGIN/bin/che-apple-mail-mcp-wrapper.sh" \
         > "$TEST_DIR/out.txt" 2> "$TEST_DIR/err.txt"
     echo $? > "$TEST_DIR/exit_code"
@@ -1129,16 +1141,24 @@ echo "Case 49: no plugin.json — the pin stays empty (#818)"
 # ============================================================
 # With the manifest missing, `if [[ -f "$PLUGIN_JSON" ]]` skips both reads and
 # DESIRED_VERSION keeps its leading "" (#818). Under `set -u` the wrapper must
-# still run the installed binary, and with no pin it looks nothing up: the
-# latest release offers a newer binary with a matching digest, so a lookup it
-# should not make would install and run that binary instead.
+# still run the installed binary, and with no pin it looks nothing up. Two
+# checks: the latest release offers a newer binary with a matching digest, so a
+# lookup that installs would run it; and the curl shim's call log, which holds a
+# probe line written through the shim before the run, must hold exactly that
+# line afterwards, so any call the wrapper makes, even one whose answer it
+# ignores, fails the case. A call the shim cannot record stops the suite.
 reset_state
 seed_installed "OLD-RUN-NOMANIFEST" "1.0.0"
 rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
 write_api api_latest "3.0.0" yes
 write_mock_binary_content "NEW-RUN-UNEXPECTED"
 write_matching_sha
+WRAPPER_TEST_SCEN="$SCEN" WRAPPER_TEST_URL_LOG="$TEST_DIR/curl-urls.log" WRAPPER_TEST_SUITE_PID="$$" \
+    "$SHIM/curl" -s "https://probe.invalid/url-log-check" > /dev/null 2>&1
+printf '%s\n' "https://probe.invalid/url-log-check" > "$TEST_DIR/curl-urls.expected"
 run_wrapper
+assert "no plugin.json: the wrapper called curl not at all (the log holds only the probe)" \
+    'cmp -s "$TEST_DIR/curl-urls.expected" "$TEST_DIR/curl-urls.log"'
 assert "no plugin.json: old binary runs" 'grep -Fq OLD-RUN-NOMANIFEST "$TEST_DIR/out.txt"'
 assert "no plugin.json: no release was looked up (the newer binary did not run)" \
     'grep -Fq NEW-RUN-UNEXPECTED "$TEST_DIR/out.txt"; [ $? -eq 1 ]'
@@ -1158,19 +1178,23 @@ echo "Case 50: a manifest path that is not a regular file is skipped (#818)"
 reset_state
 seed_installed "OLD-RUN-NONREGULAR" "1.0.0"
 NONREG_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
-rm -f "$NONREG_MANIFEST"
-ln -s /dev/stdin "$NONREG_MANIFEST"
 printf '404\n' > "$SCEN/api_pinned.code"
 printf '404\n' > "$SCEN/api_latest.code"
-assert "non-regular plugin.json: the fixture is a symlink to /dev/stdin" \
-    '[ -L "$NONREG_MANIFEST" ] && [ "$(readlink "$NONREG_MANIFEST")" = /dev/stdin ]'
-assert "non-regular plugin.json: through a pipe it is not a regular file but is readable" \
-    'printf "%s" probe | { [ ! -f "$NONREG_MANIFEST" ] && [ "$(cat "$NONREG_MANIFEST")" = probe ]; }'
-printf '{"name":"test","version":"9.9.9","binary_version":"7.7.7"}\n' | run_wrapper
+NONREG_OK=no
+rm -f "$NONREG_MANIFEST" && ln -s /dev/stdin "$NONREG_MANIFEST" \
+    && [ -L "$NONREG_MANIFEST" ] && [ "$(readlink "$NONREG_MANIFEST")" = /dev/stdin ] && NONREG_OK=yes
+assert "non-regular plugin.json: the fixture is a symlink to /dev/stdin" '[ "$NONREG_OK" = yes ]'
+# Only a verified symlink to /dev/stdin is opened below: anything else left at
+# that path (a FIFO, say) could block.
+if [ "$NONREG_OK" = yes ]; then
+    assert "non-regular plugin.json: through a pipe it is not a regular file but is readable" \
+        'printf "%s" probe | { [ ! -f "$NONREG_MANIFEST" ] && [ "$(cat "$NONREG_MANIFEST")" = probe ]; }'
+    printf '{"name":"test","version":"9.9.9","binary_version":"7.7.7"}\n' | run_wrapper
+    assert "non-regular plugin.json: old binary runs" 'grep -Fq OLD-RUN-NONREGULAR "$TEST_DIR/out.txt"'
+    assert "non-regular plugin.json: runtime pin is unknown (the manifest was skipped)" \
+        'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+fi
 rm -f "$NONREG_MANIFEST"
-assert "non-regular plugin.json: old binary runs" 'grep -Fq OLD-RUN-NONREGULAR "$TEST_DIR/out.txt"'
-assert "non-regular plugin.json: runtime pin is unknown (the manifest was skipped)" \
-    'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 
 # ============================================================
 echo ""
