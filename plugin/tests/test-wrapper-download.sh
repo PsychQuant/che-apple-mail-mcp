@@ -1144,31 +1144,40 @@ echo "Case 50: a FIFO at plugin.json does not block startup (#818)"
 # ============================================================
 # `if [[ -f "$PLUGIN_JSON" ]]` skips a manifest path that is not a regular file.
 # Without it, grep opens the FIFO and waits for a writer, and the installed
-# binary never starts (#818 verify round 2). The wrapper runs in the background
-# with a 10 s bound; if it is still running then, every process whose command
-# line names this run's fake plugin (the wrapper and any grep blocked on the
-# FIFO) is killed, so neither the suite nor a stray process is left waiting.
+# binary never starts (#818 verify round 2). The case refuses to run unless the
+# fixture really is a FIFO: on a missing manifest every assertion below would
+# pass without the guard. The wrapper runs as its own process group (set -m),
+# with a 10 s bound; on a hang that group alone (the wrapper and any grep
+# blocked on the FIFO) is terminated, then killed, so neither the suite nor a
+# stray process is left waiting.
 reset_state
 seed_installed "OLD-RUN-FIFO" "1.0.0"
-rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
-mkfifo "$FAKE_PLUGIN/.claude-plugin/plugin.json"
-printf '404\n' > "$SCEN/api_latest.code"
-run_wrapper &
-FIFO_PID=$!
-FIFO_HUNG=yes
-for _ in $(seq 1 100); do
-    kill -0 "$FIFO_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
-    sleep 0.1
-done
-if [ "$FIFO_HUNG" = yes ]; then
-    pkill -f "$FAKE_PLUGIN/" 2>/dev/null
-    kill "$FIFO_PID" 2>/dev/null
+FIFO_MANIFEST="$FAKE_PLUGIN/.claude-plugin/plugin.json"
+rm -f "$FIFO_MANIFEST"
+mkfifo "$FIFO_MANIFEST" 2>/dev/null
+assert "FIFO plugin.json: the fixture is a FIFO" '[ -p "$FIFO_MANIFEST" ]'
+if [ -p "$FIFO_MANIFEST" ]; then
+    printf '404\n' > "$SCEN/api_latest.code"
+    set -m
+    run_wrapper &
+    FIFO_PID=$!
+    set +m
+    FIFO_HUNG=yes
+    for _ in $(seq 1 100); do
+        kill -0 "$FIFO_PID" 2>/dev/null || { FIFO_HUNG=no; break; }
+        sleep 0.1
+    done
+    if [ "$FIFO_HUNG" = yes ]; then
+        kill -TERM -- "-$FIFO_PID" 2>/dev/null
+        sleep 1
+        kill -KILL -- "-$FIFO_PID" 2>/dev/null
+    fi
+    wait "$FIFO_PID" 2>/dev/null
+    assert "FIFO plugin.json: the wrapper finished within 10 s" '[ "$FIFO_HUNG" = no ]'
+    assert "FIFO plugin.json: old binary runs" 'grep -Fq OLD-RUN-FIFO "$TEST_DIR/out.txt"'
+    assert "FIFO plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 fi
-wait "$FIFO_PID" 2>/dev/null
-rm -f "$FAKE_PLUGIN/.claude-plugin/plugin.json"
-assert "FIFO plugin.json: the wrapper finished within 10 s" '[ "$FIFO_HUNG" = no ]'
-assert "FIFO plugin.json: old binary runs" 'grep -Fq OLD-RUN-FIFO "$TEST_DIR/out.txt"'
-assert "FIFO plugin.json: runtime pin is unknown" 'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
+rm -f "$FIFO_MANIFEST"
 
 # ============================================================
 echo ""
