@@ -61,6 +61,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
+  now writes `format: "markdown"` and `format: "html"` (#477). It uses the renderer
+  of the explicit IMAP draft path, so a call renders the same on both: inline
+  Markdown only (bold, italic, code, strikethrough, `http`/`https`/`mailto` links;
+  no headings or lists), and for HTML the caller's markup with the reviewed plain
+  alternative. The draft is `multipart/alternative` with the plain text and the
+  HTML; `format: "plain"` keeps its layout. Such a call is written only directly:
+  when the direct write does not create the draft the call fails with the reason
+  and the alternatives, and never takes the GUI path. Without the variable,
+  `markdown` and `html` are refused as before. The renderer is a default taken in
+  an unattended run, pending the maintainer's choice among three options on #477.
+  Not yet run against a real Mail store (#480).
+- The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
   now writes Cc recipients and display names on To and Cc (#476). The store rows
   follow what Mail records: `addresses.comment` holds the decoded name,
   `recipients.type` is 0 for To and 1 for Cc, and positions run on from To into Cc.

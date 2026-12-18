@@ -241,7 +241,8 @@ enum IMAPMIMEDraftBody {
 
     /// Foundation's inline Markdown parser keeps the author's line breaks.
     /// Convert only local text attributes and safe links, never fetch images.
-    private static func markdown(_ body: String) throws -> (plain: String, html: String) {
+    /// Also the direct write's Markdown renderer (#477).
+    static func markdown(_ body: String) throws -> (plain: String, html: String) {
         let source = try AttributedString(markdown: body, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
         var html = "<div style=\"white-space:pre-wrap\">"
         for run in source.runs {

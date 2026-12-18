@@ -9,11 +9,11 @@ final class DirectDraftMessageTests: XCTestCase {
 
     // MARK: - Eligibility
 
-    private func check(enabled: Bool = true, format: BodyFormat = .plain, to: [String] = ["a@example.org"],
+    private func check(enabled: Bool = true, format: BodyFormat = .plain, body: String = "", to: [String] = ["a@example.org"],
                        cc: [String] = [], bcc: [String] = [], attachments: [String] = [],
                        subject: String = "S", from: String? = "me@example.org",
                        signature: ComposeSignatureSelection = .mailDefault) -> DirectDraft.Ineligible? {
-        DirectDraft.eligibility(enabled: enabled, format: format, to: to, cc: cc, bcc: bcc,
+        DirectDraft.eligibility(enabled: enabled, format: format, body: body, to: to, cc: cc, bcc: bcc,
                                 attachments: attachments, subject: subject, fromAddress: from,
                                 signature: signature)
     }
@@ -25,7 +25,8 @@ final class DirectDraftMessageTests: XCTestCase {
 
     func testEachIneligibleReasonIsNamed() {
         XCTAssertEqual(check(enabled: false), .disabled)
-        XCTAssertEqual(check(format: .html), .format)
+        // #477: condition 1 is a rich body that cannot be rendered.
+        XCTAssertEqual(check(format: .html, body: "<img src=\"x\">"), .format)
         XCTAssertEqual(check(attachments: ["/tmp/x.pdf"]), .attachments)
         XCTAssertEqual(check(bcc: ["c@example.org"]), .bcc)
         XCTAssertEqual(check(to: ["Ann\u{7F} <a@example.org>"]), .displayNameControlCharacter)

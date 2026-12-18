@@ -37,7 +37,7 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 | `compose_email` / `create_draft` | `mailto:` hand-off + GUI 鍵盤操作 |
 | `reply_email` / `forward_email` | Mail 原生 reply/forward verb + 游標處貼上 |
 | `forward_email`（不帶 body） | 原生 forward，**什麼都不寫入**（連 Accessibility 都不需要）|
-| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 的呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑 |
+| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 的呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；`plain` 呼叫不符條件、寫入失敗、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑，`markdown`／`html` 呼叫則回失敗並說明原因 |
 
 AppleScript 的 `set content` / `set html content` / outgoing-message 建構中的 `content:`
 **全部移除**，並由 `Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift` 整檔掃描把關——
@@ -56,7 +56,7 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 
 | # | 原因 | 處置 |
 |---|---|---|
-| 1 | `format` 是 `markdown` / `html` | 改 `plain`。產品尚未整合 rich paste；#306 已有草稿及 HTML 組合寄送通過的實驗紀錄，不能再稱為不可能或完全未驗證。證據範圍見上節；替代架構見 #308 / #309 |
+| 1 | `format` 是 `markdown` / `html` | 改 `plain`；或用 `create_draft` 的 `transport: "imap"`，或在伺服器開了直接寫入時由 `create_draft` 直接寫入（#477；直接寫入沒建成時，錯誤會說明原因）。產品尚未整合 rich paste；#306 已有草稿及 HTML 組合寄送通過的實驗紀錄，不能再稱為不可能或完全未驗證。證據範圍見上節；替代架構見 #308 / #309 |
 | 2 | subject 為空 | 給一個 subject（乾淨路徑靠視窗標題辨識自己的視窗）|
 | 3 | Accessibility 未授權 | 去授權；或改用 `open_mailto`（零 TCC、**不能帶附件**、需自己存檔／寄出）|
 | 4 | `from_address` 非 bare addr-spec | 給純位址；或省略後在 Mail 手動切寄件人 |

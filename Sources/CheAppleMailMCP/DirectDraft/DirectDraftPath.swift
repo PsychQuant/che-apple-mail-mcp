@@ -169,17 +169,26 @@ struct DirectDraftPath {
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
     /// attempt (when enabled) and, unless it created the draft, the GUI path,
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
-    static func createDraft(csvPath: String?, directEnabled: Bool,
+    static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain,
                             direct: () async -> Outcome,
                             gui: () async throws -> String) async throws -> String {
         try await ComposeTiming.withRun(csvPath: csvPath) {
             var note = ""
+            var reason: String?
             if directEnabled {
                 switch await direct() {
                 case .created(let text, _): return text
-                case .notAttempted(let gate): note = gate.map { fallbackNote($0.reason) } ?? ""
-                case .fellBack(let reason): note = fallbackNote(reason)
+                case .notAttempted(let gate):
+                    reason = gate?.reason
+                    note = gate.map { fallbackNote($0.reason) } ?? ""
+                case .fellBack(let why):
+                    reason = why
+                    note = fallbackNote(why)
                 }
+            }
+            // #477: Markdown and HTML are written only directly; the GUI path writes plain text only.
+            guard format == .plain else {
+                throw MailError.invalidParameter(richFormatRefusal(format, reason: reason ?? Gate.ineligible(.disabled).reason))
             }
             do { return try await gui() + note }
             catch MailError.invalidParameter(let message) where !note.isEmpty {
@@ -200,6 +209,15 @@ struct DirectDraftPath {
             }
         }
         return rows(to, .to) + rows(cc, .cc)
+    }
+
+    /// Why a Markdown or HTML call failed (#477): it names the format, the reason the direct
+    /// write did not create the draft, and the alternatives.
+    static func richFormatRefusal(_ format: BodyFormat, reason: String) -> String {
+        "format \"\(format.rawValue)\" is written only by the experimental direct write "
+            + "(\(DirectDraft.envKey)=1), which did not create this draft: \(reason). Nothing was created, "
+            + "and the GUI path was not tried because it writes plain text only. Remove that reason, "
+            + "use format: \"plain\", or use transport: \"imap\"."
     }
 
     static func fallbackNote(_ reason: String) -> String {
@@ -226,7 +244,7 @@ struct DirectDraftPath {
     private func attemptSteps(to: [String], subject: String, body: String, cc: [String]?, bcc: [String]?,
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
                               signature: ComposeSignatureSelection, timer: DirectDraftTimer) async -> Outcome {
-        if let no = DirectDraft.eligibility(enabled: enabled, format: format, to: to, cc: cc ?? [], bcc: bcc ?? [],
+        if let no = DirectDraft.eligibility(enabled: enabled, format: format, body: body, to: to, cc: cc ?? [], bcc: bcc ?? [],
                                             attachments: attachments ?? [], subject: subject, fromAddress: fromAddress,
                                             signature: signature) {
             return .notAttempted(no == .disabled ? nil : .ineligible(no))
@@ -299,9 +317,13 @@ struct DirectDraftPath {
         }
 
         let now = Date()
+        // Eligibility rendered it already; a body that cannot be rendered is condition 1 (#477).
+        guard let rendered = try? DirectDraft.renderBody(body, format: format) else {
+            return .notAttempted(.ineligible(.format))
+        }
         let message = DirectDraft.buildMessage(
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
-            subject: subject, body: body, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
+            subject: subject, rendered: rendered, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
         let draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
