@@ -35,9 +35,11 @@ def recipe() -> str:
 
 # The lines the recipe requires from a complete report: the binary prints each with two spaces before it.
 REPORT = ("REPORT from {name}\\n"
+          "Grants:\\n"
           "  Full Disk Access: granted [granted] — x.\\n"
           "  Automation (Mail): granted [granted] — x.\\n"
           "  Accessibility: granted [granted] — x.\\n"
+          "Compose paths:\\n"
           "  Direct-write draft: available\\n"
           "  GUI compose: available\\n"
           "  open_mailto: available — needs no permission\\n")
@@ -133,20 +135,20 @@ class CheckTccRecipeTests(unittest.TestCase):
     # spec-example: permission-check / Pre-release version is not run
     def test_pre_release_version_is_not_run(self):
         log = self.code_stub("6.1.0-rc.1")
-        self.run_recipe()
-        self.assertEqual(self.calls(log), ["--version"])
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
 
     # spec-example: permission-check / Leading zero is not run
     def test_leading_zero_is_not_run(self):
         log = self.code_stub("6.01.0")
-        self.run_recipe()
-        self.assertEqual(self.calls(log), ["--version"])
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
 
     # spec-example: permission-check / Long version output is not run
     def test_long_version_output_is_not_run(self):
         log = self.code_stub("6.1.0" + " " * 40)
-        self.run_recipe()
-        self.assertEqual(self.calls(log), ["--version"])
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
 
     # spec-example: permission-check / Standard error from --version is not accepted
     def test_standard_error_from_version_is_not_accepted(self):
@@ -270,8 +272,8 @@ class CheckTccRecipeTests(unittest.TestCase):
 
     # spec-example: permission-check / Labels without values are run-failed
     def test_labels_without_values_are_run_failed(self):
-        labels = ("  Full Disk Access:\\n  Automation (Mail):\\n  Accessibility:\\n"
-                  "  Direct-write draft:\\n  GUI compose:\\n  open_mailto:\\n")
+        labels = ("Grants:\\n  Full Disk Access:\\n  Automation (Mail):\\n  Accessibility:\\n"
+                  "Compose paths:\\n  Direct-write draft:\\n  GUI compose:\\n  open_mailto:\\n")
         self.code_stub("6.1.0", report=labels)
         out = self.run_recipe()
         self.assertIn("run-failed", out)
@@ -290,6 +292,112 @@ class CheckTccRecipeTests(unittest.TestCase):
         self.code_stub("6.1.0", report="  Full Disk Access: granted [granted] — x.\\n")
         out = self.run_recipe()
         self.assertIn("run-failed", out)
+
+    # spec-example: permission-check / Binary moved out of the extension is not given the flag
+    def test_binary_moved_out_of_the_extension_is_not_given_the_flag(self):
+        root = self.desktop_root()
+        server = root / "server"
+        server.mkdir()
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        log = self.home / "desktop.log"
+        binary = server / "CheAppleMailMCP"
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          f"[ \"$1\" = --version ] && {{ echo 6.1.0; /bin/mv \"{binary}\" \"{elsewhere}/moved\"; "
+                          f"/bin/ln -s \"{elsewhere}/moved\" \"{binary}\"; }}\n", encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
+        self.assertIn("changed", out)
+
+    # spec-example: permission-check / Claude Code binary turned into a symbolic link is not given the flag
+    def test_claude_code_binary_turned_into_a_symlink_is_not_given_the_flag(self):
+        directory = self.home / "bin"
+        directory.mkdir()
+        elsewhere = self.home / "elsewhere"
+        elsewhere.mkdir()
+        log = self.home / "code.log"
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          f"[ \"$1\" = --version ] && {{ echo 6.1.0; /bin/mv \"{binary}\" \"{elsewhere}/moved\"; "
+                          f"/bin/ln -s \"{elsewhere}/moved\" \"{binary}\"; }}\n", encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
+        self.assertIn("changed", out)
+
+    # spec-example: permission-check / Same-size rewrite is seen
+    def test_same_size_rewrite_is_seen(self):
+        directory = self.home / "bin"
+        directory.mkdir()
+        log = self.home / "code.log"
+        binary = directory / "CheAppleMailMCP"
+        binary.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"{log}\"\n"
+                          f"[ \"$1\" = --version ] && {{ echo 6.1.0; printf 'B' | /bin/dd of=\"{binary}\" bs=1 seek=$(( $(/usr/bin/wc -c < \"{binary}\") - 2 )) conv=notrunc 2>/dev/null; }}\n"
+                          "#AAAA\n", encoding="utf-8")
+        binary.chmod(0o755)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"], out)
+        self.assertIn("changed", out)
+
+    # spec-example: permission-check / Exit status 124 is not a timeout
+    def test_exit_status_124_is_not_a_timeout(self):
+        log = self.code_stub("6.1.0", version_status=124)
+        out = self.run_recipe()
+        self.assertEqual(self.calls(log), ["--version"])
+        self.assertIn("--version exited 124", out)
+        self.assertNotIn("timed out", out)
+
+    # spec-example: permission-check / A 48 KiB report is read
+    def test_a_48_kib_report_is_read(self):
+        padding = ("x" * 1023 + "\\n") * 48
+        self.code_stub("6.1.0", report=padding + REPORT.format(name="code"))
+        out = self.run_recipe()
+        self.assertNotIn("run-failed", out)
+        self.assertIn("REPORT from code", out)
+
+    # spec-example: permission-check / An 80 KiB report is cut
+    def test_an_80_kib_report_is_cut(self):
+        padding = ("x" * 1023 + "\\n") * 80
+        self.code_stub("6.1.0", report=padding + REPORT.format(name="code"))
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    # spec-example: permission-check / Contradictory state and code are run-failed
+    def test_contradictory_state_and_code_are_run_failed(self):
+        self.code_stub("6.1.0", report=REPORT.format(name="code").replace("Accessibility: granted [granted]",
+                                                                           "Accessibility: granted [denied]"))
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    def test_an_unknown_code_is_run_failed(self):
+        self.code_stub("6.1.0", report=REPORT.format(name="code").replace("Full Disk Access: granted [granted]",
+                                                                           "Full Disk Access: granted [bogus]"))
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    def test_a_grant_line_outside_its_section_does_not_count(self):
+        report = ("Compose paths:\\n  Full Disk Access: granted [granted] — x.\\n"
+                  "  Automation (Mail): granted [granted] — x.\\n  Accessibility: granted [granted] — x.\\n"
+                  "  Direct-write draft: available\\n  GUI compose: available\\n  open_mailto: available\\n")
+        self.code_stub("6.1.0", report=report)
+        out = self.run_recipe()
+        self.assertIn("run-failed", out)
+
+    def test_the_result_lines_carry_the_validated_fields(self):
+        self.code_stub("6.1.0")
+        out = self.run_recipe()
+        self.assertIn("result: Full Disk Access: granted [granted]", out)
+        self.assertIn("result: open_mailto: available", out)
+        self.assertIn("  | REPORT from code", out)
+
+    # spec-example: permission-check / An unresolvable entry does not hide a valid extension
+    def test_an_unresolvable_entry_does_not_hide_a_valid_extension(self):
+        log = self.desktop_stub("6.1.0")
+        (self.home / EXTENSIONS / "a.che-apple-mail-mcp").symlink_to(self.home / "missing" / "nowhere")
+        out = self.run_recipe()
+        self.assertIn("--print-tcc-path", self.calls(log), out)
+        self.assertIn("search-failed", out)
 
     # spec-example: permission-check / Lookalike extension is not run
     def test_lookalike_extension_is_not_run(self):
@@ -349,6 +457,7 @@ class CheckTccRecipeTests(unittest.TestCase):
         out = self.run_recipe()
         self.assertEqual(self.calls(outside), [], out)
         self.assertIn("--version", self.calls(inside), out)
+        self.assertIn("bin\\x0a", out)
 
     def test_a_large_manifest_is_still_read(self):
         # The shipped mcpb/manifest.json lists every tool and is over 64 KB.
