@@ -35,6 +35,9 @@ case .server:
         Diagnostics.emit(error.localizedDescription + "\n")
         exit(2)
     }
+case .printTCCPath:
+    // #817: status only — no prompt, no settings pane, Mail is not launched.
+    print(PermissionReport.live().text)
 case .checkFDA:
     exit(SetupCLI.runCheckFDA())
 case .checkFDAQuiet:

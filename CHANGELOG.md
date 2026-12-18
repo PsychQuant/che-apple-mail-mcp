@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `--print-tcc-path` prints, for the binary it runs as, its path, the Full Disk
+  Access, Automation (Mail) and Accessibility states, and which compose paths
+  those allow: the direct-write draft (Full Disk Access + Automation), GUI
+  compose (Accessibility + Automation) and `open_mailto` (none)
+  ([#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)). A path
+  is `not available` when a grant it needs is denied, and `cannot tell` when a
+  grant cannot be read (Mail not running, no Mail data); a denial wins. The
+  report says whose states they are (Full Disk Access and Accessibility: the
+  process macOS holds responsible for the run; Automation: the binary's own
+  grant) and points to `check_fda`, `check_automation` and
+  `check_accessibility` for a running server. It uses the existing
+  non-prompting probes only: no prompt, no settings pane, Mail is not launched.
+  The flag wins over `--setup`, `--check-fda` and `--version`; the
+  direct-transport commands keep their exact-argument rule. Binaries up to
+  6.0.0 do not know the flag and start the stdio server instead.
+
 ## [6.0.0] - 2026-12-18
 
 ### Changed

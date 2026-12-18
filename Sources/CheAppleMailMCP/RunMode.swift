@@ -14,6 +14,10 @@ public enum RunMode: Equatable {
     /// user's face on every session.
     case checkFDAQuiet
     case version       // --version — print AppVersion.current and exit (#303)
+    /// `--print-tcc-path` (#817): print the Full Disk Access, Automation and
+    /// Accessibility states this run sees and the compose paths they allow,
+    /// then exit. No prompt, no settings pane, Mail is not launched.
+    case printTCCPath
     /// `--direct-transport-set-credential <address>` (#742): store the password
     /// read from standard input in the server's own keychain item.
     case setDirectTransportCredential(address: String)
@@ -47,6 +51,9 @@ public enum RunMode: Equatable {
             return .forgetDirectTransportSend(messageID: words[1])
         }
         let flags = Set(words)
+        // #817: a status report wins over the flags that act (open a window or a
+        // pane) and over --version, as che-ical-mcp dispatches its --print-tcc-path.
+        if flags.contains("--print-tcc-path") { return .printTCCPath }
         if flags.contains("--setup") { return .setup }
         if flags.contains("--check-fda") {
             return flags.contains("--quiet") ? .checkFDAQuiet : .checkFDA
