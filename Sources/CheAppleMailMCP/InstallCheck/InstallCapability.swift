@@ -7,7 +7,7 @@ import Foundation
 /// A declared version (the wrapper's sidecar, the extension's manifest) is not bound to the executable:
 /// the wrapper replaces the binary and its sidecar separately, so a newer declaration can sit beside a
 /// binary that predates `--version` and would start the stdio server. The marker below is compiled into
-/// every binary that has the flags; the plugin command looks for the same bytes with `grep -F`.
+/// every binary that has the flags; the plugin command looks for the same bytes with a bounded perl scan.
 enum InstallCapability {
     /// Kept in the binary by `InstallCheck.Result.capability`, which prints it.
     static let marker = "che-apple-mail-mcp/check-installs/1"

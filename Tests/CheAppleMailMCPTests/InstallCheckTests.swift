@@ -400,7 +400,7 @@ final class InstallCheckTests: XCTestCase {
         addTeardownBlock {
             let killer = Process()
             killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-            killer.arguments = ["-KILL", "-f", "sleep \(duration)"]
+            killer.arguments = ["-KILL", "-f", "^sleep \(duration.replacingOccurrences(of: ".", with: "\\."))$"]
             try? killer.run()
             killer.waitUntilExit()
         }
@@ -455,12 +455,49 @@ final class InstallCheckTests: XCTestCase {
         var strict = previous
         strict.rlim_cur = 1024
         XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &strict), 0)
+        defer { _ = setrlimit(RLIMIT_FSIZE, &previous) }
         let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
-        XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &previous), 0)
-        XCTAssertEqual(run.stdout.count, 1024)
         var after = rlimit()
         XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &after), 0)
-        XCTAssertEqual(after.rlim_cur, previous.rlim_cur)
+        XCTAssertEqual(after.rlim_cur, 1024, "the stricter limit was not kept in the checking process")
+        XCTAssertEqual(run.stdout.count, 1024)
+    }
+
+    // spec-example: permission-check / A looser limit is restored after the run
+    func testALooserLimitIsRestoredAfterTheRun() {
+        write("#!/bin/sh\n/usr/bin/head -c 81920 /dev/zero | /usr/bin/tr '\\000' x\n", to: home + "/loud")
+        var previous = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &previous), 0)
+        var loose = previous
+        loose.rlim_cur = min(previous.rlim_max, 10 * 1_048_576)
+        XCTAssertEqual(setrlimit(RLIMIT_FSIZE, &loose), 0)
+        defer { _ = setrlimit(RLIMIT_FSIZE, &previous) }
+        let run = InstallSupervisor.run(path: home + "/loud", arguments: [], timeout: 10, precheck: { true })
+        var after = rlimit()
+        XCTAssertEqual(getrlimit(RLIMIT_FSIZE, &after), 0)
+        XCTAssertEqual(after.rlim_cur, loose.rlim_cur, "the checking process's limit was not restored")
+        XCTAssertEqual(run.stdout.count, 65_536)
+    }
+
+    // spec-example: permission-check / A server folder replaced after it is opened is not run
+    func testAServerFolderReplacedAfterItIsOpenedIsNotRun() throws {
+        let folder = extensionFolder()
+        recorder(at: folder + "/server/CheAppleMailMCP", name: "inside")
+        let outsideLog = recorder(at: home + "/outside/CheAppleMailMCP", name: "outside")
+        let locator = InstallLocator(home: home)
+        guard case .candidate(let candidate)? = locator.claudeDesktop().first else { return XCTFail("no candidate") }
+        var fired = false
+        InstallLocator.afterServerOpened = {
+            guard !fired else { return }
+            fired = true
+            XCTAssertEqual(rename(folder + "/server", folder + "/server-old"), 0)
+            XCTAssertEqual(symlink(self.home + "/outside", folder + "/server"), 0)
+        }
+        defer { InstallLocator.afterServerOpened = nil }
+        let run = InstallCheck.runSupervised(candidate, locator)
+        XCTAssertTrue(fired)
+        XCTAssertEqual(run.outcome, .changed)
+        XCTAssertEqual(calls(outsideLog), [])
     }
 
     // spec-example: permission-check / A precheck that outlives the deadline starts nothing
@@ -645,7 +682,7 @@ final class InstallCheckSignalTests: XCTestCase {
         addTeardownBlock {
             let killer = Process()
             killer.executableURL = URL(fileURLWithPath: "/usr/bin/pkill")
-            killer.arguments = ["-KILL", "-f", "sleep \(duration)"]
+            killer.arguments = ["-KILL", "-f", "^sleep \(duration.replacingOccurrences(of: ".", with: "\\."))$"]
             try? killer.run()
             killer.waitUntilExit()
         }
@@ -670,7 +707,7 @@ final class InstallCheckSignalTests: XCTestCase {
         try XCTSkipUnless(FileManager.default.fileExists(atPath: server.path),
                           "server executable not built next to the test bundle")
         let sleeper = uniqueSleep()
-        let home = try fixtureHome(stub: "#!/bin/sh\n# \(InstallCapability.marker)\n\(sleeper) &\necho $! > HOME_DIR/helper.pid\nwait\n")
+        let home = try fixtureHome(stub: "#!/bin/sh\n# \(InstallCapability.marker)\n\(sleeper) &\necho $! > 'HOME_DIR/helper.pid'\nwait\n")
         let pidFile = home + "/helper.pid"
         let process = checker(server, home: home, perl: "exec { $ARGV[0] } @ARGV or exit 127")
         try process.run()

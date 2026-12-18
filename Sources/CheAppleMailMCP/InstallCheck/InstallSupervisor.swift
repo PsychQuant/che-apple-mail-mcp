@@ -91,6 +91,7 @@ enum InstallSupervisor {
 
         var timedOut = false
         var lost: String?
+        var observed: SupervisedRun.Outcome?
         while true {
             var info = siginfo_t()
             var exited = false
@@ -99,6 +100,10 @@ enum InstallSupervisor {
             supervisorLock.lock()
             if waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT) == 0 {
                 exited = info.si_pid != 0
+                if exited {
+                    // The outcome is the one observed here; reaping later cannot turn it into a timeout.
+                    observed = info.si_code == CLD_EXITED ? .exited(info.si_status) : .signaled(info.si_status)
+                }
             } else if errno != EINTR {
                 lost = "could not wait for the binary: \(errnoDescription(errno))"
                 supervisedGroup = 0
@@ -125,6 +130,7 @@ enum InstallSupervisor {
 
         let outcome: SupervisedRun.Outcome
         if timedOut { outcome = .timedOut }
+        else if let observed { outcome = observed }
         else if let status {
             let signalNumber = status & 0x7f
             outcome = signalNumber == 0 ? .exited((status >> 8) & 0xff) : .signaled(signalNumber)
@@ -142,8 +148,9 @@ enum InstallSupervisor {
         case failed(String)
     }
 
-    /// Prepares the spawn, then, under the lock and right before `posix_spawn`, checks the install again
-    /// (`precheck`) and the deadline.
+    /// Prepares the spawn, checks the install again (`precheck`, outside the lock: it does filesystem work,
+    /// and a signal handler must never wait on it), then checks the deadline under the lock right before
+    /// `posix_spawn`.
     private static func spawn(path: String, arguments: [String], outFd: Int32, errFd: Int32,
                               cap: Int, deadline: UInt64, precheck: () -> Bool) -> Spawned {
         var fileActions: posix_spawn_file_actions_t?
@@ -187,12 +194,11 @@ enum InstallSupervisor {
             return .failed("could not set the file-size limit: \(errnoDescription(errno))")
         }
         var pid: pid_t = 0
-        supervisorLock.lock()
         guard precheck() else {
-            supervisorLock.unlock()
             _ = setrlimit(RLIMIT_FSIZE, &previous)
             return .changed
         }
+        supervisorLock.lock()
         guard DispatchTime.now().uptimeNanoseconds < deadline else {
             supervisorLock.unlock()
             _ = setrlimit(RLIMIT_FSIZE, &previous)
@@ -236,7 +242,11 @@ enum InstallSupervisor {
         let outFd = aboveStandard(open(folder + "/stdout", flags, 0o600))
         let errFd = aboveStandard(open(folder + "/stderr", flags, 0o600))
         // The files must be gone from disk before a child writes to them; any removal that fails means no run.
-        let removed = unlink(folder + "/stdout") == 0 && unlink(folder + "/stderr") == 0 && rmdir(folder) == 0
+        // Each removal is attempted on its own, so one failure does not leave the others behind.
+        let removedOut = unlink(folder + "/stdout") == 0
+        let removedErr = unlink(folder + "/stderr") == 0
+        let removedFolder = rmdir(folder) == 0
+        let removed = removedOut && removedErr && removedFolder
         guard outFd >= 0, errFd >= 0, removed else {
             if outFd >= 0 { close(outFd) }
             if errFd >= 0 { close(errFd) }

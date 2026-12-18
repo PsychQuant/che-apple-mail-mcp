@@ -23,7 +23,7 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 B="$HOME/bin/CheAppleMailMCP"
 if [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
   echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
-elif ! /usr/bin/perl -e 'alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = read($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
+elif ! /usr/bin/perl -e 'alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = sysread($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
   echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read within 30 s and 512 MB), so it is not run"
 else
   /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
@@ -40,10 +40,10 @@ fi
 輸出只有下面三種：
 
 - **`check-tcc:` 開頭的一行**：沒有執行二進位檔。`missing` 照第 3 節的 `binary-missing`、`needs-update` 照 `needs-update` 處理，並把那一行原樣告訴使用者。
-- **JSON**：照下面的規則畫表。
+- **JSON**：只有帶齊 `capability`、`installs`（陣列）與 `search_failures`（陣列）的物件，才照下面的規則畫表；缺任何一個，照下一點處理。
 - **其他任何輸出**（沒有輸出、只有一行版本號、結束碼不是 0）：說檢查沒有完成，把輸出原樣給使用者看，不推論原因，不執行別的東西。
 
-JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地方抄值。從檔案系統來的字串（`binary`、`extension_name`、`reason`、`place`）可能含換行或表格符號：照原始 JSON 裡的寫法顯示（保留 `\n` 這類跳脫），表格裡的 `|` 寫成 `\|`，不讓任何一格跨行。
+JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地方抄值。從檔案系統來的字串（`binary`、`extension_name`、`reason`、`place`）可能含換行、表格符號、Markdown 或 HTML：照原始 JSON 裡的寫法（保留 `\n` 這類跳脫）放進行內程式碼格式顯示，表格裡的 `|` 寫成 `\|`，字串本身含反引號時改用夠長的反引號包住；不讓任何一格跨行，也不讓其中的 Markdown 或 HTML（例如 `<br>`）生效。
 
 | 欄 | 取自 |
 |---|---|

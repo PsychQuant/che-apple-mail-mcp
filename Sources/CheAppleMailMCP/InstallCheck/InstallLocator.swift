@@ -182,6 +182,7 @@ struct InstallLocator {
             return .searchFailure(place: place, reason: "server cannot be opened: \(errnoDescription(code))")
         }
         defer { close(serverFd) }
+        Self.afterServerOpened?()
         switch Self.identity(in: serverFd, name: Self.binaryName) {
         case .failure(.failed(let code)):
             if code == ENOENT {
@@ -204,7 +205,13 @@ struct InstallLocator {
         }
     }
 
-    /// True when resolving the candidate's install again gives the same path and the same identity.
+    /// Test hook: runs after the Desktop `server` folder is opened and before the binary's identity is read.
+    nonisolated(unsafe) static var afterServerOpened: (() -> Void)?
+
+    /// True when resolving the candidate's install again gives the same path and the same identity, and the
+    /// path that will be executed still leads to that file: its `realpath` is the path itself and the file
+    /// it names (following the path as `posix_spawn` will) has that identity. The descriptor walk alone
+    /// could describe a folder that the path no longer reaches.
     func stillTheSame(_ candidate: InstallCandidate) -> Bool {
         let again: LocatorFinding?
         switch candidate.kind {
@@ -212,7 +219,11 @@ struct InstallLocator {
         case .claudeDesktop: again = candidate.extensionName.flatMap { desktopEntry($0) }
         }
         guard case .candidate(let now)? = again else { return false }
-        return Array(now.path.utf8) == Array(candidate.path.utf8) && now.identity == candidate.identity
+        guard Array(now.path.utf8) == Array(candidate.path.utf8), now.identity == candidate.identity else { return false }
+        guard case .success(let resolved) = resolvedPath(candidate.path),
+              Array(resolved.utf8) == Array(candidate.path.utf8),
+              case .success(let atPath) = FileIdentity.read(candidate.path) else { return false }
+        return atPath == candidate.identity
     }
 
     // MARK: Helpers
