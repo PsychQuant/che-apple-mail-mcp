@@ -8,7 +8,8 @@ import XCTest
 /// `list_emails` and `get_unread_count`. A synthetic index and a server that
 /// may not use Mail (`never`), so an answer can only come from the local read.
 final class AccountIdLocalReadTests: XCTestCase {
-    private func server() async throws -> CheAppleMailMCPServer {
+    private func server(extraSQL: String = "",
+                        mapping: [String: String] = ["UUID-A": "Shared", "UUID-B": "Shared"]) async throws -> CheAppleMailMCPServer {
         let fm = FileManager.default
         let dir = fm.temporaryDirectory.appendingPathComponent("AccountIdLocalRead-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -31,9 +32,24 @@ final class AccountIdLocalReadTests: XCTestCase {
         INSERT INTO subjects VALUES (1, 'from A'), (2, 'from B');
         INSERT INTO messages (ROWID, subject, sender, mailbox, date_received) VALUES (1, 1, 1, 1, 1001), (2, 2, 1, 2, 1002);
         """
-        guard sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK else { throw NSError(domain: "AccountIdLocalReadTests", code: 2) }
+        guard sqlite3_exec(db, sql + extraSQL, nil, nil, nil) == SQLITE_OK else { throw NSError(domain: "AccountIdLocalReadTests", code: 2) }
         return try await CheAppleMailMCPServer(databasePath: path, classificationDirectory: dir,
-                                               accountMapping: ["UUID-A": "Shared", "UUID-B": "Shared"], appAccess: .never)
+                                               accountMapping: mapping, appAccess: .never)
+    }
+
+    /// `list_mailboxes` with `account_name` alone keeps the earlier scope, even though the
+    /// server resolves the name to a UUID first; only an `account_id` the caller gave is exact.
+    func testListMailboxesByNameKeepsTheEarlierScope() async throws {
+        let server = try await server(extraSQL: "INSERT INTO mailboxes VALUES (3, 'imap://uuid-a/Other', 1, 0);",
+                                      mapping: ["UUID-A": "solo@example.invalid"])
+        func count(_ arguments: [String: Value]) async throws -> Int {
+            let raw = try await server.executeToolCall(name: "list_mailboxes", arguments: arguments)
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [Any]).count
+        }
+        let byName = try await count(["account_name": .string("solo@example.invalid")])
+        XCTAssertEqual(byName, 2, "INBOX and the lower-case spelling, as before")
+        let byId = try await count(["account_id": .string("UUID-A")])
+        XCTAssertEqual(byId, 1, "an explicit id is exact")
     }
 
     func testAccountIdReachesTheLocalReadOfBothTools() async throws {

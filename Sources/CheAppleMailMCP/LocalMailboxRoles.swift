@@ -86,7 +86,12 @@ struct LocalMailboxRoles {
                 let components = row.url.pathComponents
                 result[key] = row.url.mailboxName
                 result[key + "_path_components"] = components
-                if !components.contains(where: { $0.contains("/") }) {
+                // Left out when a component holds a slash by bytes (a combining mark can follow it)
+                // or a control character: the joined path would not say where components end.
+                if !components.contains(where: { component in
+                    component.utf8.contains(0x2F)
+                        || component.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+                }) {
                     result[key + "_path"] = components.joined(separator: "/")
                 }
             }

@@ -210,16 +210,15 @@ struct LocalMailReaders: Sendable {
     static func signatureText(from html: String) throws -> String {
         let input = Array(html.utf8)
         var output: [UInt8] = []
-        // nil while text is visible; "head" or "template" while it is hidden. Hidden content is
-        // still markup, so its tags are read: an inner template is counted, and an element whose
-        // content is text is skipped whole.
-        var hidden: String?
-        // Templates nest: the hidden region ends at the end tag of the outermost one.
-        var templates = 0
+        // The hiding elements open around the current position, innermost last: `head` only at
+        // the bottom, `template` at any depth. Hidden content is still markup, so its tags are
+        // read: a template inside head or inside another template is counted, and an element
+        // whose content is text is skipped whole.
+        var stack: [String] = []
         var index = 0
         while index < input.count {
             let byte = input[index]
-            if hidden != nil && byte != 60 { index += 1; continue }
+            if !stack.isEmpty && byte != 60 { index += 1; continue }
             if byte == 60 { // <
                 if input[index...].starts(with: [60, 33, 45, 45]) { // <!-- ... -->
                     index += 4
@@ -237,24 +236,24 @@ struct LocalMailReaders: Sendable {
                 let name = String(decoding: (closing ? inner.dropFirst() : inner)
                     .prefix { $0 > 32 && $0 != 47 && $0 != 62 }
                     .map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
-                // Text, not markup, up to the element's own end tag: script and style wherever
-                // they stand, textarea and title while hidden.
-                if !closing, ["script", "style"].contains(name)
-                    || (hidden != nil && ["textarea", "title"].contains(name)) {
-                    index = try endOfSignatureRawText(name, input, from: index)
+                // Text, not markup, up to the element's own end tag. Script and style are never
+                // shown; a visible textarea or title shows its text as written.
+                if !closing, ["script", "style", "textarea", "title"].contains(name) {
+                    let raw = try endOfSignatureRawText(name, input, from: index)
+                    if stack.isEmpty, name == "textarea" || name == "title" {
+                        appendText(input[index..<raw.content], to: &output)
+                    }
+                    index = raw.after
                     continue
                 }
-                switch hidden {
-                case "template":
-                    if name == "template" {
-                        if !closing { templates += 1 } else if templates > 0 { templates -= 1 } else { hidden = nil }
-                    }
-                case "head":
-                    if closing, name == "head" { hidden = nil }
-                default:
-                    if !closing, name == "head" || name == "template" {
-                        hidden = name
-                    } else if (!closing && ["br", "div", "p", "li"].contains(name))
+                if name == "template" {
+                    if !closing { stack.append("template") }
+                    else if stack.last == "template" { stack.removeLast() }
+                } else if name == "head" {
+                    if !closing, stack.isEmpty { stack.append("head") }
+                    else if closing, stack.last == "head" { stack.removeLast() }
+                } else if stack.isEmpty {
+                    if (!closing && ["br", "div", "p", "li"].contains(name))
                                 || (closing && ["div", "p", "li", "tr"].contains(name)),
                               !output.isEmpty, output.last != 10 {
                         output.append(10)
@@ -265,13 +264,11 @@ struct LocalMailReaders: Sendable {
                 output.append(contentsOf: value.utf8)
                 index = end + 1
             } else {
-                if byte == 9 || byte == 10 || byte == 13 || byte == 32 {
-                    if !output.isEmpty, output.last != 32, output.last != 10 { output.append(32) }
-                } else { output.append(byte) }
+                appendText(input[index...index], to: &output)
                 index += 1
             }
         }
-        guard hidden == nil else { throw Failure.unavailable }
+        guard stack.isEmpty else { throw Failure.unavailable }
         return String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -290,15 +287,25 @@ struct LocalMailReaders: Sendable {
         throw Failure.unavailable
     }
 
-    /// Just past the end tag of the element `name` whose text content starts at `from`.
-    private static func endOfSignatureRawText(_ name: String, _ input: [UInt8], from: Int) throws -> Int {
+    /// Text bytes, with runs of whitespace kept to one space.
+    private static func appendText(_ bytes: ArraySlice<UInt8>, to output: inout [UInt8]) {
+        for byte in bytes {
+            if byte == 9 || byte == 10 || byte == 13 || byte == 32 {
+                if !output.isEmpty, output.last != 32, output.last != 10 { output.append(32) }
+            } else { output.append(byte) }
+        }
+    }
+
+    /// Where the text content that starts at `from` ends (the `<` of the element's end tag) and
+    /// where reading goes on (just past that end tag).
+    private static func endOfSignatureRawText(_ name: String, _ input: [UInt8], from: Int) throws -> (content: Int, after: Int) {
         let bytes = Array(name.utf8)
         var scan = from
         while scan + 2 + bytes.count < input.count {
             if input[scan] == 60, input[scan + 1] == 47,
                zip(input[(scan + 2)...], bytes).allSatisfy({ ((65...90).contains($0) ? $0 | 0x20 : $0) == $1 }),
                [9, 10, 12, 13, 32, 47, 62].contains(input[scan + 2 + bytes.count]) {
-                return try endOfSignatureTag(input, from: scan + 2 + bytes.count)
+                return (scan, try endOfSignatureTag(input, from: scan + 2 + bytes.count))
             }
             scan += 1
         }

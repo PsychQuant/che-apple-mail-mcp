@@ -212,12 +212,25 @@ final class IMAPMIMEDraftTests: XCTestCase {
             ("<head><?xml version=1?>hidden</head>Shown", "Shown"),
             // An end tag that never reaches `>` is not one: the content runs to the end.
             ("<textarea>A </textarea unfinished", "A </textarea unfinished"),
+            // The last `>` sits in a quote that never closes: still no end tag.
+            ("<textarea>A </textarea data-note=\">", "A </textarea data-note=\">"),
             // Names are compared by ASCII case only: KELVIN SIGN is not the letter k.
             ("<head><lin\u{212A}>Shown</lin\u{212A}>", "Shown"),
         ]
         for row in rows {
             XCTAssertEqual(IMAPMIMEDraftBody.plainAlternative(row.html), row.plain, row.html)
         }
+    }
+
+    /// Many end-tag candidates that never reach `>` are read in one pass, not one rescan each
+    /// (round 5 of #777: the round 4 fix made this quadratic).
+    func testManyUnfinishedEndTagsAreReadInLinearTime() {
+        let body = "<textarea>" + String(repeating: "</textarea x", count: 8_000)
+        let started = Date()
+        let plain = IMAPMIMEDraftBody.plainAlternative(body)
+        XCTAssertLessThan(Date().timeIntervalSince(started), 1.0, "the scan rescanned the tail for every candidate")
+        XCTAssertTrue(plain.hasPrefix("</textarea x</textarea x"))
+        XCTAssertEqual(plain.count, ("</textarea x" as String).count * 8_000)
     }
 
     // spec-example: imap-mime-drafts / Bodies without visible text

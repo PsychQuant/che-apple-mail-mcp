@@ -2385,7 +2385,7 @@ A row SHALL never be dropped, and its other fields SHALL not change, because its
 ---
 ### Requirement: list_emails and get_unread_count scope the local read by account_id
 
-When `list_emails` or `get_unread_count` is given a non-empty `account_id`, the local read SHALL return only rows of the account with exactly that identifier, whatever `account_name` says and whichever accounts share that display name. The identifier SHALL be compared as written with the account part of the mailbox URL, the text between `://` and the next `/`: `%` and `_` in it SHALL NOT match other characters, another letter case is another identifier, and an identifier whose bytes hold a `/` names no account, also when a combining mark follows the slash. A mailbox whose URL has no `://`, and a mailbox of the On My Mac store (URL scheme `local` in any letter case) that carries the identifier, are not mailboxes of the account. An empty or absent `account_id` SHALL leave the scope to `account_name`, as before: the account it resolves to is matched as it was before this requirement, ASCII case folded. When the mailbox is not found in the account that `account_id` names, `list_emails` SHALL report that from the local read and SHALL NOT ask Mail for the same mailbox.
+When `list_emails` or `get_unread_count` is given a non-empty `account_id`, the local read SHALL return only rows of the account with exactly that identifier, whatever `account_name` says and whichever accounts share that display name. The identifier SHALL be compared as written with the account part of the mailbox URL, the text between `://` and the next `/`: `%` and `_` in it SHALL NOT match other characters, another letter case is another identifier, and an identifier whose bytes hold a `/` names no account, also when a combining mark follows the slash. A mailbox whose URL has no `://`, and a mailbox of the On My Mac store (URL scheme `local` in any letter case) that carries the identifier, are not mailboxes of the account. An empty or absent `account_id` SHALL leave the scope to `account_name`, as before: the account it resolves to is matched as it was before this requirement, ASCII case folded. `list_mailboxes` follows the same two rules: an `account_id` the caller gave is compared exactly, and one the server resolved from `account_name` is matched as before. When the mailbox is not found in the account that `account_id` names, `list_emails` SHALL report that from the local read and SHALL NOT ask Mail for the same mailbox.
 
 #### Scenario: Two accounts share a display name
 
@@ -2411,7 +2411,7 @@ When `list_emails` or `get_unread_count` is given a non-empty `account_id`, the 
 - **THEN** the result is the one in the last column
 
 <!-- @trace
-source: idd-777-fix4
+source: idd-777-fix5
 updated: 2026-12-18
 code:
   - .spectra.yaml

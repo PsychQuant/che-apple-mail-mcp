@@ -1358,7 +1358,9 @@ class CheAppleMailMCPServer {
                     // The local directories carry addresses, not Mail's display names: a name that
                     // matches none of them may still be an account's. That is "cannot tell". An
                     // explicit account_id that no directory carries is no account.
-                    if accountId == nil {
+                    // Whether the caller gave an id, not whether the name resolved to one: a stale
+                    // address mapping can resolve the name to a UUID that has no directory.
+                    if (decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty {
                         throw MailAccessPolicy.unavailable(invokedTool, "No local account directory carries this name. The "
                             + "directories hold addresses, not Mail's display names, so the name cannot be told locally. Pass the account_id.")
                     }
@@ -1377,7 +1379,11 @@ class CheAppleMailMCPServer {
             let accountId = try resolveAccountId(accountId: decodeAccountId(arguments, tool: invokedTool), accountName: accountName ?? "", tool: invokedTool)
             if let reader = try readIndex(for: invokedTool) {
                 do {
-                    let mailboxes = try reader.listMailboxes(accountName: accountName, accountId: accountId)
+                    // Only an account_id the caller gave is compared exactly; one resolved from the
+                    // name keeps the earlier scope.
+                    let explicit = !(decodeAccountId(arguments, tool: invokedTool) ?? "").isEmpty
+                    let mailboxes = try reader.listMailboxes(accountName: accountName, accountId: accountId,
+                                                             exactAccountId: explicit)
                     return formatJSON(mailboxes)
                 } catch let error where Self.isIndexReadFailure(error) {
                     try logIndexFallback(invokedTool, error)

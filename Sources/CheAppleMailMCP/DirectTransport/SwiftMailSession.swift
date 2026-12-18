@@ -13,7 +13,7 @@ extension SwiftMailSession: VerifiedIMAPSession {
             let selectable = listed.filter { box in
                 let resolved = namespace?.resolveMailboxPath(box.name) ?? box.name
                 return !box.attributes.contains(.noSelect) && box.name.utf8.elementsEqual(resolved.utf8)
-                    && (!box.name.contains("/") || box.hierarchyDelimiter == "/")
+                    && (!box.name.utf8.contains(0x2F) || box.hierarchyDelimiter == "/")
             }.map(\.name)
             var trash = listed.filter { $0.attributes.contains(.trash) }.map(\.name)
             if needTrash {

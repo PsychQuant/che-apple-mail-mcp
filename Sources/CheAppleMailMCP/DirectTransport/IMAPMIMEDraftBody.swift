@@ -163,6 +163,11 @@ enum IMAPMIMEDraftBody {
     /// inside a quoted value does not count. The end of the input when the tag
     /// has no end.
     private static func endOfTag(in bytes: [UInt8], from: Int) -> Int {
+        endOfTagFound(in: bytes, from: from).end
+    }
+
+    /// As `endOfTag`, and whether a `>` outside a quoted value was found at all.
+    private static func endOfTagFound(in bytes: [UInt8], from: Int) -> (end: Int, found: Bool) {
         let spaces: Set<UInt8> = [9, 10, 12, 13, 32]
         var i = from
         var quote: UInt8?
@@ -177,10 +182,10 @@ enum IMAPMIMEDraftBody {
             if let open = quote {
                 if c == open { quote = nil }
             } else if unquoted {
-                if c == 62 { break }
+                if c == 62 { return (i, true) }
                 if spaces.contains(c) { unquoted = false }
             } else if c == 62 {
-                break
+                return (i, true)
             } else if valueStarts {
                 if spaces.contains(c) { continue }
                 valueStarts = false
@@ -189,7 +194,7 @@ enum IMAPMIMEDraftBody {
                 valueStarts = true
             }
         }
-        return i
+        return (i, false)
     }
 
     /// The index just past the first `needle` at or after `from`, or nil.
@@ -221,10 +226,12 @@ enum IMAPMIMEDraftBody {
                 let after = i + 2 + name.count
                 // The name ends at an HTML space, `/` or `>`: `</scripts>` and
                 // `</style` followed by a vertical tab are not the end tag.
-                // An end tag that never reaches its `>` is not one: the content runs on.
+                // An end tag that never reaches a `>` outside quotes is not one. Its scan ran to
+                // the end of the input, so no later candidate can end either: the content runs
+                // to the end. Stopping here keeps the scan linear.
                 if nameEnd.contains(bytes[after]) {
-                    let end = endOfTag(in: bytes, from: after)
-                    if end <= bytes.count, end > after, bytes[end - 1] == 62 { return (i, end) }
+                    let tag = endOfTagFound(in: bytes, from: after)
+                    return tag.found ? (i, tag.end) : (bytes.count, bytes.count)
                 }
             }
             i += 1

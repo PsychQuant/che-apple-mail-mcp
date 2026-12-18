@@ -243,8 +243,12 @@ final class LocalMailReaderTests: XCTestCase {
                      // In head as in template; with the slash form; and an end tag whose quoted value holds `>`.
                      "<head><script>const s = \"</head>\"; const note = \"private\";</script></head><body>Shown</body>",
                      "<template><script/>let s = \"</template>\";</script>Hidden</template>Shown",
-                     "<template><textarea>x</textarea data-note=\"> </template>\">private</template>Shown"] {
+                     "<template><textarea>x</textarea data-note=\"> </template>\">private</template>Shown",
+                     // A template inside head is counted: its `</head>` text ends nothing.
+                     "<head><template></head>Hidden</template></head><body>Shown</body>"] {
             XCTAssertEqual(try LocalMailReaders.signatureText(from: html), "Shown", html)
         }
+        // A visible textarea shows its content as written.
+        XCTAssertEqual(try LocalMailReaders.signatureText(from: "<textarea>Keep <b>this</b></textarea>"), "Keep <b>this</b>")
     }
 }

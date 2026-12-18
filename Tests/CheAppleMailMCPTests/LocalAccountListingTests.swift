@@ -142,6 +142,14 @@ final class LocalAccountListingTests: XCTestCase {
             XCTFail("never cannot answer for that name")
         } catch { XCTAssertTrue(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), error.localizedDescription) }
         XCTAssertEqual(quiet.value, 0)
+        // A name the address mapping resolves to a UUID that has no directory is not an
+        // explicit account_id: it still cannot be told.
+        let (stale, still) = try await makeServer(.never, directories: [id], mapping: [id: owner, exchange: alias])
+        do {
+            _ = try await stale.executeToolCall(name: "get_account_info", arguments: ["account_name": .string(alias)])
+            XCTFail("never cannot answer for that name")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("LOCAL_DATA_UNAVAILABLE"), error.localizedDescription) }
+        XCTAssertEqual(still.value, 0)
     }
 
     func testConfiguredIsAnOptionalBooleanOnTheWire() throws {

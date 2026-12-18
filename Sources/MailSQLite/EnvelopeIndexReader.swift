@@ -595,7 +595,10 @@ public final class EnvelopeIndexReader {
     /// - Throws: `MailSQLiteError.accountNotResolvable` if a non-empty
     ///   `accountName` resolves to no configured account (never silently returns
     ///   every account's mailboxes — the #202 latent bug).
-    public func listMailboxes(accountName: String? = nil, accountId: String? = nil) throws -> [[String: Any]] {
+    /// `exactAccountId`: whether `accountId` is one the caller gave (#739: compared exactly) or one
+    /// resolved from `accountName` (matched as before).
+    public func listMailboxes(accountName: String? = nil, accountId: String? = nil,
+                              exactAccountId: Bool = true) throws -> [[String: Any]] {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 
         var sql = "SELECT url, total_count, unread_count FROM mailboxes"
@@ -606,7 +609,7 @@ public final class EnvelopeIndexReader {
         // UUID — if it doesn't, THROW rather than silently dropping the WHERE
         // clause (which returned *every* account's mailboxes). No selector → all.
         if let accountId = accountId, !accountId.isEmpty {
-            let scope = Self.accountCondition("url", accountId)
+            let scope = Self.scopeCondition("url", accountId, explicit: exactAccountId)
             sql += " WHERE " + scope.sql
             bindings.append(contentsOf: scope.bindings)
         } else if let accountName = accountName, !accountName.isEmpty {

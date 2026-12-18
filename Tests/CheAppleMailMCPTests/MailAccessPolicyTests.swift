@@ -352,6 +352,32 @@ final class MailAccessPolicyTests: XCTestCase {
         setenv(DirectDraft.envKey, "1", 1)
     }
 
+    /// The direct-write variable is read in exactly three places, all on the `create_draft`
+    /// path or its messages; the reply and forward handlers never read it. Together with the
+    /// comparison above (same scripts and outcome with the variable set and unset), that is
+    /// why reply and forward take Mail's editor path either way. This is a source check: the
+    /// body reaching the editor is not exercised here.
+    // spectra-scenario: message-composition / The direct-write source is unavailable to the other composing tools
+    func testOnlyTheCreateDraftPathReadsTheDirectWriteVariable() throws {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let sources = root.appendingPathComponent("Sources")
+        var readers: [String] = []
+        for case let url as URL in FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)! where url.pathExtension == "swift" {
+            let text = try String(contentsOf: url, encoding: .utf8)
+            for line in text.split(separator: "\n") where line.contains("DirectDraft.isEnabled") && !line.trimmingCharacters(in: .whitespaces).hasPrefix("//") {
+                readers.append(url.lastPathComponent)
+            }
+        }
+        XCTAssertEqual(readers.sorted(), ["DirectDraftPath.swift", "MailtoCompose.swift", "Server.swift"])
+        let server = try String(contentsOf: sources.appendingPathComponent("CheAppleMailMCP/Server.swift"), encoding: .utf8)
+        let line = try XCTUnwrap(server.split(separator: "\n", omittingEmptySubsequences: false).firstIndex { $0.contains("DirectDraft.isEnabled") })
+        let before = server.split(separator: "\n", omittingEmptySubsequences: false)[..<line]
+        let lastCase = try XCTUnwrap(before.last { $0.trimmingCharacters(in: .whitespaces).hasPrefix("case \"") })
+        XCTAssertTrue(lastCase.contains("\"create_draft\""), "the server reads it under: \(lastCase)")
+        let controller = try String(contentsOf: sources.appendingPathComponent("CheAppleMailMCP/AppleScript/MailController.swift"), encoding: .utf8)
+        XCTAssertFalse(controller.contains("DirectDraft"), "the reply and forward implementations never consult it")
+    }
+
     func testExactlySixToolsPublishAnExplicitIMAPChoice() throws {
         var found = Set<String>()
         for tool in CheAppleMailMCPServer.defineTools() {

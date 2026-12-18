@@ -118,6 +118,18 @@ final class LocalMailboxRoleTests: LocalMailboxRoleFixture {
         XCTAssertNotNil(fields["junk"]); XCTAssertNotNil(fields["trash"])
     }
 
+    /// The flat path is left out when a component holds a slash by bytes (also before a
+    /// combining mark) or a control character; the components are always given.
+    func testTheFlatPathIsLeftOutForASlashByBytesOrAControlCharacter() throws {
+        for (url, component) in [("Parent%2F%CC%81Drafts", "Parent/\u{301}Drafts"), ("Work%0ADrafts", "Work\nDrafts")] {
+            try sql("DELETE FROM mailboxes WHERE ROWID = 20; INSERT INTO mailboxes(ROWID,url) VALUES (20,'imap://\(account)/\(url)')")
+            try configure([account: ["drafts": [component]]])
+            let fields = try XCTUnwrap(roles().getSpecialMailboxes(accountId: account))
+            XCTAssertEqual(fields["drafts_path_components"] as? [String], [component], url)
+            XCTAssertNil(fields["drafts_path"], url)
+        }
+    }
+
     func testNoImplicitRoleAndFallbackOnlyWhenNothingWasConfigured() throws {
         XCTAssertNil(try roles(.auto).getSpecialMailboxes(accountId: nil))
         XCTAssertNil(try roles(.auto).listDrafts(accountId: account))

@@ -187,7 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mailbox URL exactly. An On My Mac mailbox that carries the identifier,
   and a row whose URL has no account part, are not counted for the account;
   an identifier holding `/` by bytes names no account. A scope from
-  `account_name` alone is matched as before. Until now a path under an account (`UUID/Parent`),
+  `account_name` alone is matched as before, in `list_mailboxes` too. Until now a path under an account (`UUID/Parent`),
   another letter case, or `%` and `_` followed by a combining mark could match
   another account's mailboxes. `list_mailboxes` uses the same condition (#739).
 - A role configured in `mailbox-roles.json` is looked up among the account's
@@ -200,13 +200,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   established for two roles fails the call; and mailboxes left out on the
   strength of Mail's account list are reported as `exclusion_source: "mail"`.
 - The plain-text alternative of an IMAP HTML draft keeps the visible text when
-  `</head>` and `<body>` are left out, when an unquoted attribute value holds
+  `</head>` and `<body>` are left out (the scan is linear in the body's length), when an unquoted attribute value holds
   an apostrophe, and when a `textarea` holds `</template>` (#785).
   It also keeps it when an unquoted value holds a second `=`, when a
   `textarea` has no end tag, and when a declaration stands in an unclosed
   `head`. `get_signature` keeps the text of nested `template` elements hidden,
   also when a `script`, `style` or `textarea` in them holds `</template>`, and
-  reads `<script/>` as a script. Batch reads check each item's message id
+  reads `<script/>` as a script; a template inside `head` is counted, and a
+  visible `textarea` shows its text as written. Batch reads check each item's message id
   first, in `auto` too, so a malformed id never reaches a Mail script.
 - A flag tool called with a `draft_receipt` now reports the drafts lookup's own
   refusal, for example a SPECIAL-USE capability in another letter case,
