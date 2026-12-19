@@ -1589,19 +1589,19 @@ code:
 
 `create_draft` without `transport: "imap"` SHALL accept `reply_to_message_id`, the Message-ID of the original with or without angle brackets, when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`, and SHALL then accept the boolean `include_original`, default `true`. When the variable has any other value, or is unset, `reply_to_message_id` SHALL be refused by name before any Mail work, with an error that names `transport: "imap"` and the variable. `include_original` without `reply_to_message_id`, a `reply_to_message_id` that is not one Message-ID, an `include_original` that is not a boolean, and a reply whose `subject` holds a NUL character, which neither the store nor the header keeps, SHALL be refused as invalid parameters. A Message-ID here is printable ASCII without spaces or angle brackets that holds an `@` with text on both sides. These two parameters SHALL be checked before `format`, so that a reply without the variable is refused by `reply_to_message_id` in every format. The recipients and the subject SHALL be exactly the ones the caller gives: the system SHALL NOT infer a recipient from the original and SHALL NOT add `Re: `.
 
-The original SHALL be looked up by its Message-ID in the local index, among messages not marked deleted. The sender of a message chooses its Message-ID, so several different messages can carry one id, and the index row that comes first says nothing about which of them the caller means. A message SHALL be used only from the account of `from_address`, and not from the Junk or Trash mailbox of that account or a mailbox under one of them; these two are the ones Mail confirms by its own objects (#376), never a mailbox with such a name. Every remaining row SHALL be read before one is used. A row is a copy of the original when its `.emlx` carries the requested id in its `Message-ID` header and no other, of whatever length; a row whose file carries anything else is no copy and SHALL be passed over. The copies SHALL be one message: they SHALL agree in sender, date, `In-Reply-To`, `References` and, where a copy is complete, in their text and HTML bodies, line endings aside. The call SHALL fail at gate (10), with nothing written, with a reason that says which of these holds:
+The original SHALL be looked up by its Message-ID in the local index, among messages not marked deleted. The sender of a message chooses its Message-ID, so several different messages can carry one id, and the index row that comes first says nothing about which of them the caller means. A message SHALL be used only from the account of `from_address`, and not from the Junk or Trash mailbox of that account or a mailbox under one of them; these two are the ones Mail confirms by its own objects (#376), never a mailbox with such a name. A message there is ignored, also when it carries the same Message-ID. Mail SHALL be asked first and the index read after it, at most 1000 rows with the id, and every remaining row SHALL be read before one is used. Under the write lock and before anything is written, the rows with the id that are not marked deleted SHALL be read once more: when a row was added, moved or deleted since, the call SHALL fail at gate (10) and ask to call again. A row is a copy of the original when its `.emlx` carries the requested id in its `Message-ID` header and no other, of whatever length; a row whose file carries anything else is no copy and SHALL be passed over. The copies SHALL be one message: they SHALL agree in sender, date, subject, `In-Reply-To`, `References` and, where a copy is complete, in their text and HTML bodies, line endings aside. Nothing else is compared: messages that differ only in, say, recipients or attachments count as copies. The call SHALL fail at gate (10), with nothing written, with a reason that says which of these holds:
 
 - no local message has the Message-ID;
 - only another account has it (naming `from_address`);
 - it stands only in Junk or Trash;
 - the Junk and Trash mailboxes of the account could not be confirmed;
-- more than 50 rows have it;
+- more than 50 of these rows, or more than 1000 rows in all, have it;
 - the file of a row is missing or unreadable, so that the copies cannot be compared;
 - no file holds exactly the requested Message-ID;
 - `include_original` is `true` and a copy is only partly downloaded (naming `include_original: false`);
 - the copies are different messages (naming in what they differ).
 
-The tool result SHALL name the row id, the sender and the date of the message the draft replies to and say whether it is quoted. The sender is received text: it SHALL stand on one line and be cut to 200 Unicode scalars.
+The tool result SHALL name the row id, the sender and the date of the message the draft replies to and say whether it is quoted. The date is the one of the index, else the one of the `Date` header, else the result says that it is unknown. The sender is received text: it SHALL stand on one line and be cut to 200 Unicode scalars.
 
 The draft SHALL carry `In-Reply-To` with the original's Message-ID, and `References` with the original's reference chain followed by its Message-ID (RFC 5322 section 3.6.4): the ids of the original's `References` header, or, when it has none, the id of its `In-Reply-To` header when that holds exactly one id, of whatever length. An id taken from received mail SHALL be used only when it is such a Message-ID in angle brackets and stands outside a comment in parentheses and outside a quoted string; anything else in those headers SHALL be ignored, and a `<` that begins no such id SHALL NOT change how the comments and quoted strings after it are read. After a comment that is never closed, the rest of the header SHALL be read as the text of a comment is: quotes have no meaning there, a backslash escapes the next character, and a comment that is closed is still skipped. A repeated id SHALL be kept once, at its first place, and the original's own Message-ID SHALL stand last only. A chain longer than 100 ids SHALL be cut to its first id and its last 99. No line of these headers SHALL exceed 998 octets: an id in those headers that does not fit on a continuation line of its own (longer than 995 octets without its brackets) SHALL be ignored, without changing how what follows it is read, and a `reply_to_message_id` that does not SHALL be refused as an invalid parameter.
 
@@ -1770,7 +1770,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **THEN** the draft is created, quotes the text of the two copies, and the result names the first copy's row id, `Ann Lee <ann@example.invalid>` and the date
 
 ##### Example: two messages with one Message-ID
-- **GIVEN** two messages in the account of `from_address` with the same Message-ID that differ, in turn, in sender, in date, in text, in HTML, in `References` and in `In-Reply-To`, in either order of their rows; and, with `include_original: false`, two that differ in sender where one is only partly downloaded
+- **GIVEN** two messages in the account of `from_address` with the same Message-ID that differ, in turn, in sender, in date, in subject, in text, in HTML, in `References` and in `In-Reply-To`, in either order of their rows; and, with `include_original: false`, two that differ in sender where one is only partly downloaded
 - **WHEN** a reply to that id is created
 - **THEN** each call fails with a reason that names the difference, the timing code is `not_attempted:reply_original`, no row or file is written, no upload is requested, and the GUI path is not called
 
@@ -1778,6 +1778,16 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **GIVEN** in turn: the message only in another account, also in a mailbox whose path holds `://` and the identifier of the account of `from_address`; only in Junk; only in a mailbox under Trash; in the Inbox, while Mail names no Junk mailbox, and while Mail does not confirm the Trash mailbox; 51 copies; a complete copy next to one that is only partly downloaded, and next to one without a file
 - **WHEN** `create_draft` is called as a reply with `include_original` `true`
 - **THEN** each call fails with a reason naming its case, nothing is written, no upload is requested, and the GUI path is not called
+
+##### Example: the copies change while the reply is prepared
+- **GIVEN** an original, and a different message with the same Message-ID that is added while Mail is asked for the Junk and Trash mailboxes; then, in turn, a row with the id that is added, moved to another mailbox or marked deleted after the copies were read
+- **WHEN** a reply to it is created
+- **THEN** the first call fails because the messages differ, the others because the messages with the id changed, and for each no row or file is written, no upload is requested, and the GUI path is not called
+
+##### Example: the date of the original in the result
+- **GIVEN** an original without a date in the index, once with a `Date` header and once with one that cannot be read
+- **WHEN** a reply to it is created
+- **THEN** the result names the date of the header, then says that the date is unknown
 
 #### Scenario: The reply parameters are checked before any Mail work
 
