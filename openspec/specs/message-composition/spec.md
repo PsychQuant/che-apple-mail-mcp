@@ -346,7 +346,7 @@ On macOS 13+ (including macOS 26), Mail.app's AppleScript scripting interface de
 ---
 ### Requirement: Composing tools input schema exposes format parameter
 
-Each composing tool SHALL expose optional `format` and SHALL NOT expose `require_wrapper_free`. Mail-only tools SHALL advertise exactly `["plain"]`. The `create_draft` schema SHALL advertise `["plain", "html", "markdown"]` and SHALL say that the additional formats are written by explicit IMAP whatever `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` holds, or, on the Mail-backed path (`transport: "mail"` or no `transport`), only by the experimental direct write (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`), never through Mail's editor, and that the Mail-backed path refuses them without that variable; it SHALL name the limit on the UTF-8 length of a `markdown` or `html` body and the link schemes inline Markdown keeps (`http`, `https`, `mailto`); until #480 records a live check, it SHALL say that a rich body written directly has not yet been run against a real Mail store, and SHALL name #480.
+Each composing tool SHALL expose optional `format` and SHALL NOT expose `require_wrapper_free`. Mail-only tools SHALL advertise exactly `["plain"]`. The `create_draft` schema SHALL advertise `["plain", "html", "markdown"]` and SHALL say that the additional formats are written by explicit IMAP whatever `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` holds, or, on the Mail-backed path (`transport: "mail"` or no `transport`), only by the experimental direct write (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`), never through Mail's editor, and that the Mail-backed path refuses them without that variable; it SHALL name the limit on the UTF-8 length of a `markdown` or `html` body, SHALL say that the same limit applies to the HTML rendered from Markdown before Mail's document shell is added, and SHALL name the link schemes inline Markdown keeps (`http`, `https`, `mailto`); until #480 records a live check, it SHALL say that a rich body written directly has not yet been run against a real Mail store, and SHALL name #480.
 
 #### Scenario: Schema advertises the single permitted format
 
@@ -367,7 +367,7 @@ Each composing tool SHALL expose optional `format` and SHALL NOT expose `require
 ##### Example: the format description names the limit and the link schemes
 - **GIVEN** the `create_draft` tool in the server's tool list
 - **WHEN** its `format` property's description is read
-- **THEN** it contains the draft body limit in octets (5000000) and `http, https and mailto`
+- **THEN** it contains the draft body limit in octets (5000000), `before Mail's document shell is added`, and `http, https and mailto`
 
 <!-- @trace
 source: extend-path0-and-verified-imap
@@ -797,7 +797,7 @@ In this requirement, a statement that the call SHALL take the GUI path applies t
 
 Before writing anything, the system SHALL check eligibility. The call is ineligible, and SHALL take the GUI path, when any of the following holds. This list is closed; no other condition makes a call ineligible at this stage. The conditions SHALL be checked in this order, each across all entries it concerns, and the reason reported SHALL be that of the first condition that holds:
 
-1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose HTML exceeds the IMAP draft body limit; and a `markdown` or `html` body whose UTF-8 length exceeds that limit, which SHALL be refused before the body is handed to any parser (#477). A `plain` body is always rendered.
+1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose rendered HTML, before Mail's document shell is added, exceeds the IMAP draft body limit; and a `markdown` or `html` body whose UTF-8 length exceeds that limit, which SHALL be refused before the body is handed to any parser (#477). A `plain` body is always rendered.
 2. `attachments` is non-empty.
 3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
@@ -1307,6 +1307,11 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** the direct write builds the message
 - **THEN** the `text/html` part holds `# Title` and `- item` as text, with no `<h1>` and no `<li>`
 
+##### Example: CJK Markdown decodes to its text in both parts
+- **GIVEN** `format: "markdown"` and body `**你好**`
+- **WHEN** the direct write builds the message and both quoted-printable parts are decoded as UTF-8
+- **THEN** the `text/plain` part is `你好` and the `text/html` part contains `<strong>你好</strong>`
+
 #### Scenario: A rich body that cannot be rendered is ineligible
 
 - **WHEN** `format` is `html` and a non-empty body has no visible text
@@ -1378,6 +1383,16 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** `create_draft` runs
 - **THEN** the store's row counts and files are as before the call, no upload is requested, the GUI path is not called, and the error says the write was rolled back and no upload was requested, without `Nothing was written` and without telling the caller to check the Drafts mailbox
 
+##### Example: a renderable rich body with Bcc fails with the Bcc reason in the whole attempt
+- **GIVEN** a synthetic store, `format: "markdown"`, body `**Hi** there` and a Bcc recipient
+- **WHEN** `create_draft` runs
+- **THEN** the error names `bcc is not written directly`, nothing is written, no upload is requested, the GUI path is not called, and the timing code is `not_attempted:bcc`
+
+##### Example: Markdown that renders over the limit is refused with the limit
+- **GIVEN** a synthetic store, `format: "markdown"` and a body of `&` characters shorter than the limit whose rendered HTML is longer than it
+- **WHEN** `create_draft` runs
+- **THEN** the error names the limit `5000000`, nothing is written, no upload is requested, and the GUI path is not called
+
 #### Scenario: Characters 7bit cannot carry make the part quoted-printable
 
 - **WHEN** a rich part holds a NUL or a carriage return not followed by a line feed
@@ -1397,6 +1412,11 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **GIVEN** `format: "plain"` and body `a` NUL `b`
 - **WHEN** the direct write builds the message
 - **THEN** the `text/plain` part is still empty and `7bit`, and the `text/html` part is `quoted-printable` and holds `=00`
+
+##### Example: a plain line of 998 octets ending in a CR is 7bit
+- **GIVEN** `format: "plain"` and a body of 998 ASCII letters and a carriage return
+- **WHEN** the direct write builds the message
+- **THEN** the `text/html` part is `7bit`, because the shell's line feed completes the line ending
 
 #### Scenario: The whole attempt writes the rendered rich body
 
