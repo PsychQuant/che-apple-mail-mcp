@@ -608,7 +608,7 @@ No executable check: the change to reason 5 names the direct write as a second p
 - **WHEN** `create_draft` is invoked while Accessibility is not granted and the direct-write path does not create the draft
 - **THEN** the tool SHALL fail naming Accessibility as the reason
 - **AND** the error SHALL name `open_mailto` as an alternative that requires no TCC grant, noting that it cannot carry attachments
-- **AND** no draft SHALL be created
+- **AND** the GUI path SHALL create no draft; when the direct write had asked for an upload before, the error SHALL also say that an upload Mail may already have begun is not ruled out
 
 #### Scenario: Direct write needs no Accessibility
 
@@ -621,7 +621,7 @@ No executable check: the change to reason 5 names the direct write as a second p
 - **WHEN** `create_draft` is invoked with an attachment path containing non-ASCII characters and takes the GUI path
 - **THEN** the tool SHALL fail naming the path as the reason
 - **AND** the error SHALL direct the caller to create the draft without `attachments` and attach the file manually
-- **AND** no draft SHALL be created
+- **AND** the GUI path SHALL create no draft; when the direct write had asked for an upload before, the error SHALL also say that an upload Mail may already have begun is not ruled out
 
 #### Scenario: Display-name recipient on a send fails rather than degrading silently
 
@@ -1882,6 +1882,11 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **GIVEN** a `plain` call with one file that is cut off after it was opened
 - **WHEN** the call goes on
 - **THEN** it ends with `not_attempted:attachments`, nothing is written, no upload is requested, and the GUI path is not called
+
+##### Example: a file name that the GUI path refuses after an upload request
+- **GIVEN** a `plain` call with one file named `申請書.pdf`, whose upload request fails and whose write is reversed, and the same call stopped at the version gate
+- **WHEN** the GUI path refuses the name
+- **THEN** both errors give that reason; the first also says that an upload Mail may already have begun is not ruled out and to check the Drafts mailbox, and the second does not
 
 ##### Example: a file that changes before the GUI path
 - **GIVEN** an accepted list, a file of it that is replaced afterwards, and, in turn, a Bcc recipient, a failed pre-write gate, a write that fails and is rolled back, and an upload request that fails after the bytes were read
