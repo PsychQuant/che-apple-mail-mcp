@@ -577,6 +577,25 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertTrue(over.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"))
     }
 
+    // spec-example: message-composition / a plain line of 998 octets ending in a CR is 7bit
+    func testAPlainLineOf998OctetsEndingInACRIs7bit() {
+        let s = text(build(body: String(repeating: "a", count: 998) + "\r"))
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), "the shell's LF completes the CRLF")
+        let over = text(build(body: String(repeating: "a", count: 999) + "\r"))
+        XCTAssertTrue(over.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"))
+    }
+
+    // spec-example: message-composition / CJK Markdown decodes to its text in both parts
+    func testCJKMarkdownDecodesToItsTextInBothParts() throws {
+        let s = try buildRich("**你好**", .markdown)
+        func decoded(_ type: String) throws -> String {
+            let bytes = try XCTUnwrap(RFC822Parser.decodeQuotedPrintableBytes(try partContent(s, type)))
+            return try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        }
+        XCTAssertEqual(try decoded("plain"), "你好")
+        XCTAssertTrue(try decoded("html").contains("<strong>你好</strong>"))
+    }
+
     func testANonASCIIRichBodyIsQuotedPrintableUTF8InBothParts() throws {
         let s = try buildRich("**你好**", .markdown)
         XCTAssertEqual(s.components(separatedBy: "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/").count - 1, 2, s)

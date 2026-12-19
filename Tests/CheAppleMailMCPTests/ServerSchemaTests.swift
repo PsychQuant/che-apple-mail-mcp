@@ -1548,6 +1548,7 @@ final class ServerSchemaTests: XCTestCase {
             return XCTFail("create_draft format description missing")
         }
         XCTAssertTrue(text.contains("5000000"), text)
+        XCTAssertTrue(text.contains("before Mail's document shell is added"), text)
         XCTAssertTrue(text.contains("http, https and mailto"), text)
     }
 

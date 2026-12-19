@@ -184,6 +184,23 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         XCTAssertEqual(outcomes, ["not_attempted:format"])
     }
 
+    // spec-example: message-composition / a renderable rich body with Bcc fails with the Bcc reason in the whole attempt
+    func testARenderableRichBodyWithBccFailsWithTheBccReason() async throws {
+        let (message, outcomes) = try await refusedRichCall(body: "**Hi** there", format: .markdown, bcc: ["c@example.invalid"])
+        XCTAssertTrue(message.contains("bcc is not written directly"), message)
+        XCTAssertTrue(message.contains("Nothing was written"), message)
+        XCTAssertEqual(outcomes, ["not_attempted:bcc"])
+    }
+
+    // spec-example: message-composition / Markdown that renders over the limit is refused with the limit
+    func testMarkdownThatRendersOverTheLimitIsRefusedWithTheLimit() async throws {
+        let body = String(repeating: "&", count: AppendDraftTool.maxBodyOctets / 4 + 1)
+        let (message, outcomes) = try await refusedRichCall(body: body, format: .markdown)
+        XCTAssertTrue(message.contains("5000000"), message)
+        XCTAssertTrue(message.contains("rendered"), "it is the rendered HTML that is too long: \(message)")
+        XCTAssertEqual(outcomes, ["not_attempted:format"])
+    }
+
     // spec-example: message-composition / a failed store write is rolled back before any upload request
     func testAFailedStoreWriteIsRolledBackBeforeAnyUploadRequest() async throws {
         try store.exec("""
