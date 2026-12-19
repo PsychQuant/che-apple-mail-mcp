@@ -621,7 +621,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
             }
             XCTAssertNil(text)
             if requested || error is MailError { XCTAssertTrue(refused?.contains(says) == true, refused ?? "") }
-            XCTAssertEqual(refused?.contains("an upload Mail may already have begun is not ruled out"), requested, refused ?? "")
+            for told in ["The local write was reversed", "an upload Mail may already have begun is not ruled out"] {
+                XCTAssertEqual(refused?.contains(told), requested, refused ?? "")
+            }
             XCTAssertEqual(refused?.contains("check the Drafts mailbox"), requested, refused ?? "")
             XCTAssertEqual(outcomes, [requested ? "fell_back:trigger" : "not_attempted:version"])
         }
