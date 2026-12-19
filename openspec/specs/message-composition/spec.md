@@ -588,7 +588,7 @@ code:
 ---
 ### Requirement: Ineligible composing calls fail without side effects
 
-When a composing tool cannot use its non-injecting path, it SHALL fail with an error that names the reason and states an actionable alternative, and SHALL NOT create a draft, send mail, or delete an existing draft.
+When a composing tool cannot use its non-injecting path, it SHALL fail with an error that names the reason and states an actionable alternative, and that path SHALL NOT create a draft, send mail, or delete an existing draft. When `create_draft` had asked for an upload by Requirement: Direct-write draft path before it went on to that path, what Mail does with the upload is not known, and the error says so.
 
 The set of ineligibility reasons SHALL be exactly the following eight, and SHALL NOT be extended by analogy. They govern the GUI path; when `create_draft` creates the draft through Requirement: Direct-write draft path, reasons 3, 5 and 8 do not apply, because that path sends no keystrokes and opens no file picker. When the call goes on to the GUI path, the GUI path's reasons apply in full.
 
