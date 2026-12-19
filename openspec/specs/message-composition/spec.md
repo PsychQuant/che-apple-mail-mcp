@@ -1576,15 +1576,15 @@ code:
 ---
 ### Requirement: Direct-write reply drafts
 
-`create_draft` without `transport: "imap"` SHALL accept `reply_to_message_id`, the Message-ID of the original with or without angle brackets, when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`, and SHALL then accept the boolean `include_original`, default `true`. When the variable has any other value, or is unset, `reply_to_message_id` SHALL be refused by name before any Mail work, with an error that names `transport: "imap"` and the variable. `include_original` without `reply_to_message_id`, a `reply_to_message_id` that is not one Message-ID, and an `include_original` that is not a boolean SHALL be refused as invalid parameters. The recipients and the subject SHALL be exactly the ones the caller gives: the system SHALL NOT infer a recipient from the original and SHALL NOT add `Re: `.
+`create_draft` without `transport: "imap"` SHALL accept `reply_to_message_id`, the Message-ID of the original with or without angle brackets, when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`, and SHALL then accept the boolean `include_original`, default `true`. When the variable has any other value, or is unset, `reply_to_message_id` SHALL be refused by name before any Mail work, with an error that names `transport: "imap"` and the variable. `include_original` without `reply_to_message_id`, a `reply_to_message_id` that is not one Message-ID, and an `include_original` that is not a boolean SHALL be refused as invalid parameters. A Message-ID here is printable ASCII without spaces or angle brackets that holds an `@` with text on both sides. These two parameters SHALL be checked before `format`, so that a reply without the variable is refused by `reply_to_message_id` in every format. The recipients and the subject SHALL be exactly the ones the caller gives: the system SHALL NOT infer a recipient from the original and SHALL NOT add `Re: `.
 
-The original SHALL be looked up by its Message-ID in the local index, among messages not marked deleted, in any account. The rows in the account of `from_address` SHALL be tried first, then the others, each by ascending row id; the first row SHALL be used whose `.emlx` can be read and whose own Message-ID header equals the requested one. When `include_original` is `true`, a row whose message is only partly downloaded SHALL be passed over. When no row can be used, the call SHALL fail at gate (10) with a reason that says which of these holds: no local message has the Message-ID, the original is only partly downloaded (naming `include_original: false`), or its file is missing or unreadable. The tool result SHALL name the row id of the message the draft replies to and say whether it is quoted.
+The original SHALL be looked up by its Message-ID in the local index, among messages not marked deleted, in any account. The rows in the account of `from_address` SHALL be tried first, then the others, each by ascending row id; the first row SHALL be used whose `.emlx` can be read and whose own `Message-ID` header holds the requested id and no other. When `include_original` is `true`, a row whose message is only partly downloaded SHALL be passed over. When no row can be used, the call SHALL fail at gate (10) with a reason that says which of these holds: no local message has the Message-ID, the original is only partly downloaded (naming `include_original: false`), or its file is missing or unreadable. The tool result SHALL name the row id of the message the draft replies to and say whether it is quoted.
 
-The draft SHALL carry `In-Reply-To` with the original's Message-ID, and `References` with the original's reference chain followed by its Message-ID (RFC 5322 section 3.6.4): the ids of the original's `References` header, or, when it has none, the id of its `In-Reply-To` header when that holds exactly one. An id taken from received mail SHALL be used only when it is printable ASCII without spaces or further angle brackets; anything else in those headers SHALL be ignored. A repeated id SHALL be kept once, at its first place, and the original's own Message-ID SHALL stand last only. A chain longer than 100 ids SHALL be cut to its first id and its last 99. No line of these headers SHALL exceed 998 octets: an id in those headers that does not fit on such a line SHALL be ignored, and a `reply_to_message_id` that does not SHALL be refused as an invalid parameter.
+The draft SHALL carry `In-Reply-To` with the original's Message-ID, and `References` with the original's reference chain followed by its Message-ID (RFC 5322 section 3.6.4): the ids of the original's `References` header, or, when it has none, the id of its `In-Reply-To` header when that holds exactly one. An id taken from received mail SHALL be used only when it is such a Message-ID in angle brackets and stands outside a comment in parentheses and outside a quoted string; anything else in those headers SHALL be ignored. A repeated id SHALL be kept once, at its first place, and the original's own Message-ID SHALL stand last only. A chain longer than 100 ids SHALL be cut to its first id and its last 99. No line of these headers SHALL exceed 998 octets: an id in those headers that does not fit on such a line SHALL be ignored, and a `reply_to_message_id` that does not SHALL be refused as an invalid parameter.
 
-The store rows SHALL follow what Mail was observed to write for a reply draft it builds itself (#478, live observation of 2026-12-19): the draft has a conversation of its own, not the original's; `messages.root_status` is 0; and `message_references` holds one row for each id of `References`, in that order, whose `reference` is the same hash the index uses for a Message-ID and whose `is_originator` is 1 for the first and 0 for the others. When the subject begins with `Re: ` and more text follows, `messages.subject_prefix` SHALL hold `Re: ` and the `subjects` row SHALL hold the rest; any other subject SHALL be stored whole without a prefix. The `Subject` header SHALL carry the whole subject in both cases. These rows SHALL be written in the same transaction as the draft, SHALL be read back before `COMMIT` and make the write fail when they differ, and SHALL be removed when the write is reversed. A call without `reply_to_message_id` SHALL write the rows it wrote before #478.
+The store rows SHALL follow what Mail was observed to write for a reply draft it builds itself (#478, live observation of 2026-12-19): the draft has a conversation of its own, not the original's; `messages.root_status` is 0; and `message_references` holds one row for each id of `References`, in that order, whose `reference` is the same hash the index uses for a Message-ID and whose `is_originator` is 1 for the first and 0 for the others. When the subject begins with `Re: ` and more text follows, `messages.subject_prefix` SHALL hold `Re: ` and the `subjects` row SHALL hold the rest; any other subject SHALL be stored whole without a prefix. The `Subject` header SHALL carry the whole subject in both cases. These rows SHALL be written in the same transaction as the draft. A reference row SHALL NOT replace an existing row: a store whose key would do that SHALL make the write fail. The draft's conversation and its link to the draft, `root_status`, the subject and its prefix, and the reference rows SHALL be read back after every write of the transaction and before the read-back of the recipients, which stays the last statement before `COMMIT`; a difference SHALL make the write fail. When the write is reversed the draft's reference rows SHALL be removed, and the reversal SHALL fail, changing nothing, when one of them remains. A call without `reply_to_message_id` SHALL write the rows it wrote before #478.
 
-When `include_original` is `true`, the HTML part SHALL hold, after the caller's body and outside it, the quote markup Mail uses: a line break, a `div` of class `AppleOriginalContents`, and in it a `blockquote type="cite"` with an attribution line and the original's text. The quoted text SHALL be the original's plain text, or, when it has none, the plain-text alternative of its HTML; it SHALL be escaped, so that no markup, image or link element of the original enters the draft. In an HTML body the quote SHALL stand before its last `</body`, or at the end when it has none. With `format` `markdown` or `html`, the `text/plain` part SHALL end with the attribution line and the quoted text, each line prefixed with `>`; with `format` `plain` the `text/plain` part SHALL stay empty. The attribution line SHALL name the sender's display name, or the address when there is none, and the time the original was sent, in the local time zone; it SHALL be written in Traditional Chinese when that is the system's first preferred language and in English otherwise. An original without any text, or whose text exceeds the draft body limit, SHALL make the call fail at gate (10) with a reason that names `include_original: false`.
+When `include_original` is `true`, the HTML part SHALL hold, after the caller's body and outside it, the quote markup Mail uses: a line break, a `div` of class `AppleOriginalContents`, and in it a `blockquote type="cite"` with an attribution line and the original's text. The quoted text SHALL be the original's plain text with its line endings normalized and without the line breaks at its end, or, when it has none, the plain-text alternative of its HTML; it SHALL be escaped, so that no markup, image or link element of the original enters the draft. In an HTML body the quote SHALL stand before its last `</body` end tag, or at the end when it has none; text that only looks like that tag, in a comment, an attribute value, a `template`, or an element whose content is not markup (`script`, `style`, `title`, `textarea`, `xmp`, `iframe`, `noembed`, `noframes`), SHALL NOT count. When the body has no such end tag and ends inside one of these, or inside `plaintext` or a tag, the quote would not show, and the call SHALL fail at gate (10) with a reason that names `include_original: false`. With `format` `markdown` or `html`, the `text/plain` part SHALL end with the attribution line and then the quoted text, each line of the quoted text prefixed with `>`; with `format` `plain` the `text/plain` part SHALL stay empty. The attribution line SHALL name the sender's display name, or the address when there is none, and the time the original was sent, in the local time zone; it SHALL be written in Traditional Chinese when that is the system's first preferred language and in English otherwise. An original without any text, or whose text exceeds the draft body limit, SHALL make the call fail at gate (10) with a reason that names `include_original: false`.
 
 Until #480 records a live check, the `create_draft` tool description SHALL say that a reply written directly has not been run against a real Mail store, SHALL say that the rows for a reply inside a longer thread and the look of the draft in Mail's conversation view were not observed, and SHALL name #480.
 
@@ -1604,6 +1604,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 | none | `<a@x> <b@x>` | `<p@x>` |
 | `<a@x> <p@x> <a@x> <b@x>` | none | `<a@x> <b@x> <p@x>` |
 | `<a@x> junk <b x@x> <c@x` | none | `<a@x> <p@x>` |
+| `(see <c@x>) <a@x> "<d@x>" <not-an-id>` | none | `<a@x> <p@x>` |
 
 - **WHEN** the reply's headers are built
 - **THEN** `In-Reply-To` is `<p@x>` and `References` is the last column
@@ -1648,6 +1649,21 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **WHEN** a reply is created
 - **THEN** every table the reply wrote holds the rows it held before, the original's conversation is unchanged, and the GUI path is not called
 
+##### Example: a reference row that would replace another fails the write
+- **GIVEN** a store whose `message_references` key on `reference` replaces on conflict, with a row of another message for the hash of `a@x`
+- **WHEN** a reply whose `References` begins with `<a@x>` is written
+- **THEN** the write fails, the other message's row is unchanged, and no row or file of the draft remains
+
+##### Example: a reply row that a trigger changes fails the write
+- **GIVEN** stores whose triggers change, in turn, the draft's `root_status`, its `subject_prefix`, its `subject`, its `conversation_id`, and the row that links its conversation to it
+- **WHEN** a reply is written
+- **THEN** each write fails, and no row of the draft remains
+
+##### Example: a reversal that leaves a reference row fails
+- **GIVEN** a written reply in a store that ignores deletes from `message_references`
+- **WHEN** the write is reversed
+- **THEN** the reversal fails, and the draft's rows and file are still there
+
 #### Scenario: The original is quoted as text
 
 - **WHEN** `include_original` is `true`
@@ -1683,13 +1699,28 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **WHEN** the reply is created
 - **THEN** the draft carries `In-Reply-To` and `References`, and holds neither `blockquote` nor `AppleOriginalContents`
 
+##### Example: the quote goes before the end tag of the body, not before its look-alikes
+- **GIVEN** `format: "html"` and, in turn, the bodies `<body><p>Yes</p></body><!-- </body> -->`, `<p>Yes</p><!-- </body> -->`, `<p title="</body>">Yes</p>` and `<script>"</body>"</script><p>Yes</p>`
+- **WHEN** the message is built
+- **THEN** the quote stands before `</body><!--` in the first and at the end of the other three
+
+##### Example: an HTML body that ends where a quote would not show
+- **GIVEN** `format: "html"` and, in turn, the bodies `<p>Yes</p><!-- open`, `<p>Yes</p><style>p{}`, `<template><p>Yes</p>` and `<p>Yes</p><a href="x`
+- **WHEN** a reply that quotes its original is built
+- **THEN** each fails with a reason that names `include_original: false`
+
+##### Example: the whitespace of a plain-text original
+- **GIVEN** an original with the text of two spaces and `code`, a line end, `x`, and two line ends
+- **WHEN** it is quoted
+- **THEN** the quoted text is two spaces and `code`, a line end, and `x`
+
 #### Scenario: The original must be found and usable
 
 - **WHEN** a reply's original cannot be used
 - **THEN** the call SHALL fail at gate (10), write nothing, and not take the GUI path
 
 ##### Example: unusable originals
-- **GIVEN** a synthetic store and, in turn: no message with the Message-ID; a message marked deleted; a partly downloaded message; a message whose file is missing; a message whose file carries another Message-ID; a message without any text; a message whose text is one octet over the draft body limit
+- **GIVEN** a synthetic store and, in turn: no message with the Message-ID; a message marked deleted; a partly downloaded message; a message whose file is missing; a message whose file carries another Message-ID; a message whose file carries the Message-ID and a second one; a message without any text; a message whose text is one octet over the draft body limit
 - **WHEN** `create_draft` is called as a reply with `include_original` `true`
 - **THEN** each call fails with a reason naming its case, the timing code is `not_attempted:reply_original`, no row or file is written, no upload is requested, and the GUI path is not called
 
@@ -1710,8 +1741,13 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 
 ##### Example: reply parameters
 - **GIVEN** a `create_draft` call without `transport`
-- **WHEN** it carries, in turn, `reply_to_message_id: "<p@x>"` with the variable unset; `"p@x"` with the variable set; `"<a@x> <b@x>"`; `"p@x\r\nBcc: c@x"`; a number; `include_original: false` without `reply_to_message_id`; and `include_original: "no"` with it
+- **WHEN** it carries, in turn, `reply_to_message_id: "<p@x>"` with the variable unset; `"p@x"` with the variable set; `"<a@x> <b@x>"`; `"p@x\r\nBcc: c@x"`; `"not-an-id"`; a number; `include_original: false` without `reply_to_message_id`; and `include_original: "no"` with it
 - **THEN** the first is refused naming `transport=imap` and `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`, the second is accepted as `p@x`, and the others are refused naming the parameter
+
+##### Example: a rich reply without the variable is refused by its reply parameter
+- **GIVEN** a `create_draft` call with `format: "markdown"` and `reply_to_message_id: "<p@x>"`, and the variable unset
+- **WHEN** the server runs the tool
+- **THEN** the error names `reply_to_message_id`, `transport=imap` and `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`
 
 #### Scenario: A reply that is not created names its alternatives
 
