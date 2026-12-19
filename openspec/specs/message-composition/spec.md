@@ -826,7 +826,7 @@ A call with `format` `markdown` or `html`, and a call with `reply_to_message_id`
 - The write failed and was rolled back: the error SHALL say that the direct write did not create the draft, that its write was rolled back, and that no upload was requested.
 - The write failed and could not be fully reversed (the rollback failed, or the draft's `.emlx` file is still there or could not be confirmed gone): the error SHALL say so and that no upload was requested, SHALL tell the caller to check the Drafts mailbox before retrying, and SHALL NOT say that the write was rolled back.
 - The upload request failed and the write was reversed: the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), SHALL tell the caller to check the Drafts mailbox before retrying in any way, and SHALL NOT say, in any wording, that no draft was created or that nothing was written. 
-A `plain` call that is not a reply and stops because an attachment changed SHALL get the statement of the stage it had reached, as above, and SHALL be told which attachment changed and that no other path was tried.
+A `plain` call that is not a reply and stops because an attachment changed SHALL get the statement of the stage it had reached, as above, and SHALL be told which attachment changed and that no other path was tried; only a call that had not yet asked for an upload SHALL be told to call again.
 
 When the reason is condition 1 (the body cannot be rendered), the error SHALL give the renderer's own reason (for a body over the limit, the limit in octets) and SHALL say that `transport: "imap"` uses the same renderer, so the body must be corrected to keep its format. The timing code of condition 1 stays `format`.
 
@@ -1810,12 +1810,12 @@ The direct write of Requirement: Direct-write draft path SHALL write the files n
 5. It passes the check that every composing tool applies to attachment paths (Requirement: Attachment paths must be regular files, with its refused and allowed directories).
 6. It does not stand in one of these directories of the user's `Library`, which macOS protects and this process may read: `Mail`, `Containers/com.apple.mail`, `Messages`, `Safari`, `Containers/com.apple.Safari`, `Application Support/AddressBook`, `Calendars`, `Group Containers/group.com.apple.calendar`.
 
-The paths SHALL be checked on every call against the files as they are then. The reason SHALL name the condition that failed and, where one file failed it, the file by its name, or by its number in the list when the path itself cannot be used. Each path SHALL be followed from the root, one directory at a time and through no link, and each directory on the way SHALL be compared by identity with the directories of conditions 5 and 6; what is reported about a file SHALL come from a look inside the directory reached that way. This SHALL be done for every path before anything is reported about any of them. One finding SHALL be reported for the list, the first in this order, and within one kind the one of the first path:
+The paths SHALL be checked on every call against the files as they are then. The reason SHALL name the condition that failed and, where one file failed it, the file by its name, or by its number in the list when the path itself cannot be used. Each path SHALL be followed from the root, one directory at a time and through no link, and each directory on the way, the root and the last one before the name included, SHALL be compared by identity with the directories of conditions 5 and 6; what is reported about a file SHALL come from a look inside the directory reached that way. This SHALL be done for every path before anything is reported about any of them. One finding SHALL be reported for the list, the first in this order, and within one kind the one of the first path:
 
 - a directory of conditions 5 and 6 on the way, by its identity or because the path is written under it, or a directory that cannot be examined: by the number of the path, without its name or anything about the file;
 - a path or a file name that cannot be used as it is written: by its number;
 - a path outside the directories the configuration allows (`MAIL_MCP_ATTACHMENT_ROOTS`): by its number;
-- a path on a volume that is not of this computer, whether or not the file exists;
+- a path whose last directory that exists is on a volume that is not of this computer, whether or not the file exists;
 - what a file is like: a link on the way, its existence, kind, links, data and size.
 
 The name of a file SHALL NOT keep its directories from being compared. The bytes SHALL be read after the pre-write gates and before the write begins, each file through one descriptor, opened the same way from the root, and refused when it is not on a volume of this computer; after the last octet the directories passed on the way SHALL be compared once more with the directories of conditions 5 and 6 as they are then; when the identity, size or times of a file differ from the check, or it cannot be read in full, the call SHALL end by condition 2 with nothing written and without the GUI path. A call that is cancelled before the write begins, during or after the reading of its files, an empty file included, SHALL end the same way and SHALL NOT say that a file changed, also when one did. Source files SHALL NOT be changed.
@@ -1869,7 +1869,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **THEN** the direct write SHALL write nothing, and the reason SHALL be condition 2; a `plain` call that is not a reply then takes the GUI path, which checks the paths itself
 
 ##### Example: files that are refused
-- **GIVEN** in turn: a relative path; a missing file; a directory; a symbolic link; a file with two hard links; a file of 10 MiB and one octet; two files of 8 MiB; a file under a refused directory, named with other letter case; a file over the size limit, a missing file and a directory, each under a refused directory; a missing file before one under a refused directory; a relative path before one under a refused directory; a name with a colon, and one with a line separator, under a refused directory; a missing file before a path written under a refused directory that is a link; a missing file before one on a network volume; an existing and a missing file outside the allowed directories; a path through a link into a refused directory; a file on a network volume; and 51 paths
+- **GIVEN** in turn: a relative path; a missing file; a directory; a symbolic link; a file with two hard links; a file of 10 MiB and one octet; two files of 8 MiB; a file under a refused directory, named with other letter case; a file over the size limit, a missing file and a directory, each under a refused directory; a missing file before one under a refused directory; a relative path before one under a refused directory; a name with a colon, and one with a line separator, under a refused directory; a missing file before a path written under a refused directory that is a link; a missing file before one on a network volume; a missing directory on a network volume; a path that ends in a slash after a refused directory written with two slashes; an existing and a missing file outside the allowed directories; a path through a link into a refused directory; a file on a network volume; and 51 paths
 - **WHEN** `create_draft` runs as a `markdown` draft
 - **THEN** each call fails with a reason that names its case, the timing code is `not_attempted:attachments`, nothing is written, no upload is requested, and the GUI path is not called
 
@@ -1877,6 +1877,11 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **GIVEN** a file that passes the check and is replaced before the bytes are read
 - **WHEN** a `plain` call and a `markdown` call go on
 - **THEN** each fails and says that the file changed, the timing code is `not_attempted:attachments`, nothing is written, and the GUI path is not called
+
+##### Example: a file that becomes shorter while it is read
+- **GIVEN** a `plain` call with one file that is cut off after it was opened
+- **WHEN** the call goes on
+- **THEN** it ends with `not_attempted:attachments`, nothing is written, no upload is requested, and the GUI path is not called
 
 ##### Example: a file that changes before the GUI path
 - **GIVEN** an accepted list, a file of it that is replaced afterwards, and, in turn, a Bcc recipient, a failed pre-write gate, a write that fails and is rolled back, and an upload request that fails after the bytes were read
