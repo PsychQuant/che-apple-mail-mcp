@@ -83,6 +83,9 @@ struct DirectDraftPath {
     var isOnLocalVolume: @Sendable (Int32) -> Bool = { IMAPMIMEDraftAttachment.isOnLocalVolume($0) }
     /// A test changes a file here, after the list was accepted (#479).
     var attachmentsAccepted: @Sendable () -> Void = {}
+    /// A test cancels the call here: after the last octet of a file, and before the write (#479).
+    var attachmentRead: @Sendable () -> Void = {}
+    var beforeInsert: @Sendable () -> Void = {}
     /// A test makes the writer fail here (#478).
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
@@ -158,7 +161,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return i.reason
             case .unrenderable(let why): return "the body cannot be rendered in its format: \(why)"
-            case .cancelled: return "the call was cancelled while the attachments were read"
+            case .cancelled: return "the call was cancelled before the draft was written"
             case .unusableAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
@@ -492,7 +495,7 @@ struct DirectDraftPath {
         }
         // #479: read here, so that nothing is left to fail on a file once the write begins.
         let parts: [DirectDraftAttachment]
-        do { parts = try files.map { DirectDraftAttachment(name: $0.filename, bytes: try $0.read(isLocal: isOnLocalVolume)) } }
+        do { parts = try files.map { DirectDraftAttachment(name: $0.filename, bytes: try $0.read(isLocal: isOnLocalVolume, afterReading: attachmentRead)) } }
         catch is CancellationError { return .notAttempted(.cancelled) }
         catch MailError.invalidParameter(let why) { return .notAttempted(.attachmentChanged(why)) }
         catch { return .notAttempted(.attachmentChanged(error.localizedDescription)) }
@@ -511,6 +514,8 @@ struct DirectDraftPath {
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: flags, date: now)
+        beforeInsert()
+        if !parts.isEmpty, Task.isCancelled { return .notAttempted(.cancelled) }
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: flags, date: now)) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
