@@ -72,15 +72,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and never takes the GUI path; without the variable, `markdown` and `html` are
   refused there as before. `transport: "imap"` is unaffected by the variable.
   The stricter `7bit` rule below applies to the rendered parts, so the HTML part
-  of a `plain` body holding a NUL or a bare carriage return is quoted-printable.
-  A `markdown` or `html` body longer than the draft body limit is refused before
-  any parser sees it. The renderer is a default taken in
-  an unattended run, pending the maintainer's choice among three options on #477.
+  of a `plain` draft is quoted-printable when that rendered part holds a NUL or a
+  carriage return not followed by a line feed.
+  A `markdown` or `html` body longer than the draft body limit (5,000,000 octets)
+  is refused before any parser sees it, and the error names the limit. Block
+  Markdown for both paths is #842.
   Heading and list markers stay as literal text. A part is `7bit` only when it is
   ASCII with no NUL, no carriage return outside a CRLF pair and no line over 998
-  octets; otherwise it is quoted-printable. When a rich call's write was reversed
-  after a failed upload request, the error says so and asks the caller to check
-  the Drafts mailbox before retrying. Not yet run against a real Mail store (#480).
+  octets; otherwise it is quoted-printable. The error of a failed rich call says how
+  far it got: nothing written, a write rolled back before any upload request, or a
+  write reversed after a failed upload request. The last one does not claim that no
+  draft exists and asks the caller to check the Drafts mailbox before retrying. Not yet run against a real Mail store (#480).
 - The opt-in direct write of `create_draft` (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`)
   now writes Cc recipients and display names on To and Cc (#476). The store rows
   follow what Mail records: `addresses.comment` holds the decoded name,

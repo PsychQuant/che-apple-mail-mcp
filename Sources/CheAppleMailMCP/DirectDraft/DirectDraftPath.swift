@@ -97,6 +97,8 @@ struct DirectDraftPath {
     /// (#475) — a closed list, kept free of commas because the CSV is unquoted.
     enum Gate: Equatable {
         case ineligible(DirectDraft.Ineligible)
+        /// Condition 1 with the renderer's own reason (#477): the same timing code as `.ineligible(.format)`.
+        case unrenderable(String)
         /// mail_default for an account Mail has a signature for (#322 verify, #587).
         case accountSignature
         case version
@@ -113,6 +115,7 @@ struct DirectDraftPath {
         var code: String {
             switch self {
             case .ineligible(let i): return String(describing: i)
+            case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
             case .version: return "version"
             case .account: return "account"
             case .accountSignature: return "account_signature"
@@ -130,6 +133,7 @@ struct DirectDraftPath {
         var reason: String {
             switch self {
             case .ineligible(let i): return i.reason
+            case .unrenderable(let why): return "the body cannot be rendered in its format: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
@@ -175,26 +179,21 @@ struct DirectDraftPath {
                             gui: () async throws -> String) async throws -> String {
         try await ComposeTiming.withRun(csvPath: csvPath) {
             var note = ""
-            var reason: String?
-            var reversed = false
-            var unrenderable = false
+            var refusal = RichRefusal.notWritten(.ineligible(.disabled))
             if directEnabled {
                 switch await direct() {
                 case .created(let text, _): return text
                 case .notAttempted(let gate):
-                    reason = gate?.reason
-                    unrenderable = gate == .ineligible(.format)
+                    if let gate { refusal = RichRefusal(gate) }
                     note = gate.map { fallbackNote($0.reason) } ?? ""
                 case .fellBack(let why):
-                    reason = why
-                    reversed = true
+                    refusal = .reversedAfterUploadRequest(why)
                     note = fallbackNote(why)
                 }
             }
             // #477: Markdown and HTML are written only directly; the GUI path writes plain text only.
             guard format == .plain else {
-                throw MailError.invalidParameter(richFormatRefusal(format, reason: reason ?? Gate.ineligible(.disabled).reason,
-                                                                   writeReversed: reversed, unrenderable: unrenderable))
+                throw MailError.invalidParameter(refusal.message(format))
             }
             do { return try await gui() + note }
             catch MailError.invalidParameter(let message) where !note.isEmpty {
@@ -217,22 +216,42 @@ struct DirectDraftPath {
         return rows(to, .to) + rows(cc, .cc)
     }
 
-    /// Why a Markdown or HTML call failed (#477): it names the format, the reason the direct
-    /// write did not create the draft, and the alternatives. Only what was observed is said:
-    /// a reversed write does not rule out an upload Mail had already begun (#475 verify R3).
-    static func richFormatRefusal(_ format: BodyFormat, reason: String, writeReversed: Bool = false,
-                                  unrenderable: Bool = false) -> String {
-        let outcome = writeReversed
-            ? "The local write was reversed; an upload Mail may already have begun is not ruled out (#475), "
-                + "so check the Drafts mailbox before retrying."
-            : "Nothing was written."
-        return "format \"\(format.rawValue)\" is written only by the experimental direct write "
-            + "(\(DirectDraft.envKey)=1), which did not create this draft: \(reason). \(outcome) "
-            + "The GUI path was not tried because it writes plain text only. "
-            + (unrenderable
-                ? "transport: \"imap\" uses the same renderer, so the body must be corrected to keep its format; "
-                    + "or use format: \"plain\"."
-                : "Remove that reason, use format: \"plain\", or use transport: \"imap\".")
+    /// How far a Markdown or HTML call got before it failed (#477). The error names the format,
+    /// the reason and the alternatives, and says only what was observed at that stage: a write
+    /// reversed after the upload request does not rule out an upload Mail had already begun
+    /// (#475 verify R3), so that stage never says that no draft was created.
+    enum RichRefusal: Equatable {
+        case notWritten(Gate)
+        case rolledBackBeforeUploadRequest(Gate)
+        case reversedAfterUploadRequest(String)
+
+        init(_ gate: Gate) {
+            if case .insert = gate { self = .rolledBackBeforeUploadRequest(gate) } else { self = .notWritten(gate) }
+        }
+
+        func message(_ format: BodyFormat) -> String {
+            let path = "format \"\(format.rawValue)\" is written only by the experimental direct write (\(DirectDraft.envKey)=1)"
+            let noGUI = " The GUI path was not tried because it writes plain text only. "
+            let alternatives = "use format: \"plain\", or use transport: \"imap\"."
+            switch self {
+            case .notWritten(let gate):
+                let stage = "\(path), which did not create this draft: \(gate.reason). Nothing was written.\(noGUI)"
+                switch gate {
+                case .unrenderable, .ineligible(.format):
+                    return stage + "transport: \"imap\" uses the same renderer, so the body must be corrected to keep its format; "
+                        + "or use format: \"plain\"."
+                default:
+                    return stage + "Remove that reason, \(alternatives)"
+                }
+            case .rolledBackBeforeUploadRequest(let gate):
+                return "\(path), which did not create this draft: \(gate.reason). The write was rolled back and "
+                    + "no upload was requested.\(noGUI)Remove that reason, \(alternatives)"
+            case .reversedAfterUploadRequest(let why):
+                return "\(path), and this call failed after the draft was written: \(why). The local write was reversed; "
+                    + "an upload Mail may already have begun is not ruled out (#475), so check the Drafts mailbox before "
+                    + "retrying in any way.\(noGUI)To retry, \(alternatives)"
+            }
+        }
     }
 
     static func fallbackNote(_ reason: String) -> String {
@@ -260,12 +279,20 @@ struct DirectDraftPath {
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
                               signature: ComposeSignatureSelection, timer: DirectDraftTimer) async -> Outcome {
         // #477: a rich body is rendered once, here; condition 1 is whether it rendered.
-        let richRendering = enabled && format != .plain ? try? DirectDraft.renderBody(body, format: format) : nil
+        var richRendering: DirectDraft.RenderedBody?
+        var renderFailure: String?
+        if enabled, format != .plain {
+            do { richRendering = try DirectDraft.renderBody(body, format: format) }
+            catch MailError.invalidParameter(let why) { renderFailure = why }
+            catch { renderFailure = error.localizedDescription }
+        }
         if let no = DirectDraft.eligibility(enabled: enabled, format: format,
                                             bodyRenders: format == .plain || richRendering != nil,
                                             to: to, cc: cc ?? [], bcc: bcc ?? [],
                                             attachments: attachments ?? [], subject: subject, fromAddress: fromAddress,
                                             signature: signature) {
+            // Condition 1 keeps the renderer's reason (#477); the timing code is the same.
+            if no == .format, let renderFailure { return .notAttempted(.unrenderable(renderFailure)) }
             return .notAttempted(no == .disabled ? nil : .ineligible(no))
         }
         timer.mark("eligibility")

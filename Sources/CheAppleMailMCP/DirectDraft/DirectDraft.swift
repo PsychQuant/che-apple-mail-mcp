@@ -44,10 +44,11 @@ enum DirectDraft {
 
     static func eligibility(enabled: Bool, format: BodyFormat, body: String = "", to: [String], cc: [String], bcc: [String],
                             attachments: [String], subject: String, fromAddress: String?,
-                            signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
-        // A plain body always renders, so it is not rendered here.
+                            signature: ComposeSignatureSelection = .mailDefault,
+                            renderer: (String, BodyFormat) throws -> RenderedBody = { try renderBody($0, format: $1) }) -> Ineligible? {
+        // A plain body always renders, so it is not rendered here; nothing is while disabled.
         eligibility(enabled: enabled, format: format,
-                    bodyRenders: format == .plain || (try? renderBody(body, format: format)) != nil,
+                    bodyRenders: !enabled || format == .plain || (try? renderer(body, format)) != nil,
                     to: to, cc: cc, bcc: bcc, attachments: attachments, subject: subject,
                     fromAddress: fromAddress, signature: signature)
     }
