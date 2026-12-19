@@ -399,10 +399,12 @@ struct DirectDraftPath {
         // mailboxes are Junk and Trash, because a message there is not used.
         if let reply {
             do {
-                let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
+                // Mail first: what arrives while it answers is then among the rows.
                 let excluded = try await DirectDraftReply.junkAndTrash(names: special, mailboxes: entries, accountUUID: account, controller: controller)
-                original = try DirectDraftReply.original(reply, rows: rows, excluding: excluded,
+                let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
+                original = try DirectDraftReply.original(reply, rows: rows.own, excluding: excluded,
                                                          traditionalChinese: prefersTraditionalChinese())
+                original?.allRows = rows.all
             } catch {
                 return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription))
             }
@@ -420,16 +422,20 @@ struct DirectDraftPath {
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
             subject: subject, rendered: rendered, replyChain: original?.chain ?? [], date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
-        let draft = DraftStoreWriter.Draft(
+        var draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
             recipients: Self.storeRecipients(to: to, cc: cc ?? []),
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: DirectDraft.draftFlags, date: now)
+        if let reply, let original { draft.original = (DirectDraft.messageIdHash(reply.parentID), original.allRows) }
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
         catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
+        catch DraftStoreWriter.WriteError.originalChanged {
+            return .notAttempted(.replyOriginal("the messages with this Message-ID changed while the reply was prepared; call again"))
+        }
         catch { return .notAttempted(.insert("\(error)")) }
         timer.mark("inserted")
 

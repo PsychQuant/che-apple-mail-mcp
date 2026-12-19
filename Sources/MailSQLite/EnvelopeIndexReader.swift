@@ -923,12 +923,12 @@ public final class EnvelopeIndexReader {
         public let dateSent: Int64?
     }
 
-    /// The rows, not marked deleted, whose `message_id` is the given Message-ID hash, by row id.
-    public func messages(withMessageIdHash hash: Int64) throws -> [MessageLocation] {
+    /// The first `limit` rows, not marked deleted, whose `message_id` is the given Message-ID hash, by row id.
+    public func messages(withMessageIdHash hash: Int64, limit: Int) throws -> [MessageLocation] {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
         let sql = """
             SELECT m.ROWID, mb.url, m.date_sent FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox
-            WHERE m.message_id = ? AND m.deleted = 0 ORDER BY m.ROWID
+            WHERE m.message_id = ? AND m.deleted = 0 ORDER BY m.ROWID LIMIT ?
             """
         var stmt: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
@@ -936,6 +936,7 @@ public final class EnvelopeIndexReader {
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, hash)
+        sqlite3_bind_int64(stmt, 2, Int64(limit))
         var rows: [MessageLocation] = []
         while true {
             switch sqlite3_step(stmt) {

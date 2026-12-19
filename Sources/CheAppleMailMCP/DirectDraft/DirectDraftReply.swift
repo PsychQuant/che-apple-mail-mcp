@@ -27,6 +27,8 @@ enum DirectDraftReply {
         let quote: Quote?
         /// Who sent it and when, for the tool result. Received text, on one line.
         let origin: String
+        /// Every row that had the Message-ID when the original was chosen, whatever its mailbox.
+        var allRows: [EnvelopeIndexReader.MessageLocation] = []
     }
 
     /// Why no original could be used: the reason of gate (10).
@@ -246,19 +248,22 @@ enum DirectDraftReply {
 
     /// A row for each copy is read before one is used, so their number has a limit.
     static let maxCopies = 50
+    static let maxRows = 1000
 
-    /// The rows of the account that carry the requested Message-ID. Its sender chose that id, so it names no
-    /// message by itself, and a message in another account is never used.
-    static func rows(_ request: Request, reader: EnvelopeIndexReader, accountUUID: String) throws -> [EnvelopeIndexReader.MessageLocation] {
+    /// Every row that carries the requested Message-ID, and those of the account. Its sender chose that id, so
+    /// it names no message by itself, and a message in another account is never used.
+    static func rows(_ request: Request, reader: EnvelopeIndexReader, accountUUID: String) throws
+        -> (all: [EnvelopeIndexReader.MessageLocation], own: [EnvelopeIndexReader.MessageLocation]) {
         let all: [EnvelopeIndexReader.MessageLocation]
-        do { all = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID)) }
+        do { all = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID), limit: maxRows + 1) }
         catch { throw Unusable(reason: "the index could not be searched for the original: \(error.localizedDescription)") }
         guard !all.isEmpty else { throw Unusable(reason: "no local message has this Message-ID") }
+        guard all.count <= maxRows else { throw Unusable(reason: "more than \(maxRows) messages have this Message-ID") }
         let own = all.filter { isIn(account: accountUUID, mailboxURL: $0.mailboxURL) }
         guard !own.isEmpty else {
             throw Unusable(reason: "only another account has a message with this Message-ID; reply with the from_address of that account")
         }
-        return own
+        return (all, own)
     }
 
     /// The paths of the account's Junk and Trash mailboxes, as Mail's own objects confirm them (#376). A name
@@ -316,11 +321,12 @@ enum DirectDraftReply {
             throw Unusable(reason: "the original, or a copy of it, is only partly downloaded; open it in Mail first, or pass include_original: false")
         }
         let sent = row.dateSent.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            ?? ISO8601DateFormatter().date(from: EmailMarkdownRenderer.rfc822ToISO8601(content.date))
         return Original(
             rowId: row.rowId,
             chain: chain(parent: request.parentID, references: content.references, inReplyTo: content.inReplyTo),
             quote: request.includeOriginal ? try quote(content, sent: sent, traditionalChinese: traditionalChinese, timeZone: timeZone) : nil,
-            origin: String(String.UnicodeScalarView(oneLine(content.sender).unicodeScalars.prefix(200))) + (sent.map { ", sent \(timestamp($0, timeZone))" } ?? ""))
+            origin: String(String.UnicodeScalarView(oneLine(content.sender).unicodeScalars.prefix(200))) + (sent.map { ", sent \(timestamp($0, timeZone))" } ?? ", date unknown"))
     }
 
     /// In what two messages with one Message-ID differ; nil for two copies of one message. Compared octet by
@@ -329,6 +335,7 @@ enum DirectDraftReply {
         func same(_ a: String?, _ b: String?) -> Bool { lineEnds(a ?? "").utf8.elementsEqual(lineEnds(b ?? "").utf8) }
         if !same(a.sender, b.sender) { return "sender" }
         if !same(a.date, b.date) { return "date" }
+        if !same(a.subject, b.subject) { return "subject" }
         if !same(a.references, b.references) { return "References" }
         if !same(a.inReplyTo, b.inReplyTo) { return "In-Reply-To" }
         guard !a.fromPartialEmlx, !b.fromPartialEmlx else { return nil }
