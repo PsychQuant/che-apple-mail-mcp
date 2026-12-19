@@ -30,7 +30,7 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 | `compose_email` / `create_draft` | `mailto:` hand-off + GUI 鍵盤操作 |
 | `reply_email` / `forward_email` | Mail 原生 reply/forward verb + 游標處貼上 |
 | `forward_email`（不帶 body） | 原生 forward，**什麼都不寫入**（連 Accessibility 都不需要）|
-| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 而不是回覆的 `plain` 呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；回覆草稿（`reply_to_message_id`，#478）帶 `In-Reply-To`／`References`，預設附上原信純文字引用，同樣只由這條寫入、尚未對真的 Mail store 驗證（#480）；附件（#479，含中文檔名）也由這條寫入，基本檢查與上限同 IMAP 草稿路徑，另外拒絕網路磁碟與郵件、訊息、Safari、通訊錄、行事曆的資料夾；檢查之後發現檔案變了，任何格式都回失敗、不走 GUI 路徑；尚未對真的 Mail store 驗證（#480）；不是回覆的 `plain` 呼叫不符條件、寫入失敗並完整還原、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑（寫入失敗而沒有完整還原時，任何格式都回失敗，不改走別的路徑，#478），`markdown`／`html` 與回覆呼叫則回失敗並說明原因 |
+| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 而不是回覆的 `plain` 呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；回覆草稿（`reply_to_message_id`，#478）帶 `In-Reply-To`／`References`，預設附上原信純文字引用，同樣只由這條寫入、尚未對真的 Mail store 驗證（#480）；附件（#479，含中文檔名）也由這條寫入，基本檢查與上限同 IMAP 草稿路徑，另外拒絕網路磁碟與郵件、訊息、Safari、通訊錄、行事曆的資料夾；檢查之後發現檔案變了或讀不完整，任何格式都回失敗、不走 GUI 路徑；尚未對真的 Mail store 驗證（#480）；不是回覆的 `plain` 呼叫不符條件、寫入失敗並完整還原、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑（寫入失敗而沒有完整還原時，任何格式都回失敗，不改走別的路徑，#478），`markdown`／`html` 與回覆呼叫則回失敗並說明原因 |
 
 AppleScript 的 `set content` / `set html content` / outgoing-message 建構中的 `content:`
 **全部移除**，並由 `Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift` 整檔掃描把關——
@@ -42,7 +42,7 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 
 ## 呼叫失敗時怎麼辦（封閉九類，不得依性質相似類推第十類）
 
-以下九類屬 GUI 路徑。第 9 類是**暫時**的，只適用 `reply_email`，#608（回信路徑改由 Mail 編輯器附加檔案）落地時從表中移除，**不得**當成拒絕其他工具或參數的前例。`create_draft` 的 opt-in 直接寫入（#472／#475）建立草稿時，第 3 類（Accessibility）、第 5 類（附件路徑）與第 8 類（長度）不適用；直接寫入沒有建立草稿時，第 1–8 類照常全部適用（第 9 類只適用 `reply_email`）。
+以下九類屬 GUI 路徑。第 9 類是**暫時**的，只適用 `reply_email`，#608（回信路徑改由 Mail 編輯器附加檔案）落地時從表中移除，**不得**當成拒絕其他工具或參數的前例。`create_draft` 的 opt-in 直接寫入（#472／#475）建立草稿時，第 3 類（Accessibility）、第 5 類（附件路徑）與第 8 類（長度）不適用；呼叫改走 GUI 路徑時，第 1–8 類照常全部適用（第 9 類只適用 `reply_email`）。
 
 前提不滿足時工具**直接失敗、零副作用**（不建草稿、不寄出、不刪既有草稿），
 訊息會具名原因與替代做法。九類與各自的處置：

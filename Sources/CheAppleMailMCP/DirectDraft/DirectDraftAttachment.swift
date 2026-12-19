@@ -16,7 +16,7 @@ struct DirectDraftAttachment {
     /// Folders macOS protects and this process, with Full Disk Access, could read. The direct write
     /// refuses them on top of the shared list, which other tools use and which stays as it is.
     static let refusedDirectories = [
-        "Mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
+        "Mail", "Containers/com.apple.mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
         "Group Containers/group.com.apple.calendar",
     ].map { "\(NSHomeDirectory())/Library/\($0)" }
 
@@ -78,7 +78,7 @@ struct DirectDraftAttachment {
                               quote: DirectDraftReply.Quote?, format: BodyFormat) throws -> DirectDraft.RenderedBody {
         guard !files.isEmpty || quote != nil else { return rendered }
         guard let end = StrictHTMLBody.placeAfterBody(rendered.html) else {
-            let added = [files.isEmpty ? nil : "attachments", quote == nil ? nil : "the quoted original"].compactMap { $0 }
+            let added = [files.isEmpty ? nil : "attachments", quote == nil ? nil : "the quote"].compactMap { $0 }
             let wayOut = [files.isEmpty ? nil : "leave the attachments out", quote == nil ? nil : "pass include_original: false"].compactMap { $0 }
             throw DirectDraftReply.Unusable(reason: "\(added.joined(separator: " and ")) can be added only to HTML in a strict form: common mail "
                 + "elements, each closed by its own end tag in order, without scripts, forms, svg or unusual comments and attributes; correct "

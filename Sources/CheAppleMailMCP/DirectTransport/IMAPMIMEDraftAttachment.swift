@@ -26,30 +26,38 @@ struct IMAPMIMEDraftAttachment {
                          isLocal: (Int32) -> Bool = Self.isOnLocalVolume) async throws -> [Self] {
         guard !paths.isEmpty else { return [] }
         guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
-        let names = try paths.enumerated().map { try checkedName($1, number: $0 + 1) }
+        let names = paths.enumerated().map { number, path in Result { try checkedName(path, number: number + 1) } }
         let roots = MailController.attachmentDenyRoots + directories
-        let looks = zip(paths, names).map { path, name -> Result<(info: stat, local: Bool), Error> in
+        let looks = zip(paths, names).enumerated().map { number, entry -> Result<(info: stat, local: Bool), Error> in
             Result {
-                try reach(path, refusing: roots) { directory, leaf, _ in
+                let (path, name) = (entry.0, try entry.1.get())
+                return try reach(path, number: number + 1, refusing: roots) { directory, leaf, _ in
                     var info = stat()
                     guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw unreachable(name, errno) }
-                    return (info, isLocal(directory))
+                    return (info, !localVolumesOnly || isLocal(directory))
                 }
             }
         }
+        // One order for the whole list: refused directories, paths that cannot be used, paths outside the
+        // allowed directories, and only then what a file is like.
         for look in looks { if case .failure(let error as RefusedDirectory) = look { throw refused(error.reason) } }
+        let usable = try names.map { try $0.get() }
+        if let allowed = MailController.attachmentAllowRoots,
+           let outside = paths.first(where: { path in !allowed.contains { path == $0 || path.hasPrefix("\($0)/") } }) {
+            throw refused("'\(outside)' rejected: outside MAIL_MCP_ATTACHMENT_ROOTS allow-list")
+        }
         let found = try looks.map { try $0.get() }
         // No Apple Events. The shared check adds dot components and MAIL_MCP_ATTACHMENT_ROOTS.
         try await MailController.shared.validateAttachmentPaths(paths)
 
         var budget = totalLimit
-        return try zip(zip(paths, names), found).map { file, found -> Self in
+        return try zip(zip(paths, usable), found).map { file, found -> Self in
             let (path, name) = file, info = found.info
             guard info.st_mode & S_IFMT != S_IFLNK else { throw refused("'\(name)' is reached through a symbolic link") }
             guard info.st_mode & S_IFMT == S_IFREG else { throw refused("'\(name)' is not a regular file") }
             guard info.st_nlink == 1 else { throw refused("'\(name)' has more than one hard link") }
             guard isLocalFile(info) else { throw refused("'\(name)' is not downloaded to this computer") }
-            guard !localVolumesOnly || found.local else { throw refused("'\(name)' is not on a volume of this computer") }
+            guard found.local else { throw refused("'\(name)' is not on a volume of this computer") }
             guard info.st_size >= 0, info.st_size <= fileLimit else { throw refused("'\(name)' is larger than 10 MiB") }
             guard info.st_size <= budget else { throw refused("the attachments are larger than 15 MiB together, before encoding") }
             budget -= Int(info.st_size)
@@ -81,11 +89,11 @@ struct IMAPMIMEDraftAttachment {
 
     /// Follows the path from the root, one directory at a time and through no link, and hands `body` the last
     /// directory, the name in it, and the identities of the directories passed. A refused directory ends it.
-    private static func reach<T>(_ path: String, refusing roots: [String], _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
+    private static func reach<T>(_ path: String, number: Int = 1, refusing roots: [String], _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
         let refusedNow = try refusedIdentities(roots)
         let search = Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC   // O_SEARCH: needs no right to list the directory
         var directory = open("/", search)
-        guard directory >= 0 else { throw RefusedDirectory(reason: "the directories of an attachment could not be examined") }
+        guard directory >= 0 else { throw RefusedDirectory(reason: "the directories of attachment \(number) could not be examined") }
         defer { close(directory) }
         let components = path.utf8.split(separator: 47, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
         let leaf = components.last ?? ""
@@ -99,16 +107,16 @@ struct IMAPMIMEDraftAttachment {
                     throw refused("'\(leaf)' is reached through a symbolic link")
                 }
                 guard code == ENOENT || code == ENOTDIR else {
-                    throw RefusedDirectory(reason: "the directories of an attachment could not be examined")
+                    throw RefusedDirectory(reason: "the directories of attachment \(number) could not be examined")
                 }
                 throw refused("'\(leaf)' not found")
             }
             close(directory)
             directory = next
             var info = stat()
-            guard fstat(directory, &info) == 0 else { throw RefusedDirectory(reason: "the directories of an attachment could not be examined") }
+            guard fstat(directory, &info) == 0 else { throw RefusedDirectory(reason: "the directories of attachment \(number) could not be examined") }
             let identity = Identity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
-            if let root = refusedNow[identity] { throw RefusedDirectory(reason: "an attachment stands under the sensitive directory '\(root)'") }
+            if let root = refusedNow[identity] { throw RefusedDirectory(reason: "attachment \(number) stands under the sensitive directory '\(root)'") }
             passed.insert(identity)
         }
         return try body(directory, leaf, passed)

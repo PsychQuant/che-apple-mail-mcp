@@ -1653,6 +1653,17 @@ actor MailController {
         case unverifiable(prefix: String, reason: String)
     }
 
+    /// Allow-list: env var split on ":" (Unix convention); leading "~" expanded to NSHomeDirectory().
+    /// nil if the env var is unset: no allow-list restriction (only the deny-list applies).
+    static var attachmentAllowRoots: [String]? {
+        let home = NSHomeDirectory()
+        return ProcessInfo.processInfo.environment["MAIL_MCP_ATTACHMENT_ROOTS"].map { raw in
+            raw.split(separator: ":", omittingEmptySubsequences: true)
+                .map { String($0) }
+                .map { p in p.hasPrefix("~") ? "\(home)\(p.dropFirst())" : p }
+        }
+    }
+
     /// The directories no composing tool attaches a file from (#38).
     static var attachmentDenyRoots: [String] {
         let home = NSHomeDirectory()
@@ -1763,19 +1774,9 @@ actor MailController {
             )
         }
 
-        let home = NSHomeDirectory()
         let denyList = denyRoots ?? Self.attachmentDenyRoots
 
-        // Allow-list: env var split on ":" (Unix convention); leading "~"
-        // expanded to NSHomeDirectory(). nil if env var unset → no allow-list
-        // restriction (only deny-list applies).
-        let allowList: [String]? = ProcessInfo.processInfo
-            .environment["MAIL_MCP_ATTACHMENT_ROOTS"]
-            .map { raw in
-                raw.split(separator: ":", omittingEmptySubsequences: true)
-                    .map { String($0) }
-                    .map { p in p.hasPrefix("~") ? "\(home)\(p.dropFirst())" : p }
-            }
+        let allowList = Self.attachmentAllowRoots
 
         // #671: the identity (device and inode) of every deny-list root that exists, read once per call.
         let denyIdentities = Self.denyRootIdentities(denyList)
