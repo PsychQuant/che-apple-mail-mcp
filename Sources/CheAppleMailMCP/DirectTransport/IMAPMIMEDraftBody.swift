@@ -259,7 +259,7 @@ enum IMAPMIMEDraftBody {
             }
             html.append(part)
             guard html.utf8.count <= AppendDraftTool.maxBodyOctets else {
-                throw MailError.invalidParameter("The rendered Markdown exceeds the IMAP draft body limit")
+                throw MailError.invalidParameter("The HTML rendered from the Markdown exceeds the draft body limit of \(AppendDraftTool.maxBodyOctets) octets")
             }
         }
         html += "</div>"

@@ -71,9 +71,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   does not create the draft the call fails with the reason and the alternatives,
   and never takes the GUI path; without the variable, `markdown` and `html` are
   refused there as before. `transport: "imap"` is unaffected by the variable.
-  The stricter `7bit` rule below applies to the rendered parts, so the HTML part
+  The revised `7bit` rule below applies to the rendered parts, so the HTML part
   of a `plain` draft is quoted-printable when that rendered part holds a NUL or a
-  carriage return not followed by a line feed.
+  carriage return not followed by a line feed, and a line of 998 octets ending in
+  CRLF is `7bit` where it used to be quoted-printable.
   A `markdown` or `html` body longer than the draft body limit (5,000,000 octets)
   is refused before any parser sees it, and the error names the limit. Block
   Markdown for both paths is #842.
