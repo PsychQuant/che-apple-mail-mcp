@@ -1653,12 +1653,19 @@ actor MailController {
         case unverifiable(prefix: String, reason: String)
     }
 
-    /// Whether a path is the directory or stands under it. The directory may be written with slashes at its
-    /// end, and may be "/".
+    /// The names between the slashes, as the kernel reads a path: more than one slash counts as one. Split on
+    /// bytes, because a slash and a combining mark after it are one Character.
+    /// With a limit, what follows the first `limit` names stays in one piece.
+    static func components(_ path: String, limit: Int = .max) -> [String] {
+        path.utf8.split(separator: 47, maxSplits: limit).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Whether an absolute path is the directory or stands under it, name by name. Names are compared as
+    /// Strings, so a composed and a decomposed spelling are one name.
     static func path(_ path: String, isUnder root: String) -> Bool {
-        let end = root.utf8.lastIndex { $0 != 47 }.map { root.utf8.index(after: $0) } ?? root.startIndex
-        let directory = String(root[..<end])
-        return !root.isEmpty && (path == directory || path.hasPrefix(directory + "/"))
+        guard path.utf8.first == 47, root.utf8.first == 47 else { return false }
+        let names = components(root)
+        return components(path, limit: names.count).starts(with: names)
     }
 
     /// Allow-list: env var split on ":" (Unix convention); leading "~" expanded to NSHomeDirectory().

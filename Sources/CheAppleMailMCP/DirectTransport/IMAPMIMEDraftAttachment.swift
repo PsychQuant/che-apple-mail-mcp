@@ -68,7 +68,10 @@ struct IMAPMIMEDraftAttachment {
         // What the path itself says, and what the walk finds. The first kind counts, whichever found it.
         var written: Finding?
         if let problem = nameProblem(path, number: number) { written = Finding(kind: .path, reason: problem) }
-        else if let allowed, !allowed.contains(where: isUnder) {
+        else if let allowed, !allowed.contains(where: isUnder), !allowed.contains(where: {
+            // The shared check compares the resolved path, which can be spelled in another way (letter case).
+            MailController.path(URL(fileURLWithPath: path).resolvingSymlinksInPath().path, isUnder: $0)
+        }) {
             written = Finding(kind: .notAllowed, reason: "attachment \(number) is outside the directories that MAIL_MCP_ATTACHMENT_ROOTS allows")
         }
         if let problem = directoryProblem(path, number: number) { return .failure(Finding(kind: .path, reason: problem)) }
@@ -174,7 +177,7 @@ struct IMAPMIMEDraftAttachment {
         guard directory >= 0 else { throw unexaminable }
         defer { close(directory) }
         try pass(directory)
-        for component in parts.directory.split(separator: 47).map({ String(decoding: $0, as: UTF8.self) }) {
+        for component in MailController.components(String(Substring(parts.directory))) {
             let next = openat(directory, component, search | O_NOFOLLOW)
             guard next >= 0 else {
                 let code = errno
