@@ -1655,9 +1655,9 @@ actor MailController {
 
     /// The names between the slashes, as the kernel reads a path: more than one slash counts as one. Split on
     /// bytes, because a slash and a combining mark after it are one Character.
-    /// With a limit, what follows the first `limit` names stays in one piece.
+    /// With a limit, only the first `limit` names are made.
     static func components(_ path: String, limit: Int = .max) -> [String] {
-        path.utf8.split(separator: 47, maxSplits: limit).map { String(decoding: $0, as: UTF8.self) }
+        path.utf8.split(separator: 47, maxSplits: limit).prefix(limit).map { String(decoding: $0, as: UTF8.self) }
     }
 
     /// Whether an absolute path is the directory or stands under it, name by name. Names are compared as

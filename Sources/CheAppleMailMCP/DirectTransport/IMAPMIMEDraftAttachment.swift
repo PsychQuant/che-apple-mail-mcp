@@ -68,16 +68,15 @@ struct IMAPMIMEDraftAttachment {
         // What the path itself says, and what the walk finds. The first kind counts, whichever found it.
         var written: Finding?
         if let problem = nameProblem(path, number: number) { written = Finding(kind: .path, reason: problem) }
-        else if let allowed, !allowed.contains(where: isUnder), !allowed.contains(where: {
-            // The shared check compares the resolved path, which can be spelled in another way (letter case).
-            MailController.path(URL(fileURLWithPath: path).resolvingSymlinksInPath().path, isUnder: $0)
-        }) {
+        else if let allowed, !allowed.contains(where: isUnder) {
             written = Finding(kind: .notAllowed, reason: "attachment \(number) is outside the directories that MAIL_MCP_ATTACHMENT_ROOTS allows")
         }
         if let problem = directoryProblem(path, number: number) { return .failure(Finding(kind: .path, reason: problem)) }
         do {
             return .success(try reach(path, number: number, refusing: roots, isLocal: isLocal) { directory, name, _ in
-                if let written { throw written }   // before anything is looked up by an unusable name
+                // Before anything is looked up by an unusable name. An allowed directory can be spelled in another
+                // way (letter case), as the shared check knows: ask the directory that was reached, not the path.
+                if let written, written.kind != .notAllowed || !isAllowed(name, in: directory, allowed ?? []) { throw written }
                 var info = stat()
                 guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                     let code = errno
@@ -90,6 +89,14 @@ struct IMAPMIMEDraftAttachment {
             guard let written, written.kind < found.kind else { return .failure(found) }
             return .failure(written)
         } catch { return .failure(Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined")) }
+    }
+
+    /// Whether the name in the open directory stands under an allowed one, by the path the kernel has for the
+    /// directory. Nothing is looked up by the name.
+    private static func isAllowed(_ name: String, in directory: Int32, _ allowed: [String]) -> Bool {
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard fcntl(directory, F_GETPATH, &path) == 0 else { return false }
+        return allowed.contains { MailController.path(String(cString: path) + "/" + name, isUnder: $0) }
     }
 
     private static func fileProblem(_ info: stat) -> String? {
