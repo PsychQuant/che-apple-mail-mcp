@@ -182,12 +182,12 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     // spec-example: message-composition / include_original false quotes nothing
     func testIncludeOriginalFalseQuotesNothing() async throws {
-        try addOriginal(10, partial: true)
+        try addOriginal(10, headers: "References: <a@x>\n", partial: true)
         let before = store.emlxFiles()
         let (text, _) = try await run(uploading(), includeOriginal: false)
         XCTAssertTrue(text.contains("not quoted"), text)
         let source = try savedDraft(since: before)
-        XCTAssertTrue(source.contains("In-Reply-To: <p@x>"))
+        XCTAssertTrue(source.contains("\nIn-Reply-To: <p@x>\nReferences: <a@x> <p@x>\n"), source)
         XCTAssertFalse(source.contains("blockquote") || source.contains("AppleOriginalContents") || source.contains("Their question"), source)
     }
 
@@ -342,6 +342,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     // spec-example: compose-timing / a failed write that was not undone has its own outcome
     func testAFailedWriteThatWasNotUndoneHasItsOwnOutcome() async throws {
+        try XCTSkipIf(geteuid() == 0, "root may remove the file whatever the directory's permissions")
         try addOriginal(10)
         struct HookFailure: Error {}
         let csv = csvPath()

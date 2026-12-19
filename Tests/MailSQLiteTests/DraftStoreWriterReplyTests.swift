@@ -210,6 +210,7 @@ final class DraftStoreWriterReplyTests: XCTestCase {
 
     // spec-example: message-composition / a failed write that leaves its file behind is not called rolled back
     func testAFailedWriteThatLeavesItsFileBehindIsNotReversed() throws {
+        try XCTSkipIf(geteuid() == 0, "root may remove the file whatever the directory's permissions")
         struct HookFailure: Error {}
         for permissions in [0o555, 0o000] {   // the file can be seen but not removed; it cannot even be looked at
             let writer = try DraftStoreWriter(databasePath: databasePath)
