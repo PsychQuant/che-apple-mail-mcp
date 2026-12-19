@@ -213,6 +213,23 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
     }
 
+    /// A path outside the allowed directories is not followed through a link to find out whether it leads into
+    /// one (#479 verify round 9): the reason is the same whatever the link leads to.
+    func testAPathOutsideTheAllowedDirectoriesIsNotResolved() async throws {
+        let dir = try directory(), root = dir.path + "/in"
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: false)
+        XCTAssertTrue(FileManager.default.createFile(atPath: root + "/a.txt", contents: Data("x".utf8)))
+        try FileManager.default.createSymbolicLink(atPath: dir.path + "/way", withDestinationPath: root)
+        try FileManager.default.createSymbolicLink(atPath: dir.path + "/broken", withDestinationPath: root + "/none")
+        let previous = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
+        setenv("MAIL_MCP_ATTACHMENT_ROOTS", root, 1)
+        defer { if let previous { setenv("MAIL_MCP_ATTACHMENT_ROOTS", previous, 1) } else { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") } }
+        for path in ["/way/a.txt", "/way/none.txt", "/broken/a.txt", "/none/a.txt"] {
+            let why = await refusal([dir.path + path])
+            XCTAssertEqual(why, "attachment 1 is outside the directories that MAIL_MCP_ATTACHMENT_ROOTS allows", path)
+        }
+    }
+
     func testTheExtraRefusedDirectories() async throws {
         let dir = try directory(), inside = dir.appendingPathComponent("Messages")
         try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
