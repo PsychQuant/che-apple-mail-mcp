@@ -1,0 +1,207 @@
+import Foundation
+import MailSQLite
+import MCP
+
+/// #478 — the parts of a direct-written reply: its two parameters, the original it answers, the
+/// reference chain and the quoted text. The rows follow what Mail was observed to write for a reply
+/// draft it builds itself (2026-12-19, #478). Everything taken from the original is received mail:
+/// ids are used only when they are plain tokens, and its text enters the draft escaped.
+enum DirectDraftReply {
+
+    struct Request: Equatable {
+        /// Without the angle brackets.
+        let parentID: String
+        let includeOriginal: Bool
+    }
+
+    struct Quote: Equatable {
+        let attribution: String
+        let text: String
+    }
+
+    /// The message a reply answers, ready to use.
+    struct Original: Equatable {
+        let rowId: Int
+        /// The draft's `References`, its own Message-ID last, without brackets.
+        let chain: [String]
+        let quote: Quote?
+    }
+
+    /// Why no original could be used: the reason of gate (10).
+    struct Unusable: Error, Equatable {
+        let reason: String
+    }
+
+    // MARK: - Parameters
+
+    static let idKey = "reply_to_message_id"
+    static let includeKey = "include_original"
+
+    /// The reply arguments of `create_draft` without `transport=imap`; nil when the call is no reply.
+    static func parse(_ arguments: [String: Value], directEnabled: Bool) throws -> Request? {
+        guard let raw = arguments[idKey] else {
+            guard arguments[includeKey] == nil else {
+                throw MailError.invalidParameter("\(includeKey) on create_draft requires \(idKey)")
+            }
+            return nil
+        }
+        guard directEnabled else {
+            throw MailError.invalidParameter("\(idKey) on create_draft requires transport=imap, or the experimental direct write "
+                + "(\(DirectDraft.envKey)=1)")
+        }
+        guard let text = raw.stringValue, let id = messageID(text) else {
+            throw MailError.invalidParameter("\(idKey) must be one Message-ID such as <parent@x.example>")
+        }
+        return Request(parentID: id, includeOriginal: try requireBool(arguments, key: includeKey, default: true))
+    }
+
+    /// One Message-ID, with or without angle brackets.
+    private static func messageID(_ text: String) -> String? {
+        let core = text.hasPrefix("<") && text.hasSuffix(">") ? String(text.dropFirst().dropLast()) : text
+        return isToken(core) ? core : nil
+    }
+
+    // MARK: - References
+
+    /// The longest chain written: its first id and the last ones. A received header may hold any number.
+    static let maxChain = 100
+
+    /// Printable ASCII without spaces or angle brackets, short enough for its own header line.
+    private static func isToken(_ id: String) -> Bool {
+        !id.isEmpty && id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 }
+            && "In-Reply-To: <>".utf8.count + id.utf8.count <= DirectDraft.maxLineOctets
+    }
+
+    /// The usable `<id>` tokens of a header value, in order. Anything else in it is ignored.
+    static func ids(_ header: String) -> [String] {
+        header.components(separatedBy: "<").dropFirst().compactMap { piece in
+            guard let end = piece.firstIndex(of: ">") else { return nil }
+            let id = String(piece[..<end])
+            return isToken(id) ? id : nil
+        }
+    }
+
+    /// RFC 5322 §3.6.4: the parent's chain, or its single `In-Reply-To`, then the parent itself.
+    static func chain(parent: String, references: String, inReplyTo: String) -> [String] {
+        var earlier = ids(references)
+        if references.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let replied = ids(inReplyTo)
+            earlier = replied.count == 1 ? replied : []
+        }
+        var seen: Set<String> = [parent]
+        earlier = earlier.filter { seen.insert($0).inserted }
+        if earlier.count > maxChain - 1 {
+            earlier = [earlier[0]] + earlier.suffix(maxChain - 2)
+        }
+        return earlier + [parent]
+    }
+
+    /// `In-Reply-To` and `References`, folded between ids; a short `References` stays on one line.
+    static func headers(chain: [String]) -> [String] {
+        guard let parent = chain.last else { return [] }
+        let ids = chain.map { "<\($0)>" }
+        let line = "References: " + ids.joined(separator: " ")
+        let references = line.utf8.count <= DirectDraft.maxLineOctets ? line : "References: " + ids.joined(separator: "\n ")
+        return ["In-Reply-To: <\(parent)>", references]
+    }
+
+    // MARK: - Quote
+
+    /// One line naming who wrote the original and when. Mail localizes its own line; only the
+    /// Traditional Chinese wording was observed, so every other language gets English.
+    static func attribution(sender: String, date: Date?, traditionalChinese: Bool, timeZone: TimeZone) -> String {
+        let oneLine = sender.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
+            .filter { !$0.isEmpty }.joined(separator: " ")
+        let parsed = parseRecipient(oneLine)
+        let name = parsed.name ?? parsed.address
+        let when = date.map { date -> String in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = timeZone
+            formatter.dateFormat = "yyyy-MM-dd HH:mm"
+            return formatter.string(from: date)
+        }
+        if traditionalChinese { return when.map { "\(name) 於 \($0) 寫道：" } ?? "\(name) 寫道：" }
+        return when.map { "On \($0), \(name) wrote:" } ?? "\(name) wrote:"
+    }
+
+    /// The original's plain text, or the plain-text alternative of its HTML; "" when it has none.
+    static func quotedText(textBody: String?, htmlBody: String?) -> String {
+        let text = lineEnds(textBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? lineEnds(IMAPMIMEDraftBody.plainAlternative(htmlBody ?? "")) : text
+    }
+
+    private static func lineEnds(_ text: String) -> String {
+        text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+    }
+
+    /// The caller's body with the quote after and outside it, in the markup Mail was observed to
+    /// use. `plain` keeps its empty plain part (#472).
+    static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) -> DirectDraft.RenderedBody {
+        let lines = lineEnds(quote.text).components(separatedBy: "\n")
+        let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
+            + "<blockquote type=\"cite\"><div>\(DirectDraft.escapeHTML(quote.attribution))</div><br class=\"Apple-interchange-newline\">"
+            + "<div>\(lines.map(DirectDraft.escapeHTML).joined(separator: "<br>\n"))</div></blockquote></div><br>"
+        var html = rendered.html
+        if let end = html.range(of: "</body", options: [.caseInsensitive, .backwards, .literal]) {
+            html.insert(contentsOf: markup + "\n", at: end.lowerBound)
+        } else {
+            html += markup
+        }
+        guard format != .plain else { return DirectDraft.RenderedBody(plain: rendered.plain, html: html) }
+        let quoted = lines.map { $0.isEmpty ? ">" : "> \($0)" }
+        return DirectDraft.RenderedBody(
+            plain: ([rendered.plain, "", quote.attribution] + quoted).joined(separator: "\n"), html: html)
+    }
+
+    // MARK: - The original
+
+    /// The local message with the requested Message-ID, read from the index and its `.emlx` only.
+    /// Rows of `accountUUID` come first, then the others, each by row id; the first usable one wins.
+    static func original(_ request: Request, reader: EnvelopeIndexReader, accountUUID: String,
+                         traditionalChinese: Bool, timeZone: TimeZone = .current) throws -> Original {
+        let rows: [EnvelopeIndexReader.MessageLocation]
+        do { rows = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID)) }
+        catch { throw Unusable(reason: "the index could not be searched for the original: \(error.localizedDescription)") }
+        guard !rows.isEmpty else { throw Unusable(reason: "no local message has this Message-ID") }
+        let own = "://\(accountUUID)/".lowercased()
+        let isOwn = { (row: EnvelopeIndexReader.MessageLocation) in row.mailboxURL.lowercased().contains(own) }
+
+        var partial = false
+        for row in rows.filter(isOwn) + rows.filter({ !isOwn($0) }) {
+            let content: EmailContent
+            do { content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL) }
+            catch {
+                Diagnostics.emit("create_draft: the original of a reply could not be read for rowId=\(row.rowId): \(error.localizedDescription)\n")
+                continue
+            }
+            // The index row and the file must name the same message.
+            guard ids(content.messageId).first == request.parentID else { continue }
+            if request.includeOriginal, content.fromPartialEmlx { partial = true; continue }
+            return Original(
+                rowId: row.rowId,
+                chain: chain(parent: request.parentID, references: content.references, inReplyTo: content.inReplyTo),
+                quote: request.includeOriginal
+                    ? try quote(content, sent: row.dateSent, traditionalChinese: traditionalChinese, timeZone: timeZone) : nil)
+        }
+        throw Unusable(reason: partial
+            ? "the original is only partly downloaded; open it in Mail first, or pass include_original: false"
+            : "the original's message file is missing or unreadable")
+    }
+
+    private static func quote(_ content: EmailContent, sent: Int64?, traditionalChinese: Bool, timeZone: TimeZone) throws -> Quote {
+        let text = quotedText(textBody: content.textBody, htmlBody: content.htmlBody)
+        guard !text.isEmpty else { throw Unusable(reason: "the original has no text to quote; pass include_original: false") }
+        guard text.utf8.count <= AppendDraftTool.maxBodyOctets else {
+            throw Unusable(reason: "the original's text exceeds the draft body limit of \(AppendDraftTool.maxBodyOctets) octets; pass include_original: false")
+        }
+        return Quote(attribution: attribution(sender: content.sender, date: sent.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+                                              traditionalChinese: traditionalChinese, timeZone: timeZone), text: text)
+    }
+
+    /// What the tool result says about the reply.
+    static func disclosure(_ original: Original) -> String {
+        " [reply to message \(original.rowId): In-Reply-To and References set; the original is "
+            + (original.quote == nil ? "not quoted]" : "quoted as plain text]")
+    }
+}

@@ -916,6 +916,38 @@ public final class EnvelopeIndexReader {
         return nil
     }
 
+    /// Where the index has a message (#478).
+    public struct MessageLocation: Equatable, Sendable {
+        public let rowId: Int
+        public let mailboxURL: String
+        public let dateSent: Int64?
+    }
+
+    /// The rows, not marked deleted, whose `message_id` is the given Message-ID hash, by row id.
+    public func messages(withMessageIdHash hash: Int64) throws -> [MessageLocation] {
+        guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        let sql = """
+            SELECT m.ROWID, mb.url, m.date_sent FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox
+            WHERE m.message_id = ? AND m.deleted = 0 ORDER BY m.ROWID
+            """
+        var stmt: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
+            throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
+        }
+        defer { sqlite3_finalize(stmt) }
+        sqlite3_bind_int64(stmt, 1, hash)
+        var rows: [MessageLocation] = []
+        while true {
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW:
+                rows.append(MessageLocation(rowId: Int(sqlite3_column_int64(stmt, 0)), mailboxURL: columnText(stmt, 1),
+                                            dateSent: sqlite3_column_type(stmt, 2) == SQLITE_INTEGER ? sqlite3_column_int64(stmt, 2) : nil))
+            case SQLITE_DONE: return rows
+            default: throw MailSQLiteError.queryFailed("Message-ID lookup failed: \(String(cString: sqlite3_errmsg(db)))")
+            }
+        }
+    }
+
     // MARK: - Search
 
     /// Search emails using the Envelope Index.

@@ -35,6 +35,8 @@ public final class DraftStoreWriter {
         /// initializer puts the To entries first whatever order it is given, keeping the order within
         /// each kind (#831).
         public let recipients: [Recipient]
+        /// The Message-ID hashes of the draft's `References`, in order; empty for a draft that is no reply (#478).
+        public let references: [Int64]
         public var toAddresses: [String] { recipients.filter { $0.kind == .to }.map(\.address) }
         public let subject: String
         public let messageIdHash: Int64
@@ -45,11 +47,12 @@ public final class DraftStoreWriter {
         public let date: Date
 
         public init(mailboxRowId: Int64, mailboxURL: String, senderAddressRowId: Int64, recipients: [Recipient],
-                    subject: String, messageIdHash: Int64, messageIdHeader: String, documentUUID: UUID,
+                    references: [Int64] = [], subject: String, messageIdHash: Int64, messageIdHeader: String, documentUUID: UUID,
                     size: Int, flags: Int64, date: Date) {
             self.mailboxRowId = mailboxRowId; self.mailboxURL = mailboxURL
             self.senderAddressRowId = senderAddressRowId
             self.recipients = recipients.filter { $0.kind == .to } + recipients.filter { $0.kind == .cc }
+            self.references = references
             self.subject = subject; self.messageIdHash = messageIdHash; self.messageIdHeader = messageIdHeader
             self.documentUUID = documentUUID; self.size = size; self.flags = flags; self.date = date
         }
@@ -75,13 +78,16 @@ public final class DraftStoreWriter {
         /// The directory levels this insert created for `emlxPath`, shallowest first; `rollback`
         /// removes them again while they are empty (#503).
         public let createdDirectories: [String]
+        /// Whether the write added `message_references` rows; only then does `rollback` touch that table (#478).
+        public let isReply: Bool
 
         init(messageRowId: Int64, conversationId: Int64, globalDataRowId: Int64, actionRowId: Int64,
-             messageIdHash: Int64, emlxPath: String, createdDirectories: [String] = []) {
+             messageIdHash: Int64, emlxPath: String, createdDirectories: [String] = [],
+             isReply: Bool = false) {
             self.messageRowId = messageRowId; self.conversationId = conversationId
             self.globalDataRowId = globalDataRowId; self.actionRowId = actionRowId
             self.messageIdHash = messageIdHash; self.emlxPath = emlxPath
-            self.createdDirectories = createdDirectories
+            self.createdDirectories = createdDirectories; self.isReply = isReply
         }
     }
 
@@ -126,6 +132,9 @@ public final class DraftStoreWriter {
         "server_messages": ["message", "mailbox"],
     ]
 
+    /// The table only a reply writes (#478), so only a reply requires it.
+    static let replyColumns = ["message_references": ["message", "reference", "is_originator"]]
+
     private var db: OpaquePointer?
 
     public init(databasePath: String) throws {
@@ -143,13 +152,14 @@ public final class DraftStoreWriter {
     // MARK: - Checks and lookups
 
     /// Empty when the store matches what the insert was verified against.
-    public func schemaDrift() -> [String] {
+    public func schemaDrift(forReply: Bool = false) -> [String] {
         var drift: [String] = []
         let messages = columns("messages")
         if messages != Self.verifiedMessageColumns {
             drift.append("messages columns differ from the verified set")
         }
-        for (table, needed) in Self.requiredColumns.sorted(by: { $0.key < $1.key }) {
+        let required = Self.requiredColumns.merging(forReply ? Self.replyColumns : [:]) { $1 }
+        for (table, needed) in required.sorted(by: { $0.key < $1.key }) {
             let have = Set(columns(table))
             if have.isEmpty { drift.append("\(table) missing"); continue }
             let missing = needed.filter { !have.contains($0) }
@@ -259,6 +269,29 @@ public final class DraftStoreWriter {
         }
     }
 
+    /// Reads the reply's reference rows back before `COMMIT`, for the reason `verifyRecipients` does (#478).
+    private func verifyReferences(message mid: Int64, expected: [Int64]) throws {
+        var stored: [Int64?] = []
+        var flags: [Int64?] = []
+        func integer(_ st: OpaquePointer?, _ column: Int32) -> Int64? {
+            sqlite3_column_type(st, column) == SQLITE_INTEGER ? sqlite3_column_int64(st, column) : nil
+        }
+        try query("SELECT reference, is_originator FROM message_references WHERE message = ? ORDER BY ROWID", [.int(mid)]) { st in
+            stored.append(integer(st, 0))
+            flags.append(integer(st, 1))
+        }
+        guard stored == expected, flags == expected.indices.map({ $0 == 0 ? 1 : 0 }) else {
+            throw WriteError.sql("reference rows differ from the expected rows")
+        }
+    }
+
+    /// Mail keeps the `Re: ` of a reply apart from the bare subject it shares with the original (#478).
+    static func splitReplyPrefix(_ subject: String) -> (prefix: String?, subject: String) {
+        let prefix = "Re: "
+        guard subject.hasPrefix(prefix), subject.count > prefix.count else { return (nil, subject) }
+        return (prefix, String(subject.dropFirst(prefix.count)))
+    }
+
     public func insert(_ d: Draft, emlx: Data) throws -> Inserted {
         let now = Int64(d.date.timeIntervalSince1970)
         try exec("BEGIN IMMEDIATE")
@@ -288,8 +321,10 @@ public final class DraftStoreWriter {
             }
             try run("INSERT INTO conversations(flags, sync_key) VALUES (0, NULL)")
             let cid = sqlite3_last_insert_rowid(db)
-            try run("INSERT OR IGNORE INTO subjects(subject) VALUES (?)", [.text(d.subject)])
-            guard let sid = try scalarInt("SELECT ROWID FROM subjects WHERE subject = ?", [.text(d.subject)]) else {
+            let isReply = !d.references.isEmpty
+            let (prefix, subject) = isReply ? Self.splitReplyPrefix(d.subject) : (nil, d.subject)
+            try run("INSERT OR IGNORE INTO subjects(subject) VALUES (?)", [.text(subject)])
+            guard let sid = try scalarInt("SELECT ROWID FROM subjects WHERE subject = ?", [.text(subject)]) else {
                 throw WriteError.sql("subject row missing")
             }
             try run("INSERT INTO message_global_data(message_id, validation_state, model_high_impact, message_id_header) VALUES (?, 17940, 0, ?)",
@@ -304,10 +339,11 @@ public final class DraftStoreWriter {
                     subject, summary, date_sent, date_received, mailbox, remote_mailbox, flags, read, flagged, deleted, size,
                     conversation_id, date_last_viewed, list_id_hash, unsubscribe_type, searchable_message, brand_indicator,
                     display_date, color, type, fuzzy_ancestor, automated_conversation, root_status, flag_color, is_urgent)
-                VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, 1, 0, 0, ?, ?, ?, 0, NULL, ?, NULL, ?, NULL, 5, -2, 0, 1, 0, 0)
+                VALUES (?, ?, ?, NULL, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, 1, 0, 0, ?, ?, ?, 0, NULL, ?, NULL, ?, NULL, 5, -2, 0, ?, 0, 0)
                 """, [.int(mid), .int(d.messageIdHash), .int(gid), .blob(uuidBytes(d.documentUUID)), .int(d.senderAddressRowId),
-                      .int(sid), .int(now), .int(now), .int(d.mailboxRowId), .int(d.mailboxRowId), .int(d.flags),
-                      .int(Int64(d.size)), .int(cid), .int(now), .int(mid), .int(now)])
+                      prefix.map(Value.text) ?? .null, .int(sid), .int(now), .int(now), .int(d.mailboxRowId), .int(d.mailboxRowId), .int(d.flags),
+                      .int(Int64(d.size)), .int(cid), .int(now), .int(mid), .int(now),
+                      .int(isReply ? 0 : 1)])   // root_status: 0 for a reply, as Mail writes it (#478)
             placed = try placeEmlx(emlx, rowId: mid, mailboxURL: d.mailboxURL, created: &created)
             try placementHook?(.filePlaced(placed!))
             try run("INSERT INTO conversation_id_message_id(conversation_id, message_id, date_sent) VALUES (?, ?, ?)",
@@ -318,6 +354,11 @@ public final class DraftStoreWriter {
                 // write instead of silently losing a recipient (#476).
                 try run("INSERT OR ABORT INTO recipients(message, address, type, position) VALUES (?, ?, ?, ?)",
                         [.int(mid), .int(r.id), .int(r.type), .int(Int64(position))])
+            }
+            // One row per reference, the first as the originator, as Mail writes a reply (#478).
+            for (index, reference) in d.references.enumerated() {
+                try run("INSERT INTO message_references(message, reference, is_originator) VALUES (?, ?, ?)",
+                        [.int(mid), .int(reference), .int(index == 0 ? 1 : 0)])
             }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",
                     [.int(mid), .int(mid)])
@@ -331,9 +372,11 @@ public final class DraftStoreWriter {
             }
             try run("UPDATE properties SET value = ? WHERE key = 'WriteTransactionGeneration'", [.int(wtg + 1)])
             try verifyRecipients(message: mid, expected: recipientIds)
+            if isReply { try verifyReferences(message: mid, expected: d.references) }
             try exec("COMMIT")
             return Inserted(messageRowId: mid, conversationId: cid, globalDataRowId: gid, actionRowId: aid,
-                            messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created)
+                            messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created,
+                            isReply: isReply)
         } catch {
             _ = try? exec("ROLLBACK")
             if let p = placed { try? FileManager.default.removeItem(atPath: p) }
@@ -357,6 +400,9 @@ public final class DraftStoreWriter {
             try run("DELETE FROM searchable_messages WHERE message_id = ?", [.int(ins.messageRowId)])
             try run("DELETE FROM conversation_id_message_id WHERE conversation_id = ? AND message_id = ?",
                     [.int(ins.conversationId), .int(ins.messageIdHash)])
+            if ins.isReply {
+                try run("DELETE FROM message_references WHERE message = ?", [.int(ins.messageRowId)])
+            }
             try run("DELETE FROM messages WHERE ROWID = ?", [.int(ins.messageRowId)])
             try run("DELETE FROM conversations WHERE conversation_id = ?", [.int(ins.conversationId)])
             try exec("COMMIT")
@@ -447,7 +493,7 @@ public final class DraftStoreWriter {
 
     // MARK: - SQLite helpers
 
-    private enum Value { case int(Int64), text(String), blob(Data) }
+    private enum Value { case int(Int64), text(String), blob(Data), null }
 
     private let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
 
@@ -468,6 +514,7 @@ public final class DraftStoreWriter {
             case .int(let v): sqlite3_bind_int64(st, idx, v)
             case .text(let v): sqlite3_bind_text(st, idx, v, -1, transient)
             case .blob(let v): _ = v.withUnsafeBytes { sqlite3_bind_blob(st, idx, $0.baseAddress, Int32(v.count), transient) }
+            case .null: sqlite3_bind_null(st, idx)
             }
         }
         return st
