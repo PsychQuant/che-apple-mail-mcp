@@ -20,8 +20,8 @@ final class DirectDraftReplyTests: XCTestCase {
             ("<a@x> <b@x>", "<b@x>", ["a@x", "b@x", "p@x"]),
             ("", "<a@x>", ["a@x", "p@x"]),
             ("", "<a@x> <b@x>", ["p@x"]),
-            ("", "<a@x> <\(String(repeating: "b", count: 983))@x>", ["p@x"]),   // two ids, one too long for our header
-            ("", "<\(String(repeating: "b", count: 983))@x>", ["p@x"]),
+            ("", "<a@x> <\(String(repeating: "b", count: 994))@x>", ["p@x"]),   // two ids, one too long for our header
+            ("", "<\(String(repeating: "b", count: 994))@x>", ["p@x"]),
             ("<a@x> <p@x> <a@x> <b@x>", "", ["a@x", "b@x", "p@x"]),
             ("<a@x> junk <b x@x> <c@x", "", ["a@x", "p@x"]),
             ("(see <c@x>) <a@x> \"<d@x>\" <not-an-id>", "", ["a@x", "p@x"]),
@@ -48,7 +48,8 @@ final class DirectDraftReplyTests: XCTestCase {
         let cases: [(header: String, ids: [String])] = [
             ("(a (b <c@x>) \\) <d@x>) <e@x>", ["e@x"]),
             ("\"a \\\" <c@x>\" <e@x>", ["e@x"]),
-            ("( <a@x>", ["a@x"]), ("\" <a@x>", ["a@x"]), ("( \" <a@x> \"b\" <c@x>", ["c@x"]),
+            ("( <a@x>", ["a@x"]), ("\" <a@x>", ["a@x"]), ("( \" <a@x> \"b\" <c@x>", ["a@x", "c@x"]),
+            ("( \"(\" \\( (b <c@x>) <e@x>", ["e@x"]), ("( \"\\\" (b <c@x>)\" <e@x>", ["e@x"]), ("\" (b <c@x>) <e@x>", ["e@x"]),
             ("<(a)@x> <\"q\"@x>", ["(a)@x", "\"q\"@x"]), ("<@x> <a@> <@>", []), ("<a@b@c>", ["a@b@c"]),
             ("<bad(comment <c@x>)@x> <e@x>", ["e@x"]), ("<bad (see> <c@x>) <e@x>", ["e@x"]), ("<bad \"q> <c@x>\" <e@x>", ["e@x"]),
             ("( ( (a (<c@x>)) <d@x> (<f@x>) <e@x>", ["d@x", "e@x"]),
@@ -63,13 +64,24 @@ final class DirectDraftReplyTests: XCTestCase {
 
     func testAnIdFitsItsOwnHeaderLineExactly() {
         func id(_ octets: Int) -> String { String(repeating: "a", count: octets - 2) + "@x" }
-        XCTAssertEqual(DirectDraftReply.ids("<\(id(984))> <\(id(985))>"), [id(984)])
-        XCTAssertEqual(DirectDraftReply.ids("<p@x> <\(id(985))>", anyLength: true), ["p@x", id(985)], "the original's own header counts every id")
-        let headers = DirectDraftReply.headers(chain: [id(984), "p@x"])
-        XCTAssertEqual(headers[1].components(separatedBy: "\n").map(\.utf8.count), [998, 6])
+        XCTAssertEqual(DirectDraftReply.ids("<\(id(995))> <\(id(996))>"), [id(995)])
+        XCTAssertEqual(DirectDraftReply.ids("<p@x> <\(id(996))>", anyLength: true), ["p@x", id(996)], "the original's own header counts every id")
+        func lines(_ chain: [String]) -> [Int] { DirectDraftReply.headers(chain: chain)[1].components(separatedBy: "\n").map(\.utf8.count) }
+        XCTAssertEqual(lines([id(984), "p@x"]), [998, 6])
+        XCTAssertEqual(lines([id(985), "p@x"]), [11, 988, 6], "folded right after the name")
+        XCTAssertEqual(lines([id(995), "p@x"]), [11, 998, 6])
         XCTAssertEqual(try DirectDraftReply.parse(["reply_to_message_id": .string(id(983))], directEnabled: true)?.parentID, id(983))
         XCTAssertEqual(DirectDraftReply.headers(chain: [id(983)])[0].utf8.count, 998)
         XCTAssertThrowsError(try DirectDraftReply.parse(["reply_to_message_id": .string(id(984))], directEnabled: true))
+    }
+
+    // spec-example: message-composition / an id too long for a line is dropped alone
+    func testAnIdTooLongForALineIsDroppedAlone() {
+        let fits = String(repeating: "a", count: 993) + "@x", long = String(repeating: "a", count: 997) + "(@x"
+        XCTAssertEqual([fits.utf8.count, long.utf8.count], [995, 1000])
+        let chain = DirectDraftReply.chain(parent: "p@x", references: "<\(fits)> <\(long)> <ok@x> ) <next@x>", inReplyTo: "")
+        XCTAssertEqual(chain, [fits, "ok@x", "next@x", "p@x"])
+        XCTAssertEqual(DirectDraftReply.headers(chain: chain)[1].components(separatedBy: "\n").map(\.utf8.count).max(), 998)
     }
 
     // spec-example: message-composition / a long chain is cut and folded

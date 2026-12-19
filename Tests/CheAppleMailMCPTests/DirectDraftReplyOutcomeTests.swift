@@ -215,7 +215,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("another id in the file", ["does not hold exactly the requested Message-ID"], { try self.addOriginal(10, fileId: "q@x") }),
             ("a second id in the file", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
             ("a second id too long for our header", ["does not hold exactly"], {
-                try self.addOriginal(10, idHeader: "<p@x>\n <\(String(repeating: "a", count: 983))@x>") }),
+                try self.addOriginal(10, idHeader: "<p@x>\n <\(String(repeating: "a", count: 994))@x>") }),
             ("the id only in a comment", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<q@x> (was <p@x>)") }),
             ("the id only in a comment of a broken token", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<broken (see <p@x>)") }),
             ("no text", ["no text to quote", "include_original: false"], {
@@ -295,10 +295,11 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     func testAnHTMLReplyWhoseQuoteWouldNotShowWritesNothing() async throws {
         try addOriginal(10)
-        let before = try contents(), csv = csvPath()
+        let before = try contents(), files = store.emlxFiles(), csv = csvPath()
         do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv, body: "<p>Yes</p><!-- open", format: .html); XCTFail("expected the refusal") }
         catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("include_original: false"), message) }
         XCTAssertEqual(try contents(), before)
+        XCTAssertEqual(store.emlxFiles(), files)
         XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:reply_original"])
     }
 

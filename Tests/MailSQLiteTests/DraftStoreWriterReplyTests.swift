@@ -245,4 +245,15 @@ final class DraftStoreWriterReplyTests: XCTestCase {
             XCTAssertTrue($0 is HookFailure, "\($0)")
         }
     }
+
+    func testTheReplyPrefixIsSplitByItsBytes() throws {
+        try exec(Self.referencesTable)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        for (rest, hash) in [("\u{301}", Int64(1)), ("\u{301}Plan", 2), (" ", 3), ("回覆", 4)] {
+            let inserted = try writer.insert(draft(subject: "Re: " + rest, references: [hash]), emlx: Data("x".utf8))
+            let row = try XCTUnwrap(messageRow(inserted.messageRowId).first)
+            XCTAssertEqual(row[2], "Re: ")
+            XCTAssertEqual(Array(row[3].utf8), Array(rest.utf8))
+        }
+    }
 }
