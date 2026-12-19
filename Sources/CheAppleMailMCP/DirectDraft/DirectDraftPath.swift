@@ -186,7 +186,8 @@ struct DirectDraftPath {
         /// Draft written and handed to Mail. The text is the tool result;
         /// `pending` = the upload was requested but not confirmed in time.
         case created(String, pending: Bool)
-        /// Written, then rolled back before Mail had it; the GUI path should run.
+        /// Written, and the local write was reversed after the upload request failed. An upload that had begun is
+        /// not ruled out. The GUI path runs for a plain call that is not a reply.
         case fellBack(String)
         /// The attempt ended as the first value says, and the GUI path, which would open the paths again, is
         /// not taken because an attachment is no longer the file that was checked (#479).

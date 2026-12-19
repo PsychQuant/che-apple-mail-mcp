@@ -13,6 +13,8 @@ struct IMAPMIMEDraftAttachment {
     let filename: String
     /// No directory on the way to the file may be one of these when it is read.
     private let refusedRoots: [String]
+    /// The directories that `MAIL_MCP_ATTACHMENT_ROOTS` allowed at the check; nil without that setting.
+    private let allowedRoots: [String]?
     private let localVolumesOnly: Bool
 
     private static func refused(_ why: String) -> MailError { .invalidParameter(why) }
@@ -48,7 +50,7 @@ struct IMAPMIMEDraftAttachment {
         try await MailController.shared.validateAttachmentPaths(paths)
         return try zip(paths, looks).map { path, look in
             let (name, info) = try look.get()
-            return Self(path: path, metadata: info, filename: name, refusedRoots: roots, localVolumesOnly: localVolumesOnly)
+            return Self(path: path, metadata: info, filename: name, refusedRoots: roots, allowedRoots: allowed, localVolumesOnly: localVolumesOnly)
         }
     }
 
@@ -247,7 +249,8 @@ struct IMAPMIMEDraftAttachment {
                 // of the checked one is refused first. One that takes it between this look and the open is opened,
                 // and refused below before any of it is read.
                 var info = stat()
-                guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, matches(info) else { throw changed }
+                guard isStillAllowed(leaf, in: directory),
+                      fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, matches(info) else { throw changed }
                 // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
                 let fd = openat(directory, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
                 guard fd >= 0 else { throw changed }
@@ -257,7 +260,7 @@ struct IMAPMIMEDraftAttachment {
                 afterReading()
                 try Task.checkCancellation()
                 // The file, its path and the directories on the way, as they are after the last octet.
-                guard fstat(fd, &info) == 0, matches(info), isUnchanged,
+                guard fstat(fd, &info) == 0, matches(info), isUnchanged, isStillAllowed(leaf, in: directory),
                       try passed.isDisjoint(with: Self.refusedIdentities(refusedRoots).keys) else { throw changed }
                 return bytes
             }
@@ -266,6 +269,13 @@ struct IMAPMIMEDraftAttachment {
             if error is CancellationError || Task.isCancelled { throw CancellationError() }
             throw changed
         }
+    }
+
+    /// A path that is written under an allowed directory, and was followed through no link, stays there. One that
+    /// was allowed for the directory it reached is asked again.
+    private func isStillAllowed(_ leaf: String, in directory: Int32) -> Bool {
+        guard let allowedRoots else { return true }
+        return MailController.isAllowed(path, by: allowedRoots, identity: { _ in nil }) || Self.isAllowed(leaf, in: directory, allowedRoots)
     }
 
     private func octets(of fd: Int32) throws -> Data {
