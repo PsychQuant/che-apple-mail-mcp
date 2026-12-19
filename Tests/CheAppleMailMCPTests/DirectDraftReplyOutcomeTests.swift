@@ -39,10 +39,10 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     private func addOriginal(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, deleted: Int = 0,
                              headers: String = "", body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8",
                              partial: Bool = false, file: Bool = true, idHeader: String? = nil, sender: String = "Ann Lee <ann@example.invalid>",
-                             date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false) throws {
+                             date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false, subject: String = "Plan", indexDate: Bool = true) throws {
         try store.exec("""
             INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent, conversation_id, root_status)
-                VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), 1797661620, 700, 1);
+                VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), \(indexDate ? "1797661620" : "NULL"), 700, 1);
             INSERT INTO conversation_id_message_id VALUES (700, \(DirectDraft.messageIdHash(id)), 1797661620);
             """)
         guard file else { return }
@@ -50,7 +50,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         let place = [5: "Junk.mbox", 6: "Trash.mbox", 7: "Trash.mbox/Old.mbox", 8: "Archive.mbox"][mailbox] ?? "INBOX.mbox"
         let dir = store.mailRoot.appendingPathComponent("\(account)/\(place)/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let lines = "From: \(sender)\nDate: \(date)\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: \(idHeader ?? "<\(fileId ?? id)>")\n"
+        let lines = "From: \(sender)\nDate: \(date)\nTo: me@example.invalid\nSubject: \(subject)\nMessage-Id: \(idHeader ?? "<\(fileId ?? id)>")\n"
             + headers + "Content-Type: \(contentType)\n\n" + body
         let mime = crlf ? lines.replacingOccurrences(of: "\n", with: "\r\n") : lines
         try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date())
@@ -200,18 +200,31 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     /// Refused with no row, no file, no upload request and no GUI call.
     private func refusal(_ name: String, includeOriginal: Bool = true, line: UInt = #line,
-                         mail configure: (FakeDirectDraftMail) -> Void = { _ in }) async throws -> (String, [TimingRow]) {
-        let before = try counts(), files = store.emlxFiles(), csv = csvPath()
+                         mail configure: (FakeDirectDraftMail) -> Void = { _ in },
+                         whenRead: (@Sendable () -> Void)? = nil) async throws -> (String, [TimingRow]) {
+        let csv = csvPath()
         let mail = FakeDirectDraftMail { _ in XCTFail("\(name): no upload may be requested") }
         configure(mail)
         var message: String?
-        do { _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) }
+        // The rows with the id were read when the language is asked for, and nothing is written yet.
+        let state = State()
+        do {
+            _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) { path in
+                let record: @Sendable () -> Void = { state.counts = (try? self.counts()) ?? [:]; state.files = self.store.emlxFiles() }
+                if let whenRead { path.prefersTraditionalChinese = { whenRead(); record(); return false } }
+                else if let arrives = mail.onConfirm { mail.onConfirm = { try arrives($0); record() } }
+                else { record() }
+            }
+        }
         catch MailError.invalidParameter(let text) { message = text }
+        let before = state.counts, files = state.files
         XCTAssertEqual(mail.triggers, 0, name, line: line)
         XCTAssertEqual(try counts(), before, name, line: line)
         XCTAssertEqual(store.emlxFiles(), files, name, line: line)
         return (try XCTUnwrap(message, name, line: line), try TimingRow.read(csv))
     }
+
+    private final class State: @unchecked Sendable { var counts: [String: Int] = [:], files: [String] = [] }
 
     // spec-example: message-composition / unusable originals
     func testUnusableOriginals() async throws {
@@ -281,6 +294,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         let cases: [(name: String, includeOriginal: Bool, first: (Int) throws -> Void, second: (Int) throws -> Void)] = [
             ("sender", true, { try self.addOriginal($0) }, { try self.addOriginal($0, sender: "Eve <eve@example.invalid>") }),
             ("date", true, { try self.addOriginal($0) }, { try self.addOriginal($0, date: "Sun, 20 Dec 2026 14:27:00 +0800") }),
+            ("subject", true, { try self.addOriginal($0) }, { try self.addOriginal($0, subject: "Plan B") }),
             ("text", true, { try self.addOriginal($0) }, { try self.addOriginal($0, mailbox: 8, body: "Their other question\n") }),
             ("HTML", true, { try self.addOriginal($0, body: "<p>a</p>", contentType: html) }, { try self.addOriginal($0, body: "<p>b</p>", contentType: html) }),
             ("References", true, { try self.addOriginal($0) }, { try self.addOriginal($0, headers: "References: <a@x>\n") }),
@@ -322,6 +336,40 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             try clearOriginals()
         }
         XCTAssertTrue(DirectDraftReply.isIn(account: FixtureDraftStore.account.lowercased(), mailboxURL: "imap://\(FixtureDraftStore.account)/INBOX"))
+    }
+
+    // spec-example: message-composition / the copies change while the reply is prepared
+    func testTheCopiesChangeWhileTheReplyIsPrepared() async throws {
+        try addOriginal(10)
+        let (arrived, _) = try await refusal("while Mail is asked", mail: { mail in
+            mail.onConfirm = { roles in if roles.contains("junk") { try self.addOriginal(20, body: "Another question\n") } }
+        })
+        XCTAssertTrue(arrived.contains("different messages"), arrived)
+        try clearOriginals()
+        let changes: [(String, @Sendable () -> Void)] = [
+            ("added", { try? self.addOriginal(20, body: "Another question\n") }),
+            ("moved", { try? self.store.exec("UPDATE messages SET mailbox = 8 WHERE ROWID = 10") }),
+            ("deleted", { try? self.store.exec("UPDATE messages SET deleted = 1 WHERE ROWID = 10") }),
+        ]
+        for (name, change) in changes {
+            try addOriginal(10)
+            let (message, rows) = try await refusal(name, whenRead: change)
+            XCTAssertTrue(message.contains("changed while the reply was prepared") && message.contains("call again"), "\(name): \(message)")
+            XCTAssertFalse(message.contains("rolled back"), message)
+            XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"], name)
+            try clearOriginals()
+        }
+    }
+
+    // spec-example: message-composition / the date of the original in the result
+    func testTheDateOfTheOriginalInTheResult() async throws {
+        try addOriginal(10, date: "Wed, 02 Dec 2026 12:00:00 +0000", indexDate: false)
+        let known = try await run(uploading()).text
+        XCTAssertTrue(known.contains("sent 2026-12-0"), known)
+        try clearOriginals()
+        try addOriginal(10, date: "some day", indexDate: false)
+        let unknown = try await run(uploading()).text
+        XCTAssertTrue(unknown.contains("date unknown"), unknown)
     }
 
     /// The sender in the tool result is received text.
