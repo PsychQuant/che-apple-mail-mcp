@@ -74,14 +74,15 @@ struct IMAPMIMEDraftAttachment {
         // What the path itself says, and what the walk finds. The first kind counts, whichever found it.
         var written: Finding?
         if let problem = nameProblem(path, number: number) { written = Finding(kind: .path, reason: problem) }
-        else if let allowed, !allowed.contains(where: isUnder) {
+        else if let allowed, !MailController.isAllowed(path, by: allowed, identity: { _ in nil }) {   // nothing is looked up yet
             written = Finding(kind: .notAllowed, reason: "attachment \(number) is outside the directories that MAIL_MCP_ATTACHMENT_ROOTS allows")
         }
         if let problem = directoryProblem(path, number: number) { return .failure(Finding(kind: .path, reason: problem)) }
         do {
             return .success(try reach(path, number: number, refusing: roots, isLocal: isLocal) { directory, name, _ in
                 // Before anything is looked up by an unusable name. An allowed directory can be spelled in another
-                // way (letter case), as the shared check knows: ask the directory that was reached, not the path.
+                // way (letter case, composed or not), as the shared check knows: ask the directory that was reached,
+                // not the path.
                 if let finding = written {
                     guard finding.kind == .notAllowed, isAllowed(name, in: directory, allowed ?? []) else { throw finding }
                     written = nil
@@ -105,7 +106,7 @@ struct IMAPMIMEDraftAttachment {
     private static func isAllowed(_ name: String, in directory: Int32, _ allowed: [String]) -> Bool {
         var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
         guard fcntl(directory, F_GETPATH, &path) == 0 else { return false }
-        return allowed.contains { MailController.path(String(cString: path) + "/" + name, isUnder: $0) }
+        return MailController.isAllowed(String(cString: path) + "/" + name, by: allowed)
     }
 
     private static func fileProblem(_ info: stat) -> String? {

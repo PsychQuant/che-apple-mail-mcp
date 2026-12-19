@@ -257,8 +257,9 @@ struct DirectDraftPath {
                 // A refusal before any Mail work: keep why the direct write was
                 // not used, which is often what to change instead (#388 verify).
                 throw MailError.invalidParameter(message + note + after)
-            } catch where !after.isEmpty && !(error is CancellationError) {
-                throw MailError.operationFailed(error.localizedDescription + note + after)
+            } catch where !after.isEmpty {
+                let why = error is CancellationError ? "the GUI path was cancelled" : error.localizedDescription
+                throw MailError.operationFailed(why + note + after)
             }
         }
     }

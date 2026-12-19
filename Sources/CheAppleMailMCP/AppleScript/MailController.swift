@@ -1668,6 +1668,24 @@ actor MailController {
         return components(path, limit: names.count).starts(with: names)
     }
 
+    /// Whether a path stands in one of the allowed directories. Some volumes keep a composed and a decomposed
+    /// name apart, so where the names agree only as Strings, the two must be one directory (#479).
+    static func isAllowed(_ path: String, by roots: [String], identity: (String) -> FileIdentity? = directoryIdentity) -> Bool {
+        roots.contains { root in
+            guard Self.path(path, isUnder: root) else { return false }
+            let names = components(root), given = components(path, limit: names.count)
+            if zip(names, given).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) { return true }
+            guard let wanted = identity(root), let found = identity("/" + given.joined(separator: "/")) else { return false }
+            return wanted == found
+        }
+    }
+
+    static func directoryIdentity(_ path: String) -> FileIdentity? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
+    }
+
     /// Allow-list: env var split on ":" (Unix convention); leading "~" expanded to NSHomeDirectory().
     /// nil if the env var is unset: no allow-list restriction (only the deny-list applies).
     static var attachmentAllowRoots: [String]? {
@@ -1854,10 +1872,7 @@ actor MailController {
             }
 
             if let allowList = allowList {
-                let isAllowed = allowList.contains { allowed in
-                    Self.path(resolved, isUnder: allowed)
-                }
-                if !isAllowed {
+                if !Self.isAllowed(resolved, by: allowList) {
                     failures.append("'\(path)' rejected: outside MAIL_MCP_ATTACHMENT_ROOTS allow-list")
                     continue
                 }
