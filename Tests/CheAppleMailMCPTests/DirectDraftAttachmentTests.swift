@@ -287,7 +287,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
     }
 
     private func create(_ paths: [String], body: String = "See files", format: BodyFormat = .plain, mail: FakeDirectDraftMail? = nil,
-                        reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String]? = [], gui: (() -> String)? = nil,
+                        reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String]? = [], gui: (() throws -> String)? = nil,
                         configure: (inout DirectDraftPath) -> Void = { _ in }) async throws -> (text: String?, refusal: String?, outcomes: Set<String>) {
         var path = DirectDraftPath(
             controller: mail ?? FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) },
@@ -308,7 +308,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                     await ready.attempt(to: ["ann@example.invalid"], subject: "S", body: body, cc: nil, bcc: bcc, attachments: paths,
                                         format: format, fromAddress: FixtureDraftStore.sender, reply: reply)
                 },
-                gui: { if let gui { return gui() }; XCTFail("no GUI call"); return "GUI" })
+                gui: { if let gui { return try gui() }; XCTFail("no GUI call"); return "GUI" })
         } catch MailError.invalidParameter(let why) { refused = why }
         return (text, refused, Set(try TimingRow.read(csv).direct.map { $0.outcome }))
     }
@@ -569,6 +569,42 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
     }
 
+    /// The file is looked at once more in the directory that was reached, and another file is not opened.
+    func testAReplacedFileIsNotOpened() async throws {
+        let path = try file("a.txt", Data("hello".utf8), in: directory())
+        let checked = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true)[0]
+        var asked: [mode_t] = []
+        XCTAssertThrowsError(try checked.read(isLocal: { descriptor in
+            var info = stat()
+            XCTAssertEqual(fstat(descriptor, &info), 0)
+            asked.append(info.st_mode & S_IFMT)
+            if asked.count == 1 { try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic) }
+            return true
+        }))
+        XCTAssertEqual(asked, [S_IFDIR], "the volume of an opened file was not asked, so none was opened")
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), Data("other".utf8))
+    }
+
+    // spec-example: message-composition / a file name that the GUI path refuses after an upload request
+    func testAFileNameThatTheGUIPathRefusesAfterAnUploadRequest() async throws {
+        let path = try file("申請書.pdf", Data("%PDF".utf8), in: directory())
+        let refusal = MailError.invalidParameter("fixture: the attachment path is not ASCII")
+        for requested in [true, false] {
+            let mail = FakeDirectDraftMail { _ in
+                XCTAssertTrue(requested)
+                throw MailError.scriptFailed(message: "fixture", code: -1)
+            }
+            let (text, refused, outcomes) = try await create([path], mail: mail, gui: { throw refusal }) { direct in
+                if !requested { direct.macOSMajorVersion = 26 }
+            }
+            XCTAssertNil(text)
+            XCTAssertTrue(refused?.contains("fixture: the attachment path is not ASCII") == true, refused ?? "")
+            XCTAssertEqual(refused?.contains("an upload Mail may already have begun is not ruled out"), requested, refused ?? "")
+            XCTAssertEqual(refused?.contains("check the Drafts mailbox"), requested, refused ?? "")
+            XCTAssertEqual(outcomes, [requested ? "fell_back:trigger" : "not_attempted:version"])
+        }
+    }
+
     // spec-example: message-composition / a refused directory that takes the place of a checked one
     func testARefusedDirectoryThatTakesThePlaceOfACheckedOne() async throws {
         let dir = try directory(), inner = dir.appendingPathComponent("inner"), refused = dir.path + "/refused"
@@ -599,12 +635,17 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let path = try file("a.txt", Data("hello".utf8), in: directory())
         let checked = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true)[0]
         XCTAssertEqual(try checked.read(), Data("hello".utf8))
-        XCTAssertThrowsError(try checked.read(isLocal: { descriptor in
+        func kind(_ descriptor: Int32) -> mode_t {
             var info = stat()
             XCTAssertEqual(fstat(descriptor, &info), 0)
-            XCTAssertEqual(info.st_mode & S_IFMT, S_IFREG, "the opened file, not its directory")
-            return false
-        }))
+            return info.st_mode & S_IFMT
+        }
+        var asked: [mode_t] = []
+        XCTAssertThrowsError(try checked.read(isLocal: { asked.append(kind($0)); return asked.count == 1 }))
+        XCTAssertEqual(asked, [S_IFDIR, S_IFREG], "the directory that was reached, then the opened file")
+        asked = []
+        XCTAssertThrowsError(try checked.read(isLocal: { asked.append(kind($0)); return false }))
+        XCTAssertEqual(asked, [S_IFDIR], "nothing is opened in a directory on another volume")
         do {
             _ = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true, isLocal: { _ in false })
             XCTFail("a network volume is refused before any gate")
