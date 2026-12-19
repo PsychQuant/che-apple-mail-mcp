@@ -30,7 +30,7 @@ AppleScript 注入新正文後產生多餘引文，是已通報的上游 regress
 | `compose_email` / `create_draft` | `mailto:` hand-off + GUI 鍵盤操作 |
 | `reply_email` / `forward_email` | Mail 原生 reply/forward verb + 游標處貼上 |
 | `forward_email`（不帶 body） | 原生 forward，**什麼都不寫入**（連 Accessibility 都不需要）|
-| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 而不是回覆的 `plain` 呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；回覆草稿（`reply_to_message_id`，#478）帶 `In-Reply-To`／`References`，預設附上原信純文字引用，同樣只由這條寫入、尚未對真的 Mail store 驗證（#480）；不是回覆的 `plain` 呼叫不符條件、寫入失敗並完整還原、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑（寫入失敗而沒有完整還原時，任何格式都回失敗，不改走別的路徑，#478），`markdown`／`html` 與回覆呼叫則回失敗並說明原因 |
+| `create_draft`（opt-in：`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，#472／#475） | 自組 MIME 直接寫入本機資料庫（Envelope Index＋`.emlx`），**不經 Mail 編輯器、不經 AppleScript 內文屬性**；To 與 Cc 可以帶顯示名，Cc 也直接寫入，帶 Bcc 而不是回覆的 `plain` 呼叫走 GUI 路徑（#476，尚未對真的 Mail store 驗證，#480）；`format: markdown`／`html` 也只由這條寫入（#477，用 IMAP 草稿路徑的 renderer，尚未對真的 Mail store 驗證，#480）；回覆草稿（`reply_to_message_id`，#478）帶 `In-Reply-To`／`References`，預設附上原信純文字引用，同樣只由這條寫入、尚未對真的 Mail store 驗證（#480）；附件（#479，含中文檔名）也由這條寫入，檔案檢查與上限同 IMAP 草稿路徑，尚未對真的 Mail store 驗證（#480）；不是回覆的 `plain` 呼叫不符條件、寫入失敗並完整還原、或觸發上傳失敗並還原後，退回第一列的 mailto 路徑（寫入失敗而沒有完整還原時，任何格式都回失敗，不改走別的路徑，#478），`markdown`／`html` 與回覆呼叫則回失敗並說明原因 |
 
 AppleScript 的 `set content` / `set html content` / outgoing-message 建構中的 `content:`
 **全部移除**，並由 `Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift` 整檔掃描把關——
@@ -42,7 +42,7 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 
 ## 呼叫失敗時怎麼辦（封閉九類，不得依性質相似類推第十類）
 
-以下九類屬 GUI 路徑。第 9 類是**暫時**的，只適用 `reply_email`，#608（回信路徑改由 Mail 編輯器附加檔案）落地時從表中移除，**不得**當成拒絕其他工具或參數的前例。`create_draft` 的 opt-in 直接寫入（#472／#475）建立草稿時，第 3 類（Accessibility）與第 8 類（長度）不適用；直接寫入沒有建立草稿時，第 1–8 類照常全部適用（第 9 類只適用 `reply_email`）。
+以下九類屬 GUI 路徑。第 9 類是**暫時**的，只適用 `reply_email`，#608（回信路徑改由 Mail 編輯器附加檔案）落地時從表中移除，**不得**當成拒絕其他工具或參數的前例。`create_draft` 的 opt-in 直接寫入（#472／#475）建立草稿時，第 3 類（Accessibility）、第 5 類（附件路徑）與第 8 類（長度）不適用；直接寫入沒有建立草稿時，第 1–8 類照常全部適用（第 9 類只適用 `reply_email`）。
 
 前提不滿足時工具**直接失敗、零副作用**（不建草稿、不寄出、不刪既有草稿），
 訊息會具名原因與替代做法。九類與各自的處置：
@@ -53,7 +53,7 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 | 2 | subject 為空 | 給一個 subject（乾淨路徑靠視窗標題辨識自己的視窗）|
 | 3 | Accessibility 未授權 | 去授權；或改用 `open_mailto`（零 TCC、**不能帶附件**、需自己存檔／寄出）|
 | 4 | `from_address` 非 bare addr-spec | 給純位址；或省略後在 Mail 手動切寄件人 |
-| 5 | 附件路徑含非 ASCII | 建**不帶 `attachments`** 的草稿 + 請使用者手動拖曳。**不要改成 ASCII 檔名**——收件人看到的就是那個檔名 |
+| 5 | 附件路徑含非 ASCII | 伺服器開了直接寫入、且呼叫符合其條件時，用 `create_draft` 帶 `from_address` 直接附上（#479）。否則建**不帶 `attachments`** 的草稿 + 請使用者手動拖曳。**不要改成 ASCII 檔名**——收件人看到的就是那個檔名 |
 | 6 | 寄出（`compose_email`）時任一收件人帶顯示名（`Name <addr>`） | 改用純位址寄出；或改建草稿（`create_draft`，**to/cc/bcc 顯示名皆支援**，#404）確認收件人後手動寄出 |
 | 7 | `signature` 為 `named`，但名稱在 Mail 裡不存在或不只一個（`SIGNATURE: name is missing or ambiguous in Mail`，#322） | 用 `list_signatures` 找出確切名稱；或改用 `mode: none`，自己在正文寫署名 |
 | 8 | `MAILTO_URL_TOO_LONG`：percent-encoded URL 超過 8000 字元（CJK 常見字約佔 9 個） | 先用 `check_compose_length` 精確計量 total/body/overhead。或帶 `from_address` 用 create_draft 的 opt-in 直接寫入（沒有長度上限；只在伺服器開了直接寫入、且呼叫符合其條件時）；或把完整正文保留在使用者選的地方，建立短／空正文草稿後在 Mail 手動貼上；或經使用者確認拆成多封。不要截斷、不要復活 legacy。此檢查在 GUI 路徑的任何 GUI 操作前拒絕（compose_email 與 update_draft 在任何 Mail 查詢前）；create_draft 的直接寫入建立草稿時不受此限（#388 verify），update_draft 不掃描／替換／刪除舊草稿。 |
@@ -86,7 +86,7 @@ AppleScript 的 `set content` / `set html content` / outgoing-message 建構中�
 | 階 | 路徑 | TCC 需求 | 附件 |
 |----|------|----------|------|
 | (a) | `create_draft` / `compose_email` | Automation + Accessibility | ✅（GUI ⇧⌘A）|
-| (a′) | `create_draft` 的 opt-in 直接寫入（`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，只在符合 spec〈Direct-write draft path〉全部條件時）| Full Disk Access + Automation | ❌（附件不在適用條件內）|
+| (a′) | `create_draft` 的 opt-in 直接寫入（`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，只在符合 spec〈Direct-write draft path〉全部條件時）| Full Disk Access + Automation | ✅（#479，寫進 MIME；上限 50 個、每個 10 MiB、合計 15 MiB；尚未實機驗證，#480）|
 | (b) | **`open_mailto`（LaunchServices）** | **零** | ❌（RFC 6068；手動拖入）|
 
 **AppleScript 工具回 `-1743`（Not authorized to send Apple events）時 (b) 是正解。**

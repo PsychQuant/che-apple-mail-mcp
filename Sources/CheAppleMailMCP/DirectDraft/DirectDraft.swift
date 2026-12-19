@@ -28,7 +28,7 @@ enum DirectDraft {
             switch self {
             case .disabled: return "\(DirectDraft.envKey) is not set"
             case .format: return "the body cannot be rendered in its format (html with no visible text, or Markdown that cannot be parsed or is too long)"
-            case .attachments: return "attachments are not written directly"
+            case .attachments: return "an attachment cannot be written directly"
             case .bcc: return "bcc is not written directly"
             case .noRecipient: return "no To recipient"
             case .displayNameControlCharacter: return "a recipient display name contains a control character"
@@ -43,25 +43,26 @@ enum DirectDraft {
     }
 
     static func eligibility(enabled: Bool, format: BodyFormat, body: String = "", to: [String], cc: [String], bcc: [String],
-                            attachments: [String], subject: String, fromAddress: String?,
+                            attachmentsAreUsable: Bool = true, subject: String, fromAddress: String?,
                             signature: ComposeSignatureSelection = .mailDefault,
                             renderer: (String, BodyFormat) throws -> RenderedBody = { try renderBody($0, format: $1) }) -> Ineligible? {
         // A plain body always renders, so it is not rendered here; nothing is while disabled.
         eligibility(enabled: enabled, format: format,
                     bodyRenders: !enabled || format == .plain || (try? renderer(body, format)) != nil,
-                    to: to, cc: cc, bcc: bcc, attachments: attachments, subject: subject,
+                    to: to, cc: cc, bcc: bcc, attachmentsAreUsable: attachmentsAreUsable, subject: subject,
                     fromAddress: fromAddress, signature: signature)
     }
 
     /// The closed list with condition 1 already decided by the caller, who rendered the body
-    /// once and keeps the result for the message (#477 verify).
+    /// once and keeps the result for the message (#477 verify), and with condition 2 decided by the
+    /// caller, who checked the files (#479).
     static func eligibility(enabled: Bool, format: BodyFormat, bodyRenders: Bool, to: [String], cc: [String], bcc: [String],
-                            attachments: [String], subject: String, fromAddress: String?,
+                            attachmentsAreUsable: Bool = true, subject: String, fromAddress: String?,
                             signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
         guard enabled else { return .disabled }
         // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be rendered.
         guard bodyRenders else { return .format }
-        guard attachments.isEmpty else { return .attachments }
+        guard attachmentsAreUsable else { return .attachments }
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc is not written directly:
         // a plain call that is not a reply goes to the GUI path, a rich one (#477) or a reply (#478) fails.
         guard bcc.isEmpty else { return .bcc }
@@ -235,7 +236,7 @@ enum DirectDraft {
     /// also carries `In-Reply-To` and `References` (#478).
     static func buildMessage(fromName: String?, fromAddress: String, to: [String], cc: [String] = [],
                              subject: String, rendered: RenderedBody, replyChain: [String] = [],
-                             date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
+                             attachments: [DirectDraftAttachment] = [], date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
                              mailVersion: String, timeZone: TimeZone = .current) -> Message {
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "localhost"
         let messageId = "\(messageIdLocalPart.uuidString)@\(domain)"
@@ -263,11 +264,23 @@ enum DirectDraft {
         // RFC 5322 §2.1.1 limits a line to 998 octets (line ending excluded), and a 7bit part
         // does not fold, so a part with a longer line goes out as quoted-printable (#588).
         // Short ASCII parts keep the 7bit layout Mail itself writes (#472).
-        let text = headers.joined(separator: "\n") + "\n\n"
-            + "--\(marker)\n\(textPart(rendered.plain, type: "plain"))\n"
-            + "--\(marker)\n\(textPart(rendered.html, type: "html"))\n"
-            + "--\(marker)--\n"
-        return Message(mime: Data(text.utf8), messageIdNoBrackets: messageId)
+        var mime = Data((headers.joined(separator: "\n") + "\n\n"
+            + "--\(marker)\n\(textPart(rendered.plain, type: "plain"))\n--\(marker)\n").utf8)
+        let html = "\(textPart(rendered.html, type: "html"))\n"
+        if attachments.isEmpty {
+            mime.append(Data(html.utf8))
+        } else {
+            // #479: the HTML and the files it refers to, as Mail groups them.
+            let related = "Apple-Mail=_\(UUID().uuidString)"
+            mime.append(Data("Content-Type: multipart/related;\n\ttype=\"text/html\";\n\tboundary=\"\(related)\"\n\n--\(related)\n\(html)".utf8))
+            for file in attachments {
+                mime.append(Data("--\(related)\n".utf8))
+                mime.append(file.part)
+            }
+            mime.append(Data("--\(related)--\n\n".utf8))
+        }
+        mime.append(Data("--\(marker)--\n".utf8))
+        return Message(mime: mime, messageIdNoBrackets: messageId)
     }
 
     // MARK: - .emlx and index keys

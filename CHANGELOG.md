@@ -27,6 +27,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store (#480); the rows for a reply inside a longer thread and the look of the
   draft in Mail's conversation view were not observed.
 
+- Attachments on the opt-in direct write of `create_draft`
+  ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)). A file
+  whose name is not ASCII, which the GUI path refuses, can be attached. The
+  files go into the message file in the layout Mail was observed to write, are
+  checked and read by the code of `transport: "imap"` with its limits (50 files,
+  10 MiB each, 15 MiB together), and go with plain, Markdown and HTML bodies and
+  with replies. The Mail, Messages, Safari, Contacts and Calendar folders are
+  refused. Not yet run against a real Mail store (#480); Mail's own copy of each
+  file is not written.
+
 ### Fixed
 
 - A direct write that fails and cannot be fully undone (its message file is still

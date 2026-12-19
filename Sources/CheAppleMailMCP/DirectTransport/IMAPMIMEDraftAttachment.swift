@@ -13,12 +13,13 @@ struct IMAPMIMEDraftAttachment {
     let filename: String
 
     private static let invalid = MailError.invalidParameter(
-        "IMAP attachments require absolute paths to downloaded regular files without symbolic links, hard links or unsafe names")
-    private static let changed = MailError.invalidParameter("IMAP attachment changed or became unreadable before APPEND")
+        "attachments require absolute paths to downloaded regular files without symbolic links, hard links or unsafe names")
+    private static let changed = MailError.invalidParameter("an attachment changed or became unreadable before the draft was created")
 
-    static func validate(_ paths: [String]) async throws -> [Self] {
+    /// `alsoRefusing` adds directories to the shared list for this call (#479).
+    static func validate(_ paths: [String], alsoRefusing directories: [String] = []) async throws -> [Self] {
         guard !paths.isEmpty else { return [] }
-        guard paths.count <= countLimit else { throw MailError.invalidParameter("Too many attachments") }
+        guard paths.count <= countLimit else { throw MailError.invalidParameter("at most \(countLimit) attachments are allowed") }
         var budget = totalLimit
         let files = try paths.map { path -> Self in
             guard path.utf8.first == 47, path.utf8.count < PATH_MAX,
@@ -39,7 +40,7 @@ struct IMAPMIMEDraftAttachment {
                 throw invalid
             }
             guard info.st_size >= 0, info.st_size <= fileLimit, info.st_size <= budget else {
-                throw MailError.invalidParameter("IMAP attachments allow 10 MiB per file and 15 MiB in total before encoding")
+                throw MailError.invalidParameter("attachments allow 10 MiB per file and 15 MiB in total before encoding")
             }
             budget -= Int(info.st_size)
             return Self(path: path, metadata: info, filename: filename)
@@ -47,6 +48,7 @@ struct IMAPMIMEDraftAttachment {
         // No Apple Events. This checks the existing sensitive-directory list
         // by identity and spelling, dot components and MAIL_MCP_ATTACHMENT_ROOTS.
         try await MailController.shared.validateAttachmentPaths(paths)
+        if !directories.isEmpty { try await MailController.shared.validateAttachmentPaths(paths, denyRoots: directories) }
         return files
     }
 

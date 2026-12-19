@@ -78,6 +78,8 @@ struct DirectDraftPath {
     var enabled: Bool = DirectDraft.isEnabled
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
     /// A test makes the writer fail here (#478).
+    /// #479: refused for attachments on top of the shared list.
+    var refusedAttachmentDirectories = DirectDraftAttachment.refusedDirectories
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
@@ -105,6 +107,8 @@ struct DirectDraftPath {
         case ineligible(DirectDraft.Ineligible)
         /// Condition 1 with the renderer's own reason (#477): the same timing code as `.ineligible(.format)`.
         case unrenderable(String)
+        /// Condition 2 with its reason (#479): a file that cannot be written directly, or no place for it.
+        case unusableAttachment(String)
         /// mail_default for an account Mail has a signature for (#322 verify, #587).
         case accountSignature
         case version
@@ -125,6 +129,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return String(describing: i)
             case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
+            case .unusableAttachment: return String(describing: DirectDraft.Ineligible.attachments)
             case .version: return "version"
             case .account: return "account"
             case .accountSignature: return "account_signature"
@@ -144,6 +149,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return i.reason
             case .unrenderable(let why): return "the body cannot be rendered in its format: \(why)"
+            case .unusableAttachment(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
@@ -294,14 +300,18 @@ struct DirectDraftPath {
         let timer = DirectDraftTimer(fromAddressSet: !(fromAddress ?? "").isEmpty)
         timer.mark("enter")
         var original: DirectDraftReply.Original?
+        var written = (files: 0, octets: 0)
         let outcome = await attemptSteps(to: to, subject: subject, body: body, cc: cc, bcc: bcc,
                                          attachments: attachments, format: format, fromAddress: fromAddress,
-                                         signature: signature, reply: reply, original: &original, timer: timer)
+                                         signature: signature, reply: reply, original: &original, written: &written, timer: timer)
         timer.finish(outcome)
         // The direct write inserted no signature; say so, as the GUI path's
         // receipt does (#322 verify).
         if case .created(let result, let pending) = outcome {
-            let text = original.map { Self.withDisclosure(result, DirectDraftReply.disclosure($0)) } ?? result
+            var text = original.map { Self.withDisclosure(result, DirectDraftReply.disclosure($0)) } ?? result
+            if written.files > 0 {
+                text = Self.withDisclosure(text, " [\(written.files) attachment\(written.files == 1 ? "" : "s") written into the draft, \(written.octets) octets]")
+            }
             return .created(Self.withSignatureDisclosure(text, signature), pending: pending)
         }
         return outcome
@@ -310,7 +320,8 @@ struct DirectDraftPath {
     private func attemptSteps(to: [String], subject: String, body: String, cc: [String]?, bcc: [String]?,
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
                               signature: ComposeSignatureSelection, reply: DirectDraftReply.Request?,
-                              original: inout DirectDraftReply.Original?, timer: DirectDraftTimer) async -> Outcome {
+                              original: inout DirectDraftReply.Original?, written: inout (files: Int, octets: Int),
+                              timer: DirectDraftTimer) async -> Outcome {
         // #477: a rich body is rendered once, here; condition 1 is whether it rendered.
         var richRendering: DirectDraft.RenderedBody?
         var renderFailure: String?
@@ -319,13 +330,26 @@ struct DirectDraftPath {
             catch MailError.invalidParameter(let why) { renderFailure = why }
             catch { renderFailure = error.localizedDescription }
         }
+        // #479: the files are checked here, before any gate, and read after the gates.
+        var files: [IMAPMIMEDraftAttachment] = []
+        var attachmentFailure: String?
+        if enabled, let paths = attachments, !paths.isEmpty, renderFailure == nil {
+            do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories) }
+            catch MailError.invalidParameter(let why) { attachmentFailure = why }
+            catch { attachmentFailure = error.localizedDescription }
+            if attachmentFailure == nil, let richRendering {
+                do { _ = try DirectDraftAttachment.addReferences(to: richRendering, files: [DirectDraftAttachment(name: "x", bytes: Data())], quote: nil, format: format) }
+                catch { attachmentFailure = (error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription }
+            }
+        }
         if let no = DirectDraft.eligibility(enabled: enabled, format: format,
                                             bodyRenders: format == .plain || richRendering != nil,
                                             to: to, cc: cc ?? [], bcc: bcc ?? [],
-                                            attachments: attachments ?? [], subject: subject, fromAddress: fromAddress,
+                                            attachmentsAreUsable: attachmentFailure == nil, subject: subject, fromAddress: fromAddress,
                                             signature: signature) {
             // Condition 1 keeps the renderer's reason (#477); the timing code is the same.
             if no == .format, let renderFailure { return .notAttempted(.unrenderable(renderFailure)) }
+            if no == .attachments, let attachmentFailure { return .notAttempted(.unusableAttachment(attachmentFailure)) }
             return .notAttempted(no == .disabled ? nil : .ineligible(no))
         }
         timer.mark("eligibility")
@@ -410,21 +434,28 @@ struct DirectDraftPath {
         guard let ownBody = format == .plain ? DirectDraft.plainRendering(body) : richRendering else {
             return .notAttempted(.ineligible(.format))
         }
+        // #479: read here, so that nothing is left to fail on a file once the write begins.
+        let parts: [DirectDraftAttachment]
+        do { parts = try files.map { DirectDraftAttachment(name: $0.filename, bytes: try $0.read()) } }
+        catch MailError.invalidParameter(let why) { return .notAttempted(.unusableAttachment(why)) }
+        catch { return .notAttempted(.unusableAttachment(error.localizedDescription)) }
+        written = (parts.count, parts.reduce(0) { $0 + $1.bytes.count })
+        let flags = DirectDraft.draftFlags | (parts.isEmpty ? 0 : DirectDraftAttachment.flag)
         let rendered: DirectDraft.RenderedBody
-        do { rendered = try original?.quote.map { try DirectDraftReply.addQuote($0, to: ownBody, format: format) } ?? ownBody }
+        do { rendered = try DirectDraftAttachment.addReferences(to: ownBody, files: parts, quote: original?.quote, format: format) }
         catch { return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription)) }
         let message = DirectDraft.buildMessage(
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
-            subject: subject, rendered: rendered, replyChain: original?.chain ?? [], date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
+            subject: subject, rendered: rendered, replyChain: original?.chain ?? [], attachments: parts, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
         let draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
             recipients: Self.storeRecipients(to: to, cc: cc ?? []),
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
-            flags: DirectDraft.draftFlags, date: now)
+            flags: flags, date: now)
         let inserted: DraftStoreWriter.Inserted
-        do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
+        do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: flags, date: now)) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
         catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
         catch { return .notAttempted(.insert("\(error)")) }
