@@ -39,6 +39,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A directory in `MAIL_MCP_ATTACHMENT_ROOTS` that is `/`, or that is written with
+  a slash at its end, now allows the files under it; they were
+  refused. This holds for every tool that takes attachments
+  ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)).
+
 - A direct write that fails and cannot be fully undone (its message file is still
   there, or the rollback failed) is no longer reported as rolled back. No other
   path is tried, and the error says to check the Drafts mailbox

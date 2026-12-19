@@ -1653,6 +1653,14 @@ actor MailController {
         case unverifiable(prefix: String, reason: String)
     }
 
+    /// Whether a path is the directory or stands under it. The directory may be written with slashes at its
+    /// end, and may be "/".
+    static func path(_ path: String, isUnder root: String) -> Bool {
+        let end = root.utf8.lastIndex { $0 != 47 }.map { root.utf8.index(after: $0) } ?? root.startIndex
+        let directory = String(root[..<end])
+        return !root.isEmpty && (path == directory || path.hasPrefix(directory + "/"))
+    }
+
     /// Allow-list: env var split on ":" (Unix convention); leading "~" expanded to NSHomeDirectory().
     /// nil if the env var is unset: no allow-list restriction (only the deny-list applies).
     static var attachmentAllowRoots: [String]? {
@@ -1840,7 +1848,7 @@ actor MailController {
 
             if let allowList = allowList {
                 let isAllowed = allowList.contains { allowed in
-                    resolved == allowed || resolved.hasPrefix("\(allowed)/")
+                    Self.path(resolved, isUnder: allowed)
                 }
                 if !isAllowed {
                     failures.append("'\(path)' rejected: outside MAIL_MCP_ATTACHMENT_ROOTS allow-list")

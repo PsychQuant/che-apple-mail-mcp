@@ -59,10 +59,12 @@ struct IMAPMIMEDraftAttachment {
 
     private static func look(at path: String, number: Int, refusing roots: [String], allowed: [String]?,
                              isLocal: (Int32) -> Bool) -> Result<(name: String, info: stat), Finding> {
-        func isUnder(_ root: String) -> Bool { path == root || path.hasPrefix(root + "/") }
+        func isUnder(_ root: String) -> Bool { MailController.path(path, isUnder: root) }
         if let root = roots.first(where: isUnder) {
             return .failure(Finding(kind: .directory, reason: "attachment \(number) stands under the sensitive directory '\(root)'"))
         }
+        guard path.utf8.first == 47 else { return .failure(Finding(kind: .path, reason: "attachment \(number) has no absolute path")) }
+        guard path.utf8.count < PATH_MAX else { return .failure(Finding(kind: .path, reason: "the path of attachment \(number) is too long")) }
         // What the path itself says, and what the walk finds. The first kind counts, whichever found it.
         var written: Finding?
         if let problem = nameProblem(path, number: number) { written = Finding(kind: .path, reason: problem) }
@@ -71,9 +73,8 @@ struct IMAPMIMEDraftAttachment {
         }
         if let problem = directoryProblem(path, number: number) { return .failure(Finding(kind: .path, reason: problem)) }
         do {
-            return .success(try reach(path, number: number, refusing: roots) { directory, name, _ in
-                if let written { throw written }
-                guard isLocal(directory) else { throw Finding(kind: .volume, reason: "'\(name)' is not on a volume of this computer") }
+            return .success(try reach(path, number: number, refusing: roots, isLocal: isLocal) { directory, name, _ in
+                if let written { throw written }   // before anything is looked up by an unusable name
                 var info = stat()
                 guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                     let code = errno
@@ -108,8 +109,6 @@ struct IMAPMIMEDraftAttachment {
 
     /// Why the directories of the path cannot be followed, whatever the file is called.
     private static func directoryProblem(_ path: String, number: Int) -> String? {
-        guard path.utf8.first == 47 else { return "attachment \(number) has no absolute path" }
-        guard path.utf8.count < PATH_MAX else { return "the path of attachment \(number) is too long" }
         let directory = split(path).directory
         guard !holdsControl(Substring(directory)) else { return "the path of attachment \(number) holds a control character or a line separator" }
         // The walk would follow them; the shared check refuses them too.
@@ -151,38 +150,46 @@ struct IMAPMIMEDraftAttachment {
     }
 
     /// Follows the path from the root, one directory at a time and through no link, and hands `body` the last
-    /// directory, the name in it, and the identities of the directories passed. A refused directory ends it.
-    private static func reach<T>(_ path: String, number: Int = 1, refusing roots: [String], _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
+    /// directory, the name in it, and the identities of the directories passed, the root included. A refused
+    /// directory ends it, and so does a volume that is not local, once the directories that exist are passed.
+    private static func reach<T>(_ path: String, number: Int = 1, refusing roots: [String], isLocal: (Int32) -> Bool = { _ in true },
+                                 _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
+        let unexaminable = Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined")
         let refusedNow = try refusedIdentities(roots)
+        let parts = split(path), name = String(decoding: parts.name, as: UTF8.self)
+        var passed: Set<Identity> = []
+        func pass(_ directory: Int32) throws {
+            var info = stat()
+            guard fstat(directory, &info) == 0 else { throw unexaminable }
+            let identity = Identity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
+            if let root = refusedNow[identity] {
+                throw Finding(kind: .directory, reason: "attachment \(number) stands under the sensitive directory '\(root)'")
+            }
+            passed.insert(identity)
+        }
+        let foreign = Finding(kind: .volume, reason: "'\(name)' is not on a volume of this computer")
+
         let search = Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC   // O_SEARCH: needs no right to list the directory
         var directory = open("/", search)
-        guard directory >= 0 else { throw Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined") }
+        guard directory >= 0 else { throw unexaminable }
         defer { close(directory) }
-        let components = path.utf8.split(separator: 47, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
-        let leaf = components.last ?? ""
-        var passed: Set<Identity> = []
-        for component in components.dropLast() {
+        try pass(directory)
+        for component in parts.directory.split(separator: 47).map({ String(decoding: $0, as: UTF8.self) }) {
             let next = openat(directory, component, search | O_NOFOLLOW)
             guard next >= 0 else {
                 let code = errno
+                guard [ENOENT, ENOTDIR, ELOOP].contains(code) else { throw unexaminable }
+                guard isLocal(directory) else { throw foreign }
                 var info = stat()
-                if fstatat(directory, component, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFLNK {
-                    throw Finding(kind: .file, reason: "'\(leaf)' is reached through a symbolic link")
-                }
-                guard code == ENOENT || code == ENOTDIR else {
-                    throw Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined")
-                }
-                throw Finding(kind: .file, reason: "'\(leaf)' not found")
+                let isLink = fstatat(directory, component, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & S_IFMT == S_IFLNK
+                throw Finding(kind: .file, reason: isLink ? "'\(name)' is reached through a symbolic link" : "'\(name)' not found")
             }
             close(directory)
             directory = next
-            var info = stat()
-            guard fstat(directory, &info) == 0 else { throw Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined") }
-            let identity = Identity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
-            if let root = refusedNow[identity] { throw Finding(kind: .directory, reason: "attachment \(number) stands under the sensitive directory '\(root)'") }
-            passed.insert(identity)
+            try pass(directory)
         }
-        return try body(directory, leaf, passed)
+        guard isLocal(directory) else { throw foreign }
+        return try body(directory, name, passed)
     }
 
     static func isOnLocalVolume(_ descriptor: Int32) -> Bool {

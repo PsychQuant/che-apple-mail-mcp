@@ -293,6 +293,7 @@ struct DirectDraftPath {
         /// For a plain call that is not a reply and does not go on: how far it got, then the attachment.
         func message(stoppedBecause changed: String) -> String {
             let stage: String
+            var next = " Check the file and call again."
             switch self {
             case .notWritten(let gate): stage = "did not create this draft: \(gate.reason). Nothing was written."
             case .rolledBackBeforeUploadRequest(let gate), .notFullyReversed(let gate):
@@ -300,8 +301,9 @@ struct DirectDraftPath {
             case .reversedAfterUploadRequest(let why):
                 stage = "failed after the draft was written: \(why). The local write was reversed; an upload Mail may already have begun "
                     + "is not ruled out (#475), so check the Drafts mailbox before retrying in any way."
+                next = " Create the draft again only when it is not in Drafts."
             }
-            return "create_draft \(stage) \(changed), so no other path was tried: the path may name another file by now. Check the file and call again."
+            return "create_draft \(stage) \(changed), so no other path was tried: the path may name another file by now.\(next)"
         }
 
         func message(_ format: BodyFormat, isReply: Bool) -> String {

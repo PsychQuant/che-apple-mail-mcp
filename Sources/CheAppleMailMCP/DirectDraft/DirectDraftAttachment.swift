@@ -25,7 +25,7 @@ struct DirectDraftAttachment {
     var contentType: String {
         let unknown = "application/octet-stream"
         guard let type = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType?.lowercased(),
-              type.utf8.allSatisfy({ Self.isPlain($0) || $0 == 47 || $0 == 43 }),
+              type.utf8.allSatisfy({ Self.isPlain($0) || "/!#$&^+".utf8.contains($0) }),   // RFC 6838 section 4.2
               // These may not be base64 (RFC 2046 sections 5.1 and 5.2).
               !type.hasPrefix("message/"), !type.hasPrefix("multipart/") else { return unknown }
         return type
