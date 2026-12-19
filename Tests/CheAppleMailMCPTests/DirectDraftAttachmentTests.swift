@@ -1,0 +1,363 @@
+import MCP
+import XCTest
+import SQLite3
+@testable import CheAppleMailMCP
+@testable import MailSQLite
+
+/// #479 — attachments on the direct write: the observed layout, the names, the files that are refused,
+/// and the whole attempt on a synthetic store. Only Mail is a stand-in.
+final class DirectDraftAttachmentTests: XCTestCase {
+
+    private let allOctets = Data((0...255).map { UInt8($0) })
+
+    /// Outside the refused directories and without a symbolic link in its path, as the check demands (#820).
+    private func directory() throws -> URL {
+        let caches = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        let root = caches.appendingPathComponent("che-apple-mail-mcp-direct-attachment-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        return root
+    }
+
+    private func file(_ name: String, _ bytes: Data, in directory: URL) throws -> String {
+        let path = directory.path + "/" + name
+        XCTAssertTrue(FileManager.default.createFile(atPath: path, contents: bytes), name)
+        return path
+    }
+
+    // MARK: - Message
+
+    private func attachment(_ name: String, _ bytes: Data = Data("x".utf8)) -> DirectDraftAttachment {
+        DirectDraftAttachment(name: name, bytes: bytes)
+    }
+
+    private func message(_ files: [DirectDraftAttachment], rendered: DirectDraft.RenderedBody) -> Data {
+        DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: ["a@example.org"], subject: "S",
+                                 rendered: rendered, attachments: files, date: Date(timeIntervalSince1970: 1_797_661_620), documentUUID: UUID(),
+                                 messageIdLocalPart: UUID(), boundary: UUID(), mailVersion: "16.0 (1)").mime
+    }
+
+    private func split(_ mime: Data) throws -> (header: String, body: Data) {
+        let end = try XCTUnwrap(mime.range(of: Data("\n\n".utf8)))
+        return (String(decoding: mime[..<end.lowerBound], as: UTF8.self), Data(mime[end.upperBound...]))
+    }
+
+    private func parts(_ mime: Data) throws -> [MIMEPart] {
+        let (header, body) = try split(mime)
+        let unfolded = header.replacingOccurrences(of: "\n\t", with: " ").replacingOccurrences(of: "\n ", with: " ")
+        let type = try XCTUnwrap(unfolded.components(separatedBy: "\n").first { $0.hasPrefix("Content-Type: ") }).dropFirst("Content-Type: ".count)
+        return MIMEParser.parseAllParts(body, headers: ["content-type": String(type)])
+    }
+
+    private func withFiles(_ files: [DirectDraftAttachment], body: String = "See files") throws -> Data {
+        message(files, rendered: try DirectDraftAttachment.addReferences(to: DirectDraft.plainRendering(body), files: files, quote: nil, format: .plain))
+    }
+
+    // spec-example: message-composition / one ASCII file and one Chinese file
+    func testOneASCIIFileAndOneChineseFile() throws {
+        let files = [attachment("probe.txt", Data("hello\n".utf8)), attachment("申請書（最終版）.pdf", allOctets)]
+        let mime = try withFiles(files)
+        let source = String(decoding: mime, as: UTF8.self)
+        XCTAssertTrue(try split(mime).header.contains("Content-Type: multipart/alternative;"))
+        XCTAssertEqual(source.components(separatedBy: "Content-Type: multipart/related;\n\ttype=\"text/html\";").count - 1, 1)
+        XCTAssertTrue(source.contains("filename=probe.txt\n"), source)
+        XCTAssertTrue(source.contains("filename*=utf-8''%E7%94%B3%E8%AB%8B%E6%9B%B8%EF%BC%88"), source)
+        XCTAssertTrue(source.contains("Content-Disposition: attachment;"))
+
+        let all = try parts(mime)
+        XCTAssertEqual(all.map(\.contentType), ["text/plain", "text/html", "text/plain", "application/pdf"])
+        XCTAssertEqual(all[0].decodedData.filter { $0 != 10 }, Data(), "an empty plain part")
+        XCTAssertEqual(all[2].decodedData, Data("hello\n".utf8))
+        XCTAssertEqual(all[3].decodedData, allOctets)
+        XCTAssertEqual(all[2...].map { Array(($0.filename ?? "").utf8) }, files.map { Array($0.name.utf8) })
+
+        let html = String(decoding: all[1].decodedData, as: UTF8.self)
+        let after = try XCTUnwrap(html.range(of: "See files").map { String(html[$0.upperBound...]) })
+        let expected = files.map { "<span class=\"Apple-string-attachment\"><object type=\"application/x-apple-msg-attachment\" width=\"64\" data=\"cid:\($0.contentID)\"></object></span>" }
+        XCTAssertTrue(after.contains(expected.joined()), after)
+        XCTAssertEqual(all[2...].map { $0.headers["content-id"] }, files.map { "<\($0.contentID)>" })
+        for line in source.components(separatedBy: "\n") { XCTAssertLessThanOrEqual(line.utf8.count, 998) }
+    }
+
+    // spec-example: message-composition / file names
+    func testFileNames() throws {
+        let names = ["a b.txt", "a;b\"c.txt", "a%b'c*.txt", " lead.txt", "報告.pdf", "\u{E9}.txt", "e\u{301}.txt", String(repeating: "名", count: 85)]
+        XCTAssertEqual(names.last?.utf8.count, 255)
+        let mime = try withFiles(names.map { attachment($0) })
+        let read = try parts(mime).dropFirst(2)
+        XCTAssertEqual(read.map { Array(($0.filename ?? "").utf8) }, names.map { Array($0.utf8) }, "octet for octet, no normalization")
+        let source = String(decoding: mime, as: UTF8.self)
+        XCTAssertEqual(source.components(separatedBy: "filename=\"").count - 1, 1)
+        XCTAssertTrue(source.contains("filename=\"a b.txt\""))
+        XCTAssertEqual(source.components(separatedBy: "filename*=utf-8''").count - 1, names.count - 1)
+        for line in source.components(separatedBy: "\n") { XCTAssertLessThanOrEqual(line.utf8.count, 998) }
+    }
+
+    // spec-example: message-composition / media types
+    func testMediaTypes() {
+        for (name, type) in [("x.pdf", "application/pdf"), ("x.PNG", "image/png"), ("x.png", "image/png"), ("x.eml", "application/octet-stream"),
+                             ("x", "application/octet-stream"), ("x.unknownext", "application/octet-stream")] {
+            XCTAssertEqual(attachment(name).contentType, type, name)
+        }
+    }
+
+    func testBase64LinesAndAMessageWithoutFiles() throws {
+        let source = String(decoding: try withFiles([attachment("a.bin", Data(repeating: 7, count: 10_000))]), as: UTF8.self)
+        let encoded = try XCTUnwrap(source.components(separatedBy: "Content-Id: <").last?.components(separatedBy: "\n\n").dropFirst().first)
+        XCTAssertEqual(encoded.components(separatedBy: "\n").map(\.utf8.count).max(), 76)
+        let plain = DirectDraft.plainRendering("x")
+        let none = String(decoding: message([], rendered: try DirectDraftAttachment.addReferences(to: plain, files: [], quote: nil, format: .plain)), as: UTF8.self)
+        XCTAssertFalse(none.contains("multipart/related") || none.contains("Apple-string-attachment"))
+        XCTAssertEqual(try DirectDraftAttachment.addReferences(to: plain, files: [], quote: nil, format: .plain), plain)
+    }
+
+    // spec-example: message-composition / Markdown and HTML bodies with an attachment
+    func testMarkdownAndHTMLBodiesWithAnAttachment() throws {
+        for (body, format) in [("**Yes**", BodyFormat.markdown), ("<html><body><p>Yes</p></body></html>", .html)] {
+            let files = [attachment("a.pdf")]
+            let rendered = try DirectDraftAttachment.addReferences(to: DirectDraft.renderBody(body, format: format), files: files, quote: nil, format: format)
+            XCTAssertEqual(rendered.plain, "Yes")
+            let yes = try XCTUnwrap(rendered.html.range(of: "Yes")), end = try XCTUnwrap(rendered.html.range(of: "</body>"))
+            let reference = try XCTUnwrap(rendered.html.range(of: "data=\"cid:\(files[0].contentID)\""))
+            XCTAssertTrue(yes.upperBound < reference.lowerBound && reference.upperBound < end.lowerBound, rendered.html)
+        }
+    }
+
+    // MARK: - Files
+
+    private func refusal(_ paths: [String], denyRoots: [String] = []) async -> String? {
+        do { _ = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: denyRoots); return nil }
+        catch MailError.invalidParameter(let why) { return why }
+        catch { return "\(error)" }
+    }
+
+    func testTheExtraRefusedDirectoriesAreCheckedByIdentity() async throws {
+        let dir = try directory(), inside = dir.appendingPathComponent("Messages")
+        try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
+        let path = try file("chat.db", Data("x".utf8), in: inside)
+        let allowed = await refusal([path]), refused = await refusal([path], denyRoots: [inside.path])
+        XCTAssertNil(allowed)
+        XCTAssertTrue(refused?.contains("sensitive directory") == true, refused ?? "accepted")
+        let home = NSHomeDirectory()
+        XCTAssertEqual(DirectDraftAttachment.refusedDirectories, [
+            "Mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
+            "Group Containers/group.com.apple.calendar",
+        ].map { "\(home)/Library/\($0)" })
+    }
+
+    // MARK: - The whole attempt
+
+    private var store: FixtureDraftStore!
+    private var originalOverride: String?
+
+    override func setUpWithError() throws {
+        store = try FixtureDraftStore()
+        originalOverride = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = store.mailRoot.path
+    }
+
+    override func tearDown() {
+        EnvelopeIndexReader.mailStoragePathOverride = originalOverride
+        store?.remove()
+        store = nil
+        super.tearDown()
+    }
+
+    private func create(_ paths: [String], body: String = "See files", format: BodyFormat = .plain, mail: FakeDirectDraftMail? = nil,
+                        reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String] = [], gui: (() -> String)? = nil,
+                        configure: (inout DirectDraftPath) -> Void = { _ in }) async throws -> (text: String?, refusal: String?, outcomes: Set<String>) {
+        var path = DirectDraftPath(
+            controller: mail ?? FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) },
+            reader: try EnvelopeIndexReader(databasePath: store.databasePath, accountMapping: [FixtureDraftStore.account: FixtureDraftStore.sender]),
+            enabled: true, databasePath: store.databasePath, mailInfoPlist: store.mailInfoPlist.path)
+        path.macOSMajorVersion = 27
+        path.accountUUIDs = { _ in [FixtureDraftStore.account] }
+        path.accountSignatureIDs = { _ in [] }
+        path.prefersTraditionalChinese = { false }
+        path.refusedAttachmentDirectories = denyRoots
+        configure(&path)
+        let ready = path, csv = store.root.appendingPathComponent("timing-\(UUID().uuidString).csv").path
+        var text: String?, refused: String?
+        do {
+            text = try await DirectDraftPath.createDraft(
+                csvPath: csv, directEnabled: true, format: format, isReply: reply != nil,
+                direct: {
+                    await ready.attempt(to: ["ann@example.invalid"], subject: "S", body: body, cc: nil, bcc: bcc, attachments: paths,
+                                        format: format, fromAddress: FixtureDraftStore.sender, reply: reply)
+                },
+                gui: { if let gui { return gui() }; XCTFail("no GUI call"); return "GUI" })
+        } catch MailError.invalidParameter(let why) { refused = why }
+        return (text, refused, Set(try TimingRow.read(csv).direct.map { $0.outcome }))
+    }
+
+    /// The flags and size columns of the newest message, and its file.
+    private func saved() throws -> (flags: Int64, size: Int, emlx: Data) {
+        var db: OpaquePointer?, st: OpaquePointer?
+        defer { sqlite3_finalize(st); sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open_v2(store.databasePath, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT ROWID, flags, size FROM messages ORDER BY ROWID DESC LIMIT 1", -1, &st, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(st), SQLITE_ROW)
+        let name = "/\(sqlite3_column_int64(st, 0)).emlx"
+        let file = try XCTUnwrap(store.emlxFiles().first { $0.hasSuffix(name) })
+        return (sqlite3_column_int64(st, 1), Int(sqlite3_column_int64(st, 2)), try Data(contentsOf: store.mailRoot.appendingPathComponent(file)))
+    }
+
+    // spec-example: message-composition / flag and size
+    func testFlagAndSize() async throws {
+        let dir = try directory()
+        let one = try file("a.txt", Data("hello\n".utf8), in: dir), two = try file("申請書.pdf", allOctets, in: dir)
+        for paths in [[], [one], [one, two]] {
+            let (text, refused, outcomes) = try await create(paths)
+            XCTAssertNil(refused)
+            XCTAssertEqual(outcomes, ["created"], text ?? "")
+            let row = try saved()
+            XCTAssertEqual(row.flags, DirectDraft.draftFlags | (paths.isEmpty ? 0 : 0x400))
+            let first = try XCTUnwrap(row.emlx.firstIndex(of: 10))
+            XCTAssertEqual(Int(String(decoding: row.emlx[..<first], as: UTF8.self).trimmingCharacters(in: .whitespaces)), row.size)
+            let mime = Data(row.emlx[(first + 1)...].prefix(row.size))
+            XCTAssertEqual(try parts(mime).dropFirst(2).map(\.decodedData), try paths.map { try Data(contentsOf: URL(fileURLWithPath: $0)) })
+            XCTAssertTrue(String(decoding: row.emlx, as: UTF8.self).contains("<integer>\(row.flags)</integer>"), "the plist carries the same flags")
+        }
+        let all = FileManager.default.enumerator(atPath: store.mailRoot.path)?.allObjects as? [String] ?? []
+        XCTAssertFalse(all.contains { $0.contains("Attachments") })
+    }
+
+    // spec-example: message-composition / the attachment caveat of create_draft
+    func testTheAttachmentCaveatOfCreateDraft() async throws {
+        let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "create_draft" })
+        let text = try XCTUnwrap(tool.description)
+        let start = try XCTUnwrap(text.range(of: "The opt-in direct write also writes attachments")).lowerBound
+        let caveat = text[start...].prefix(900)
+        for part in ["#479", "#480", "10 MiB", "15 MiB", "NOT YET RUN AGAINST A REAL MAIL STORE", "opening and sending", "copy of each file"] {
+            XCTAssertTrue(caveat.contains(part), "missing \(part): \(caveat)")
+        }
+        let dir = try directory()
+        let result = try await create([file("a.txt", Data("hello\n".utf8), in: dir), file("b.bin", allOctets, in: dir)]).text
+        XCTAssertTrue(result?.contains("2 attachments") == true && result?.contains("262 octets") == true, result ?? "")
+    }
+
+    private func snapshot() throws -> [String: Int] { try store.rowCounts() }
+
+    // spec-example: message-composition / a failed upload request removes a draft with attachments
+    func testAFailedUploadRequestRemovesADraftWithAttachments() async throws {
+        let path = try file("申請書.pdf", allOctets, in: directory())
+        let before = try snapshot(), files = store.emlxFiles()
+        var calls = 0
+        let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture", code: -1) }
+        let (text, refused, outcomes) = try await create([path], mail: mail, gui: { calls += 1; return "GUI" })
+        XCTAssertNil(refused)
+        XCTAssertTrue(text?.hasPrefix("GUI") == true)
+        XCTAssertEqual(calls, 1)
+        XCTAssertEqual(outcomes, ["fell_back:trigger"])
+        XCTAssertEqual(try snapshot(), before)
+        XCTAssertEqual(store.emlxFiles(), files)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), allOctets)
+    }
+
+    // spec-example: message-composition / files that are refused
+    func testFilesThatAreRefused() async throws {
+        let dir = try directory(), x = Data("x".utf8)
+        let good = try file("good.txt", x, in: dir)
+        try FileManager.default.createSymbolicLink(atPath: dir.path + "/link.txt", withDestinationPath: good)
+        let hard = try file("hard.txt", x, in: dir)
+        try FileManager.default.linkItem(atPath: hard, toPath: dir.path + "/hard2.txt")
+        let big = try file("big.bin", Data(count: 10 * 1_048_576 + 1), in: dir)
+        let eight = try ["e1.bin", "e2.bin"].map { try file($0, Data(count: 8 * 1_048_576), in: dir) }
+        let denied = dir.appendingPathComponent("denied")
+        try FileManager.default.createDirectory(at: denied, withIntermediateDirectories: false)
+        let secret = try file("s.txt", x, in: denied)
+        let before = try snapshot(), files = store.emlxFiles()
+        let cases: [(name: String, paths: [String], says: String)] = [
+            ("relative", ["good.txt"], "absolute"), ("missing", [dir.path + "/none.txt"], "regular files"), ("directory", [dir.path], "regular files"),
+            ("symbolic link", [dir.path + "/link.txt"], "symbolic links"), ("hard link", [hard], "hard links"),
+            ("too big", [big], "10 MiB"), ("together too big", eight, "15 MiB"), ("refused directory", [good, secret], "sensitive directory"),
+            ("51 paths", Array(repeating: good, count: 51), "50"),
+        ]
+        for c in cases {
+            let mail = FakeDirectDraftMail { _ in XCTFail("\(c.name): no upload") }
+            let (_, refused, outcomes) = try await create(c.paths, body: "**x**", format: .markdown, mail: mail, denyRoots: [denied.path])
+            XCTAssertTrue(refused?.contains(c.says) == true, "\(c.name): \(refused ?? "accepted")")
+            XCTAssertTrue(refused?.contains("attachment") == true && refused?.contains("IMAP attachment") == false, refused ?? "")
+            XCTAssertEqual(outcomes, ["not_attempted:attachments"], c.name)
+        }
+        XCTAssertEqual(try snapshot(), before)
+        XCTAssertEqual(store.emlxFiles(), files)
+    }
+
+    // spec-example: message-composition / a Bcc call with an attachment names the attachment reason
+    func testABccCallWithAnAttachmentNamesTheAttachmentReason() async throws {
+        let none = FakeDirectDraftMail { _ in XCTFail("no upload") }
+        let (text, _, outcomes) = try await create(["/nonexistent/none.txt"], mail: none, bcc: ["b@example.invalid"], gui: { "GUI" })
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertTrue(text?.contains("attachments cannot be written directly") == true, text ?? "")
+        let good = try file("good.txt", Data("x".utf8), in: directory())
+        let usable = try await create([good], mail: none, bcc: ["b@example.invalid"], gui: { "GUI" })
+        XCTAssertEqual(usable.outcomes, ["not_attempted:bcc"], "a usable attachment does not hide the Bcc reason")
+    }
+
+    // spec-example: message-composition / a file that changes before it is read
+    func testAFileThatChangesBeforeItIsRead() async throws {
+        let path = try file("a.txt", Data("hello".utf8), in: directory())
+        let before = try snapshot()
+        let (_, refused, outcomes) = try await create([path], body: "**x**", format: .markdown, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) { direct in
+            direct.prepareWriter = { _ in try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic) }
+        }
+        XCTAssertTrue(refused?.contains("changed") == true, refused ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
+    }
+
+    // spec-example: message-composition / an html body without a place for the references
+    func testAnHTMLBodyWithoutAPlaceForTheReferences() async throws {
+        let path = try file("a.txt", Data("hello".utf8), in: directory())
+        let before = try snapshot()
+        let (_, refused, outcomes) = try await create([path], body: "<div>Yes", format: .html, mail: FakeDirectDraftMail { _ in XCTFail("no upload") })
+        XCTAssertTrue(refused?.contains("strict form") == true && refused?.contains("attachments") == true, refused ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
+    }
+
+    // spec-example: message-composition / a reply with an attachment
+    func testAReplyWithAnAttachment() async throws {
+        try store.exec("""
+            CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator);
+            INSERT INTO mailboxes (ROWID, url) VALUES (2, 'imap://\(FixtureDraftStore.account)/INBOX');
+            INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent) VALUES (10, \(DirectDraft.messageIdHash("p@x")), 1, 0, 2, 1, 0, 1797661620);
+            """)
+        let dir = store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let original = "From: Ann Lee <ann@example.invalid>\nSubject: S\nMessage-Id: <p@x>\nContent-Type: text/plain\n\nTheir question\n"
+        try DirectDraft.emlx(mime: Data(original.utf8), flags: 0, date: Date()).write(to: dir.appendingPathComponent("10.emlx"))
+
+        let path = try file("申請書.pdf", allOctets, in: directory())
+        let (text, refused, _) = try await create([path], body: "My answer", reply: .init(parentID: "p@x", includeOriginal: true))
+        XCTAssertNil(refused)
+        XCTAssertTrue(text?.contains("message 10") == true && text?.contains("1 attachment") == true, text ?? "")
+        let row = try saved()
+        XCTAssertEqual(row.flags & 0x400, 0x400)
+        let source = String(decoding: row.emlx, as: UTF8.self)
+        XCTAssertTrue(source.contains("\nIn-Reply-To: <p@x>\n"))
+        let first = try XCTUnwrap(row.emlx.firstIndex(of: 10))
+        let all = try parts(Data(row.emlx[(first + 1)...].prefix(row.size)))
+        XCTAssertEqual(all.last?.decodedData, allOctets)
+        let html = String(decoding: all[1].decodedData, as: UTF8.self)
+        let places = try ["My answer", "Apple-string-attachment", "<blockquote type=\"cite\">", "Their question"].map { try XCTUnwrap(html.range(of: $0)).lowerBound }
+        XCTAssertEqual(places, places.sorted(), html)
+    }
+
+    /// The size limit is chosen with this in view: the write lock is held while the file is placed (#479).
+    func testTheWriteAtTheSizeLimitIsMeasured() async throws {
+        let dir = try directory()
+        let paths = try (0..<3).map { try file("f\($0).bin", Data(repeating: UInt8($0), count: 5 * 1_048_576), in: dir) }
+        let writer = try DraftStoreWriter(databasePath: store.databasePath)
+        let files = try await IMAPMIMEDraftAttachment.validate(paths).map { DirectDraftAttachment(name: $0.filename, bytes: try $0.read()) }
+        let mime = try withFiles(files), flags = DirectDraft.draftFlags | 0x400, now = Date()
+        let emlx = DirectDraft.emlx(mime: mime, flags: flags, date: now)
+        let start = Date()
+        _ = try writer.insert(.init(mailboxRowId: 1, mailboxURL: "imap://\(FixtureDraftStore.account)/Drafts", senderAddressRowId: 1,
+                                    recipients: [.init(address: "a@example.invalid", displayName: "", kind: .to)], subject: "S", messageIdHash: 479,
+                                    messageIdHeader: "<479@x>", documentUUID: UUID(), size: mime.count, flags: flags, date: now), emlx: emlx)
+        print("direct write of \(emlx.count) octets: \(Int(Date().timeIntervalSince(start) * 1000)) ms")
+        XCTAssertGreaterThan(emlx.count, 20_000_000)
+    }
+}

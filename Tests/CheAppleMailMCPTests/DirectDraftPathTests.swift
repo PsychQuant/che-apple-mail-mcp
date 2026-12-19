@@ -55,7 +55,7 @@ final class DirectDraftPathTests: XCTestCase {
         // none is what the direct write produces: it passes eligibility (checked
         // without reaching any gate that reads the host's Mail, #322 verify).
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .plain, to: ["a@example.org"], cc: [], bcc: [],
-                                             attachments: [], subject: "S", fromAddress: "me@example.org",
+                                             subject: "S", fromAddress: "me@example.org",
                                              signature: ComposeSignatureSelection(mode: .none)))
     }
 
@@ -195,25 +195,23 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertEqual(outcome.timingCode, "not_attempted:displayNameControlCharacter")
     }
 
-    // spec-example: message-composition / a Bcc call with an attachment names the attachment reason
     func testABccCallWithAnAttachmentNamesTheAttachmentReason() {
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .plain, to: ["a@example.invalid"], cc: [],
-                                               bcc: ["b@example.invalid"], attachments: ["/tmp/x.pdf"], subject: "S",
+                                               bcc: ["b@example.invalid"], attachmentsAreUsable: false, subject: "S",
                                                fromAddress: "me@example.org"), .attachments)
     }
 
     // spec-example: message-composition / a folded bare angle address takes the GUI path
     func testAFoldedBareAngleAddressTakesTheGuiPath() {
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .plain, to: ["<\r\n ann@example.invalid>"], cc: [],
-                                               bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                                               bcc: [], subject: "S", fromAddress: "me@example.org"),
                        .unsupportedAddress)
     }
 
     // spec-example: message-composition / a named address with a line break inside the brackets
     func testANamedAddressWithALineBreakInsideTheBrackets() {
         func check(to: [String], cc: [String]) -> DirectDraft.Ineligible? {
-            DirectDraft.eligibility(enabled: true, format: .plain, to: to, cc: cc, bcc: [], attachments: [],
-                                    subject: "S", fromAddress: "me@example.org")
+            DirectDraft.eligibility(enabled: true, format: .plain, to: to, cc: cc, bcc: [], subject: "S", fromAddress: "me@example.org")
         }
         XCTAssertEqual(check(to: ["a@example.invalid"], cc: ["Ann <\r\nann@example.invalid>"]), .unsupportedAddress)
         XCTAssertEqual(check(to: ["Ann <ann@example.invalid\r\n>"], cc: []), .unsupportedAddress)
@@ -222,7 +220,7 @@ final class DirectDraftPathTests: XCTestCase {
     // spec-example: message-composition / a padded bare angle address is eligible and written trimmed
     func testAPaddedBareAngleAddressIsEligibleAndWrittenTrimmed() {
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .plain, to: ["< ann@example.invalid >"], cc: [], bcc: [],
-                                             attachments: [], subject: "S", fromAddress: "me@example.org"))
+                                             subject: "S", fromAddress: "me@example.org"))
         XCTAssertEqual(DirectDraftPath.storeRecipients(to: ["< ann@example.invalid >"], cc: []),
                        [DraftStoreWriter.Recipient(address: "ann@example.invalid", displayName: "", kind: .to)])
         let m = DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: ["< ann@example.invalid >"],
@@ -438,7 +436,7 @@ final class DirectDraftPathTests: XCTestCase {
         let body = String(repeating: "中", count: 1000)
         XCTAssertGreaterThan(composeLengthPreflight(to: ["a@example.org"], subject: "S", body: body, cc: nil, bcc: nil).bodyEncodedLength, 8000)
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .plain, to: ["a@example.org"], cc: [], bcc: [],
-                                             attachments: [], subject: "S", fromAddress: "me@example.org"))
+                                             subject: "S", fromAddress: "me@example.org"))
         let message = DirectDraft.buildMessage(fromName: nil, fromAddress: "me@example.org", to: ["a@example.org"],
                                                subject: "S", body: body, date: Date(), documentUUID: UUID(),
                                                messageIdLocalPart: UUID(), boundary: UUID(), mailVersion: "16.0 (0)")
@@ -502,12 +500,12 @@ final class DirectDraftPathTests: XCTestCase {
     // spec-example: message-composition / an image-only HTML body is ineligible
     func testAnImageOnlyHTMLBodyIsIneligible() {
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .html, body: "<img src=\"x\">", to: ["a@example.org"],
-                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                                               cc: [], bcc: [], subject: "S", fromAddress: "me@example.org"),
                        .format)
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .html, body: "<p>hi</p>", to: ["a@example.org"],
-                                             cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"))
+                                             cc: [], bcc: [], subject: "S", fromAddress: "me@example.org"))
         XCTAssertNil(DirectDraft.eligibility(enabled: true, format: .markdown, body: "**hi**", to: ["a@example.org"],
-                                             cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"))
+                                             cc: [], bcc: [], subject: "S", fromAddress: "me@example.org"))
     }
 
     // spec-example: message-composition / a rich call with Bcc fails naming the Bcc reason
@@ -534,7 +532,7 @@ final class DirectDraftPathTests: XCTestCase {
         let body = String(repeating: "&", count: AppendDraftTool.maxBodyOctets / 4 + 1)
         XCTAssertLessThan(body.utf8.count, AppendDraftTool.maxBodyOctets)
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .markdown, body: body, to: ["a@example.org"],
-                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                                               cc: [], bcc: [], subject: "S", fromAddress: "me@example.org"),
                        .format)
     }
 
@@ -554,7 +552,7 @@ final class DirectDraftPathTests: XCTestCase {
     func testADisabledDirectWriteDoesNotRenderTheBody() {
         func check(enabled: Bool, rendered: () -> Void) -> DirectDraft.Ineligible? {
             DirectDraft.eligibility(enabled: enabled, format: .html, body: "<img src=\"x\">", to: ["a@example.org"],
-                                    cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org",
+                                    cc: [], bcc: [], subject: "S", fromAddress: "me@example.org",
                                     renderer: { body, format in rendered(); return try DirectDraft.renderBody(body, format: format) })
         }
         XCTAssertEqual(check(enabled: false, rendered: { XCTFail("not rendered while disabled") }), .disabled)
@@ -567,7 +565,7 @@ final class DirectDraftPathTests: XCTestCase {
     func testAMarkdownBodyOverTheLimitIsIneligible() {
         let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)
         XCTAssertEqual(DirectDraft.eligibility(enabled: true, format: .markdown, body: body, to: ["a@example.org"],
-                                               cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org"),
+                                               cc: [], bcc: [], subject: "S", fromAddress: "me@example.org"),
                        .format)
     }
 

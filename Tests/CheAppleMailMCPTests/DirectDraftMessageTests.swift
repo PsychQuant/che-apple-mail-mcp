@@ -10,11 +10,11 @@ final class DirectDraftMessageTests: XCTestCase {
     // MARK: - Eligibility
 
     private func check(enabled: Bool = true, format: BodyFormat = .plain, body: String = "", to: [String] = ["a@example.org"],
-                       cc: [String] = [], bcc: [String] = [], attachments: [String] = [],
+                       cc: [String] = [], bcc: [String] = [], attachmentsAreUsable: Bool = true,
                        subject: String = "S", from: String? = "me@example.org",
                        signature: ComposeSignatureSelection = .mailDefault) -> DirectDraft.Ineligible? {
         DirectDraft.eligibility(enabled: enabled, format: format, body: body, to: to, cc: cc, bcc: bcc,
-                                attachments: attachments, subject: subject, fromAddress: from,
+                                attachmentsAreUsable: attachmentsAreUsable, subject: subject, fromAddress: from,
                                 signature: signature)
     }
 
@@ -27,7 +27,9 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(check(enabled: false), .disabled)
         // #477: condition 1 is a rich body that cannot be rendered.
         XCTAssertEqual(check(format: .html, body: "<img src=\"x\">"), .format)
-        XCTAssertEqual(check(attachments: ["/tmp/x.pdf"]), .attachments)
+        // #479: condition 2 is an attachment that cannot be written, not any attachment.
+        XCTAssertEqual(check(attachmentsAreUsable: false), .attachments)
+        XCTAssertEqual(check(bcc: ["c@example.org"], attachmentsAreUsable: false), .attachments)
         XCTAssertEqual(check(bcc: ["c@example.org"]), .bcc)
         XCTAssertEqual(check(to: ["Ann\u{7F} <a@example.org>"]), .displayNameControlCharacter)
         XCTAssertEqual(check(to: []), .noRecipient)
