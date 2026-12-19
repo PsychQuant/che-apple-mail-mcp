@@ -40,9 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `MAIL_MCP_ATTACHMENT_ROOTS` is compared name by name. A directory written as `/`
-  or with extra slashes now allows the files under it, and so does any allowed
-  directory for a file whose name starts with a combining mark; they were
-  refused. This holds for every tool that takes attachments
+  or with extra slashes now allows the files under it, and an allowed directory
+  also allows a file whose name starts with a combining mark; this check refused
+  them. It is the same check for every tool that takes attachments; the other
+  limits of a tool stay (the GUI path takes ASCII paths only)
   ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)).
 
 - A direct write that fails and cannot be fully undone (its message file is still
