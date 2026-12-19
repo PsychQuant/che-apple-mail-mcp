@@ -19,51 +19,99 @@ struct IMAPMIMEDraftAttachment {
     private var changed: MailError { Self.refused("'\(filename)' changed or became unreadable after it was checked") }
 
     /// `alsoRefusing` adds directories to the shared list, and `localVolumesOnly` refuses network volumes,
-    /// for this call (#479). What a file is like is reported only after the directory checks passed for
-    /// every file, so that a refusal does not describe a file in a refused directory.
-    static func validate(_ paths: [String], alsoRefusing directories: [String] = [],
-                         localVolumesOnly: Bool = false) async throws -> [Self] {
+    /// for this call (#479). Every path is followed from the root first, and what is said about a file comes
+    /// from a look inside the directory reached that way. A refused directory is reported before anything
+    /// else, so that a refusal does not describe a file in it. `isLocal` is a seam: no test mounts a volume.
+    static func validate(_ paths: [String], alsoRefusing directories: [String] = [], localVolumesOnly: Bool = false,
+                         isLocal: (Int32) -> Bool = Self.isOnLocalVolume) async throws -> [Self] {
         guard !paths.isEmpty else { return [] }
         guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
         let names = try paths.enumerated().map { try checkedName($1, number: $0 + 1) }
-        // The identity is taken before the directory checks, and compared again when the file is read.
-        let found = paths.map { path -> (info: stat, code: Int32) in
-            var info = stat()
-            return fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 ? (info, 0) : (info, errno)
-        }
-        // Every directory first: the shared check below reports a missing path before it looks at its directory.
-        let identities = MailController.denyRootIdentities(MailController.attachmentDenyRoots + directories)
-        for path in paths {
-            if case .under(let root) = MailController.denyRootVerdict(forResolvedPath: path, identities: identities) {
-                throw refused("'\(path)' rejected: resolves under sensitive directory '\(root)'")
+        let roots = MailController.attachmentDenyRoots + directories
+        let looks = zip(paths, names).map { path, name -> Result<(info: stat, local: Bool), Error> in
+            Result {
+                try reach(path, refusing: roots) { directory, leaf, _ in
+                    var info = stat()
+                    guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw unreachable(name, errno) }
+                    return (info, isLocal(directory))
+                }
             }
         }
-        // No Apple Events. This checks the existing sensitive-directory list
-        // by identity and spelling, dot components and MAIL_MCP_ATTACHMENT_ROOTS.
+        for look in looks { if case .failure(let error as RefusedDirectory) = look { throw refused(error.reason) } }
+        let found = try looks.map { try $0.get() }
+        // No Apple Events. The shared check adds dot components and MAIL_MCP_ATTACHMENT_ROOTS.
         try await MailController.shared.validateAttachmentPaths(paths)
-        if !directories.isEmpty { try await MailController.shared.validateAttachmentPaths(paths, denyRoots: directories) }
 
         var budget = totalLimit
         return try zip(zip(paths, names), found).map { file, found -> Self in
             let (path, name) = file, info = found.info
-            guard found.code != ELOOP, found.code != 0 || info.st_mode & S_IFMT != S_IFLNK else {
-                throw refused("'\(name)' is reached through a symbolic link")
-            }
-            guard found.code == 0 else { throw refused("'\(name)' could not be examined: \(String(cString: strerror(found.code)))") }
+            guard info.st_mode & S_IFMT != S_IFLNK else { throw refused("'\(name)' is reached through a symbolic link") }
             guard info.st_mode & S_IFMT == S_IFREG else { throw refused("'\(name)' is not a regular file") }
             guard info.st_nlink == 1 else { throw refused("'\(name)' has more than one hard link") }
             guard isLocalFile(info) else { throw refused("'\(name)' is not downloaded to this computer") }
-            if localVolumesOnly {
-                var volume = statfs()
-                guard statfs(path, &volume) == 0, isLocal(volume) else {
-                    throw refused("'\(name)' is not on a volume of this computer")
-                }
-            }
+            guard !localVolumesOnly || found.local else { throw refused("'\(name)' is not on a volume of this computer") }
             guard info.st_size >= 0, info.st_size <= fileLimit else { throw refused("'\(name)' is larger than 10 MiB") }
             guard info.st_size <= budget else { throw refused("the attachments are larger than 15 MiB together, before encoding") }
             budget -= Int(info.st_size)
-            return Self(path: path, metadata: info, filename: name, refusedRoots: MailController.attachmentDenyRoots + directories, localVolumesOnly: localVolumesOnly)
+            return Self(path: path, metadata: info, filename: name, refusedRoots: roots, localVolumesOnly: localVolumesOnly)
         }
+    }
+
+    // MARK: - One walk from the root
+
+    private typealias Identity = MailController.FileIdentity
+
+    private struct RefusedDirectory: Error { let reason: String }
+
+    private static func unreachable(_ name: String, _ code: Int32) -> MailError {
+        refused(code == ENOENT ? "'\(name)' not found" : "'\(name)' could not be examined: \(String(cString: strerror(code)))")
+    }
+
+    /// The refused directories as they are now. One that exists and cannot be examined refuses everything.
+    private static func refusedIdentities(_ roots: [String]) throws -> [Identity: String] {
+        var identities: [Identity: String] = [:]
+        for entry in MailController.denyRootIdentities(roots) {
+            guard let identity = entry.identity else {
+                throw RefusedDirectory(reason: "the refused directories could not be examined, so no attachment can be accepted")
+            }
+            identities[identity] = entry.root
+        }
+        return identities
+    }
+
+    /// Follows the path from the root, one directory at a time and through no link, and hands `body` the last
+    /// directory, the name in it, and the identities of the directories passed. A refused directory ends it.
+    private static func reach<T>(_ path: String, refusing roots: [String], _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
+        let refusedNow = try refusedIdentities(roots)
+        let search = Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC   // O_SEARCH: needs no right to list the directory
+        var directory = open("/", search)
+        guard directory >= 0 else { throw RefusedDirectory(reason: "the directories of an attachment could not be examined") }
+        defer { close(directory) }
+        let components = path.utf8.split(separator: 47, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+        let leaf = components.last ?? ""
+        var passed: Set<Identity> = []
+        for component in components.dropLast() {
+            let next = openat(directory, component, search | O_NOFOLLOW)
+            guard next >= 0 else {
+                let code = errno
+                var info = stat()
+                if fstatat(directory, component, &info, AT_SYMLINK_NOFOLLOW) == 0, info.st_mode & S_IFMT == S_IFLNK {
+                    throw refused("'\(leaf)' is reached through a symbolic link")
+                }
+                guard code == ENOENT || code == ENOTDIR else {
+                    throw RefusedDirectory(reason: "the directories of an attachment could not be examined")
+                }
+                throw refused("'\(leaf)' not found")
+            }
+            close(directory)
+            directory = next
+            var info = stat()
+            guard fstat(directory, &info) == 0 else { throw RefusedDirectory(reason: "the directories of an attachment could not be examined") }
+            let identity = Identity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
+            if let root = refusedNow[identity] { throw RefusedDirectory(reason: "an attachment stands under the sensitive directory '\(root)'") }
+            passed.insert(identity)
+        }
+        return try body(directory, leaf, passed)
     }
 
     /// The last component, when the path and the name may be used.
@@ -74,6 +122,10 @@ struct IMAPMIMEDraftAttachment {
         }) else { throw refused("the path of attachment \(number) is too long, or holds a control character or a line separator") }
         guard let component = path.utf8.split(separator: 47, omittingEmptySubsequences: false).last,
               (1...255).contains(component.count) else { throw refused("the name of attachment \(number) must have 1 to 255 octets") }
+        // The walk would follow them; the shared check refuses them too.
+        guard !path.utf8.split(separator: 47).contains(where: { $0.elementsEqual(".".utf8) || $0.elementsEqual("..".utf8) }) else {
+            throw refused("the path of attachment \(number) holds a '.' or '..' component")
+        }
         let name = String(decoding: component, as: UTF8.self)
         // Some MIME readers (including ours) unescape encoded words even
         // after reading a filename* parameter. Refuse an ambiguous name
@@ -85,43 +137,15 @@ struct IMAPMIMEDraftAttachment {
         return name
     }
 
-    private static func isLocal(_ volume: statfs) -> Bool { volume.f_flags & UInt32(MNT_LOCAL) != 0 }
-
     static func isOnLocalVolume(_ descriptor: Int32) -> Bool {
         var volume = statfs()
-        return fstatfs(descriptor, &volume) == 0 && isLocal(volume)
+        return fstatfs(descriptor, &volume) == 0 && volume.f_flags & UInt32(MNT_LOCAL) != 0
     }
 
     /// Whether the path still names the file that was checked, by a look that opens nothing.
     var isUnchanged: Bool {
         var info = stat()
         return fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 && matches(info)
-    }
-
-    /// Opens the file directory by directory from the root, following no link, so that the directories that
-    /// are checked are the ones the descriptor was reached through.
-    private func openThroughCheckedDirectories() throws -> Int32 {
-        let identities = MailController.denyRootIdentities(refusedRoots)
-        guard !identities.contains(where: { $0.identity == nil }) else { throw changed }
-        let refused = Set(identities.compactMap(\.identity))
-        let search = Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC   // O_SEARCH: needs no right to list the directory
-        var directory = open("/", search)
-        guard directory >= 0 else { throw changed }
-        defer { close(directory) }
-        let components = path.utf8.split(separator: 47, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
-        for component in components.dropLast() {
-            let next = openat(directory, component, search | O_NOFOLLOW)
-            guard next >= 0 else { throw changed }
-            close(directory)
-            directory = next
-            var info = stat()
-            guard fstat(directory, &info) == 0,
-                  !refused.contains(MailController.FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))) else { throw changed }
-        }
-        // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
-        let file = openat(directory, components.last ?? "", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
-        guard file >= 0 else { throw changed }
-        return file
     }
 
     // Reject evicted file-provider placeholders before opening them could
@@ -139,13 +163,28 @@ struct IMAPMIMEDraftAttachment {
             info.st_ctimespec.tv_nsec == metadata.st_ctimespec.tv_nsec
     }
 
-    /// `isLocal` is a seam for a volume no test can mount.
-    func read(isLocal: (Int32) -> Bool = Self.isOnLocalVolume) throws -> Data {
-        var info = stat()
-        guard fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0, matches(info) else { throw changed }
-        let fd = try openThroughCheckedDirectories()
-        defer { close(fd) }
-        guard fstat(fd, &info) == 0, matches(info), !localVolumesOnly || isLocal(fd) else { throw changed }
+    /// `isLocal` and `afterReading` are seams for a volume no test can mount and for a change at that point.
+    func read(isLocal: (Int32) -> Bool = Self.isOnLocalVolume, afterReading: () -> Void = {}) throws -> Data {
+        guard isUnchanged else { throw changed }
+        do {
+            return try Self.reach(path, refusing: refusedRoots) { directory, leaf, passed in
+                // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
+                let fd = openat(directory, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+                guard fd >= 0 else { throw changed }
+                defer { close(fd) }
+                var info = stat()
+                guard fstat(fd, &info) == 0, matches(info), !localVolumesOnly || isLocal(fd) else { throw changed }
+                let bytes = try octets(of: fd)
+                afterReading()
+                // The file, its path and the directories on the way, as they are after the last octet.
+                guard fstat(fd, &info) == 0, matches(info), isUnchanged,
+                      try passed.isDisjoint(with: Self.refusedIdentities(refusedRoots).keys) else { throw changed }
+                return bytes
+            }
+        } catch let error as CancellationError { throw error } catch { throw changed }
+    }
+
+    private func octets(of fd: Int32) throws -> Data {
         let size = Int(metadata.st_size)
         var bytes = Data(count: size)
         try bytes.withUnsafeMutableBytes { raw in
@@ -158,10 +197,6 @@ struct IMAPMIMEDraftAttachment {
                 guard count > 0 else { throw changed }
                 offset += count
             }
-        }
-        guard fstat(fd, &info) == 0, matches(info),
-              fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0, matches(info) else {
-            throw changed
         }
         return bytes
     }
