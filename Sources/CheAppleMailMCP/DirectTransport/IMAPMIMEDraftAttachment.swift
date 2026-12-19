@@ -241,13 +241,14 @@ struct IMAPMIMEDraftAttachment {
     func read(isLocal: (Int32) -> Bool = Self.isOnLocalVolume, afterReading: () -> Void = {}) throws -> Data {
         do {
             try Task.checkCancellation()
-            guard isUnchanged else { throw changed }
-            return try Self.reach(path, refusing: refusedRoots) { directory, leaf, passed in
+            return try Self.reach(path, refusing: refusedRoots, isLocal: localVolumesOnly ? isLocal : { _ in true }) { directory, leaf, passed in
+                // Opening is not free of effects (a file provider may fetch the file), so another file is not opened.
+                var info = stat()
+                guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, matches(info) else { throw changed }
                 // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
                 let fd = openat(directory, leaf, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
                 guard fd >= 0 else { throw changed }
                 defer { close(fd) }
-                var info = stat()
                 guard fstat(fd, &info) == 0, matches(info), !localVolumesOnly || isLocal(fd) else { throw changed }
                 let bytes = try octets(of: fd)
                 afterReading()

@@ -250,7 +250,13 @@ struct DirectDraftPath {
             catch MailError.invalidParameter(let message) where !note.isEmpty {
                 // A refusal before any Mail work: keep why the direct write was
                 // not used, which is often what to change instead (#388 verify).
-                throw MailError.invalidParameter(message + note)
+                // After an upload request the refusal alone would read as "no draft" (#479).
+                var after = ""
+                if case .reversedAfterUploadRequest = refusal {
+                    after = " The local write was reversed; an upload Mail may already have begun is not ruled out (#475), "
+                        + "so check the Drafts mailbox before retrying in any way."
+                }
+                throw MailError.invalidParameter(message + note + after)
             }
         }
     }
