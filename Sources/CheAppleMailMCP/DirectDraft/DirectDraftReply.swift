@@ -150,8 +150,7 @@ enum DirectDraftReply {
     static func chain(parent: String, references: String, inReplyTo: String) -> [String] {
         var earlier = ids(references)
         if references.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let replied = ids(inReplyTo)
-            earlier = replied.count == 1 ? replied : []
+            earlier = ids(inReplyTo, anyLength: true).count == 1 ? ids(inReplyTo) : []
         }
         var seen: Set<String> = [parent]
         earlier = earlier.filter { seen.insert($0).inserted }
@@ -203,12 +202,12 @@ enum DirectDraftReply {
     }
 
     /// The caller's body with the quote after and outside it, in the markup Mail was observed to
-    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` when no place after the HTML body
-    /// is outside every element of the caller.
+    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` for an HTML body outside
+    /// the form `StrictHTMLBody` reads.
     static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
-        guard let end = IMAPMIMEDraftBody.endOfBody(rendered.html) else {
-            throw Unusable(reason: "the quote cannot be placed after the HTML body and outside it: at its end an element, a comment or "
-                + "a tag is still open, elements overlap, or it holds svg, math or frameset; close them in order, or pass include_original: false")
+        guard let end = StrictHTMLBody.placeAfterBody(rendered.html) else {
+            throw Unusable(reason: "the quote can be added only to HTML in a strict form: common mail elements, each closed by its "
+                + "own end tag in order, without scripts, forms, svg or unusual comments and attributes; correct the body, or pass include_original: false")
         }
         let lines = lineEnds(quote.text).components(separatedBy: "\n")
         let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
