@@ -11,45 +11,96 @@ struct IMAPMIMEDraftAttachment {
     private let path: String
     private let metadata: stat
     let filename: String
+    /// No directory on the way to the file may be one of these when it is read.
+    var refusedRoots: [String]
 
-    private static let invalid = MailError.invalidParameter(
-        "attachments require absolute paths to downloaded regular files without symbolic links, hard links or unsafe names")
-    private static let changed = MailError.invalidParameter("an attachment changed or became unreadable before the draft was created")
+    private static func refused(_ why: String) -> MailError { .invalidParameter(why) }
+    private static let changed = refused("an attachment changed or became unreadable before the draft was created")
 
-    /// `alsoRefusing` adds directories to the shared list for this call (#479).
-    static func validate(_ paths: [String], alsoRefusing directories: [String] = []) async throws -> [Self] {
+    /// `alsoRefusing` adds directories to the shared list, and `localVolumesOnly` refuses network volumes,
+    /// for this call (#479). What a file is like is reported only after the directory checks passed for
+    /// every file, so that a refusal does not describe a file in a refused directory.
+    static func validate(_ paths: [String], alsoRefusing directories: [String] = [],
+                         localVolumesOnly: Bool = false) async throws -> [Self] {
         guard !paths.isEmpty else { return [] }
-        guard paths.count <= countLimit else { throw MailError.invalidParameter("at most \(countLimit) attachments are allowed") }
-        var budget = totalLimit
-        let files = try paths.map { path -> Self in
-            guard path.utf8.first == 47, path.utf8.count < PATH_MAX,
-                  !path.unicodeScalars.contains(where: {
-                      $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
-                  }),
-                  let component = path.utf8.split(separator: 47, omittingEmptySubsequences: false).last,
-                  (1...255).contains(component.count) else { throw invalid }
-            let filename = String(decoding: component, as: UTF8.self)
-            // Some MIME readers (including ours) unescape encoded words even
-            // after reading a filename* parameter. Refuse an ambiguous name
-            // rather than letting another decode turn it into a path.
-            guard !filename.utf8.contains(92), !filename.utf8.contains(58),
-                  !(filename.contains("=?") && filename.contains("?=")),
-                  !filename.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else { throw invalid }
+        guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
+        let names = try paths.map(checkedName)
+        // The identity is taken before the directory checks, and compared again when the file is read.
+        let found = paths.map { path -> (info: stat, code: Int32) in
             var info = stat()
-            guard fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0, isLocalFile(info) else {
-                throw invalid
-            }
-            guard info.st_size >= 0, info.st_size <= fileLimit, info.st_size <= budget else {
-                throw MailError.invalidParameter("attachments allow 10 MiB per file and 15 MiB in total before encoding")
-            }
-            budget -= Int(info.st_size)
-            return Self(path: path, metadata: info, filename: filename)
+            return fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0 ? (info, 0) : (info, errno)
         }
         // No Apple Events. This checks the existing sensitive-directory list
         // by identity and spelling, dot components and MAIL_MCP_ATTACHMENT_ROOTS.
         try await MailController.shared.validateAttachmentPaths(paths)
         if !directories.isEmpty { try await MailController.shared.validateAttachmentPaths(paths, denyRoots: directories) }
-        return files
+
+        var budget = totalLimit
+        return try zip(zip(paths, names), found).map { file, found -> Self in
+            let (path, name) = file, info = found.info
+            guard found.code != ELOOP, found.code != 0 || info.st_mode & S_IFMT != S_IFLNK else {
+                throw refused("'\(name)' is reached through a symbolic link")
+            }
+            guard found.code == 0 else { throw refused("'\(name)' could not be examined: \(String(cString: strerror(found.code)))") }
+            guard info.st_mode & S_IFMT == S_IFREG else { throw refused("'\(name)' is not a regular file") }
+            guard info.st_nlink == 1 else { throw refused("'\(name)' has more than one hard link") }
+            guard isLocalFile(info) else { throw refused("'\(name)' is not downloaded to this computer") }
+            if localVolumesOnly {
+                var volume = statfs()
+                guard statfs(path, &volume) == 0, volume.f_flags & UInt32(MNT_LOCAL) != 0 else {
+                    throw refused("'\(name)' is not on a volume of this computer")
+                }
+            }
+            guard info.st_size >= 0, info.st_size <= fileLimit else { throw refused("'\(name)' is larger than 10 MiB") }
+            guard info.st_size <= budget else { throw refused("the attachments are larger than 15 MiB together, before encoding") }
+            budget -= Int(info.st_size)
+            return Self(path: path, metadata: info, filename: name, refusedRoots: MailController.attachmentDenyRoots + directories)
+        }
+    }
+
+    /// The last component, when the path and the name may be used.
+    private static func checkedName(_ path: String) throws -> String {
+        guard path.utf8.first == 47 else { throw refused("attachments need absolute paths") }
+        guard path.utf8.count < PATH_MAX, !path.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control || $0.value == 0x2028 || $0.value == 0x2029
+        }) else { throw refused("an attachment path is too long, or holds a control character or a line separator") }
+        guard let component = path.utf8.split(separator: 47, omittingEmptySubsequences: false).last,
+              (1...255).contains(component.count) else { throw refused("an attachment name must have 1 to 255 octets") }
+        let name = String(decoding: component, as: UTF8.self)
+        // Some MIME readers (including ours) unescape encoded words even
+        // after reading a filename* parameter. Refuse an ambiguous name
+        // rather than letting another decode turn it into a path.
+        guard !name.utf8.contains(92), !name.utf8.contains(58), !(name.contains("=?") && name.contains("?=")),
+              !name.unicodeScalars.contains(where: { $0.properties.isBidiControl }) else {
+            throw refused("an attachment name must not hold a backslash, a colon, a bidirectional control, or both =? and ?=")
+        }
+        return name
+    }
+
+    /// Opens the file directory by directory from the root, following no link, so that the directories that
+    /// are checked are the ones the descriptor was reached through.
+    private func openThroughCheckedDirectories() throws -> Int32 {
+        let identities = MailController.denyRootIdentities(refusedRoots)
+        guard !identities.contains(where: { $0.identity == nil }) else { throw Self.changed }
+        let refused = Set(identities.compactMap(\.identity))
+        let search = Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC   // O_SEARCH: needs no right to list the directory
+        var directory = open("/", search)
+        guard directory >= 0 else { throw Self.changed }
+        defer { close(directory) }
+        let components = path.utf8.split(separator: 47, omittingEmptySubsequences: true).map { String(decoding: $0, as: UTF8.self) }
+        for component in components.dropLast() {
+            let next = openat(directory, component, search | O_NOFOLLOW)
+            guard next >= 0 else { throw Self.changed }
+            close(directory)
+            directory = next
+            var info = stat()
+            guard fstat(directory, &info) == 0,
+                  !refused.contains(MailController.FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))) else { throw Self.changed }
+        }
+        // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
+        let file = openat(directory, components.last ?? "", O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW)
+        guard file >= 0 else { throw Self.changed }
+        return file
     }
 
     // Reject evicted file-provider placeholders before opening them could
@@ -70,10 +121,7 @@ struct IMAPMIMEDraftAttachment {
     func read() throws -> Data {
         var info = stat()
         guard fstatat(AT_FDCWD, path, &info, AT_SYMLINK_NOFOLLOW_ANY) == 0, matches(info) else { throw Self.changed }
-        // O_NOFOLLOW_ANY also blocks a replaced ancestor. O_NONBLOCK avoids
-        // hanging if the file was swapped for a FIFO after the initial stat.
-        let fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW_ANY)
-        guard fd >= 0 else { throw Self.changed }
+        let fd = try openThroughCheckedDirectories()
         defer { close(fd) }
         guard fstat(fd, &info) == 0, matches(info) else { throw Self.changed }
         let size = Int(metadata.st_size)

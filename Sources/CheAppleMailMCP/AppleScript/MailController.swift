@@ -1653,6 +1653,22 @@ actor MailController {
         case unverifiable(prefix: String, reason: String)
     }
 
+    /// The directories no composing tool attaches a file from (#38).
+    static var attachmentDenyRoots: [String] {
+        let home = NSHomeDirectory()
+        return [
+            "\(home)/.ssh",
+            "\(home)/Library/Keychains",
+            "\(home)/Library/Application Support/com.apple.TCC",
+            "\(home)/Library/Cookies",
+            "\(home)/Library/Application Support/Google/Chrome",
+            "\(home)/Library/Application Support/Safari",
+            "/etc",
+            "/var",
+            "/private",
+        ]
+    }
+
     /// The identity of each deny root that exists (`stat` follows a link such as `/var`, so the identity is the
     /// directory's). A root that does not exist has nothing to protect and is skipped. A root that exists but
     /// cannot be examined is returned with a nil identity, so that the verdict fails closed.
@@ -1748,17 +1764,7 @@ actor MailController {
         }
 
         let home = NSHomeDirectory()
-        let denyList: [String] = denyRoots ?? [
-            "\(home)/.ssh",
-            "\(home)/Library/Keychains",
-            "\(home)/Library/Application Support/com.apple.TCC",
-            "\(home)/Library/Cookies",
-            "\(home)/Library/Application Support/Google/Chrome",
-            "\(home)/Library/Application Support/Safari",
-            "/etc",
-            "/var",
-            "/private",
-        ]
+        let denyList = denyRoots ?? Self.attachmentDenyRoots
 
         // Allow-list: env var split on ":" (Unix convention); leading "~"
         // expanded to NSHomeDirectory(). nil if env var unset → no allow-list

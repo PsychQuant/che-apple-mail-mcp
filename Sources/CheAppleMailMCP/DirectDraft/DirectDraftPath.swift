@@ -77,9 +77,9 @@ struct DirectDraftPath {
     let reader: EnvelopeIndexReader?
     var enabled: Bool = DirectDraft.isEnabled
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
-    /// A test makes the writer fail here (#478).
     /// #479: refused for attachments on top of the shared list.
     var refusedAttachmentDirectories = DirectDraftAttachment.refusedDirectories
+    /// A test makes the writer fail here (#478).
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
@@ -109,6 +109,9 @@ struct DirectDraftPath {
         case unrenderable(String)
         /// Condition 2 with its reason (#479): a file that cannot be written directly, or no place for it.
         case unusableAttachment(String)
+        /// A checked file changed before it was read (#479). The path may name another file by now, so the
+        /// GUI path, which would open the path again, is not taken.
+        case attachmentChanged(String)
         /// mail_default for an account Mail has a signature for (#322 verify, #587).
         case accountSignature
         case version
@@ -129,7 +132,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return String(describing: i)
             case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
-            case .unusableAttachment: return String(describing: DirectDraft.Ineligible.attachments)
+            case .unusableAttachment, .attachmentChanged: return String(describing: DirectDraft.Ineligible.attachments)
             case .version: return "version"
             case .account: return "account"
             case .accountSignature: return "account_signature"
@@ -149,7 +152,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return i.reason
             case .unrenderable(let why): return "the body cannot be rendered in its format: \(why)"
-            case .unusableAttachment(let why): return "the attachments cannot be written directly: \(why)"
+            case .unusableAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
@@ -190,7 +193,7 @@ struct DirectDraftPath {
     }
 
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
-    /// attempt (when enabled) and, unless it created the draft or left part of a write behind, the GUI
+    /// attempt (when enabled) and, unless it created the draft, left part of a write behind or saw an attachment change, the GUI
     /// path for a plain call that is not a reply (a markdown or html call, #477, and a reply, #478, fail instead),
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
     static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain, isReply: Bool = false,
@@ -253,7 +256,12 @@ struct DirectDraftPath {
             self = reversed ? .rolledBackBeforeUploadRequest(gate) : .notFullyReversed(gate)
         }
 
-        var mayTakeTheGUIPath: Bool { if case .notFullyReversed = self { false } else { true } }
+        var mayTakeTheGUIPath: Bool {
+            switch self {
+            case .notFullyReversed, .notWritten(.attachmentChanged): return false
+            default: return true
+            }
+        }
 
         func message(_ format: BodyFormat, isReply: Bool) -> String {
             let rich = format == .plain ? nil : "format \"\(format.rawValue)\""
@@ -266,6 +274,9 @@ struct DirectDraftPath {
                     + "or leave \(DirectDraftReply.idKey) and \(DirectDraftReply.includeKey) out for a draft outside the thread."
                 : "use format: \"plain\", or use transport: \"imap\"."
             switch self {
+            case .notWritten(.attachmentChanged(let why)):
+                return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried, because the "
+                    + "path may name another file by now. Check the file and call again."
             case .notWritten(let gate):
                 let stage = "\(path), which did not create this draft: \(gate.reason). Nothing was written.\(noGUI)"
                 switch gate {
@@ -334,7 +345,7 @@ struct DirectDraftPath {
         var files: [IMAPMIMEDraftAttachment] = []
         var attachmentFailure: String?
         if enabled, let paths = attachments, !paths.isEmpty, renderFailure == nil {
-            do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories) }
+            do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories, localVolumesOnly: true) }
             catch MailError.invalidParameter(let why) { attachmentFailure = why }
             catch { attachmentFailure = error.localizedDescription }
             if attachmentFailure == nil, let richRendering {
@@ -437,8 +448,8 @@ struct DirectDraftPath {
         // #479: read here, so that nothing is left to fail on a file once the write begins.
         let parts: [DirectDraftAttachment]
         do { parts = try files.map { DirectDraftAttachment(name: $0.filename, bytes: try $0.read()) } }
-        catch MailError.invalidParameter(let why) { return .notAttempted(.unusableAttachment(why)) }
-        catch { return .notAttempted(.unusableAttachment(error.localizedDescription)) }
+        catch MailError.invalidParameter(let why) { return .notAttempted(.attachmentChanged(why)) }
+        catch { return .notAttempted(.attachmentChanged(error.localizedDescription)) }
         written = (parts.count, parts.reduce(0) { $0 + $1.bytes.count })
         let flags = DirectDraft.draftFlags | (parts.isEmpty ? 0 : DirectDraftAttachment.flag)
         let rendered: DirectDraft.RenderedBody
