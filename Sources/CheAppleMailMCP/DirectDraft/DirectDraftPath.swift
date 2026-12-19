@@ -514,10 +514,12 @@ struct DirectDraftPath {
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: flags, date: now)
+        // Put together before the last look at a cancellation, so that nothing but the write follows it.
+        let emlx = DirectDraft.emlx(mime: message.mime, flags: flags, date: now)
         beforeInsert()
         if !parts.isEmpty, Task.isCancelled { return .notAttempted(.cancelled) }
         let inserted: DraftStoreWriter.Inserted
-        do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: flags, date: now)) }
+        do { inserted = try writer.insert(draft, emlx: emlx) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
         catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
         catch { return .notAttempted(.insert("\(error)")) }
