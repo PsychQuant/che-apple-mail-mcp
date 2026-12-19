@@ -213,6 +213,30 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
     }
 
+    /// What is wrong with a file in an allowed directory is told, also when the directory is written in another
+    /// letter case (#479 verify round 10).
+    func testAMissingFileInAnAllowedDirectoryInAnotherCase() async throws {
+        let dir = try directory()
+        try FileManager.default.createDirectory(atPath: dir.path + "/in", withIntermediateDirectories: false)
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: dir.path + "/IN"), "a volume that tells the cases apart")
+        let previous = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
+        setenv("MAIL_MCP_ATTACHMENT_ROOTS", dir.path + "/in", 1)
+        defer { if let previous { setenv("MAIL_MCP_ATTACHMENT_ROOTS", previous, 1) } else { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") } }
+        let why = await refusal([dir.path + "/IN/none.txt"])
+        XCTAssertEqual(why, "'none.txt' not found")
+    }
+
+    /// create_draft refuses its extra directories without being told to. The file need not exist.
+    func testTheExtraRefusedDirectoriesAreTheDefault() async throws {
+        let before = try snapshot()
+        let path = NSHomeDirectory() + "/Library/Messages/che-mail-mcp-none-\(UUID().uuidString).txt"
+        let (_, refused, outcomes) = try await create([path], body: "**x**", format: .markdown,
+                                                      mail: FakeDirectDraftMail { _ in XCTFail("no upload") }, denyRoots: nil)
+        XCTAssertTrue(refused?.contains("sensitive directory '\(NSHomeDirectory())/Library/Messages'") == true, refused ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
+    }
+
     /// A path outside the allowed directories is not followed through a link to find out whether it leads into
     /// one (#479 verify round 9): the reason is the same whatever the link leads to.
     func testAPathOutsideTheAllowedDirectoriesIsNotResolved() async throws {
@@ -263,7 +287,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
     }
 
     private func create(_ paths: [String], body: String = "See files", format: BodyFormat = .plain, mail: FakeDirectDraftMail? = nil,
-                        reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String] = [], gui: (() -> String)? = nil,
+                        reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String]? = [], gui: (() -> String)? = nil,
                         configure: (inout DirectDraftPath) -> Void = { _ in }) async throws -> (text: String?, refusal: String?, outcomes: Set<String>) {
         var path = DirectDraftPath(
             controller: mail ?? FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) },
@@ -273,7 +297,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
         path.accountUUIDs = { _ in [FixtureDraftStore.account] }
         path.accountSignatureIDs = { _ in [] }
         path.prefersTraditionalChinese = { false }
-        path.refusedAttachmentDirectories = denyRoots
+        if let denyRoots { path.refusedAttachmentDirectories = denyRoots }
         configure(&path)
         let ready = path, csv = store.root.appendingPathComponent("timing-\(UUID().uuidString).csv").path
         var text: String?, refused: String?
@@ -458,6 +482,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
                 XCTFail("accepted")
             } catch MailError.invalidParameter(let why) { XCTAssertEqual(why, "'x.txt' is not on a volume of this computer") }
         }
+        // transport imap stops at the first path it refuses, as it did: the second one is not looked at.
+        let first = await refusal([dir.path + "/none.txt", secret], denyRoots: [denied.path])
+        XCTAssertEqual(first, "'none.txt' not found")
         // The root itself can be a refused directory, under another name.
         try FileManager.default.createSymbolicLink(atPath: dir.path + "/root", withDestinationPath: "/")
         let underRoot = await refusal([good], denyRoots: [dir.path + "/root"])
@@ -637,6 +664,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
                     XCTAssertTrue(refused?.contains("'a.txt' changed") == true, "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("call again"), !fails, "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("check the Drafts mailbox"), fails, "\(name): \(refused ?? "")")
+                    // Absence from Drafts does not show that the upload stopped, so nothing says what to do then.
+                    XCTAssertEqual(refused?.contains("an upload Mail may already have begun is not ruled out"), fails, "\(name): \(refused ?? "")")
+                    if fails { for told in ["draft again", "no draft was", "did not create"] { XCTAssertFalse(refused?.lowercased().contains(told) == true, refused ?? "") } }
                     XCTAssertEqual(refused?.contains("Nothing was written"), ["bcc", "gate"].contains(name), "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("was rolled back"), ["rollback", "upload"].contains(name), "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("No upload was requested"), name == "rollback", "\(name): \(refused ?? "")")
