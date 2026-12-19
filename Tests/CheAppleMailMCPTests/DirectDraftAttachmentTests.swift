@@ -172,7 +172,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
         XCTAssertTrue(refused?.contains("sensitive directory") == true, refused ?? "accepted")
         let home = NSHomeDirectory()
         XCTAssertEqual(DirectDraftAttachment.refusedDirectories, [
-            "Mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
+            "Mail", "Containers/com.apple.mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
             "Group Containers/group.com.apple.calendar",
         ].map { "\(home)/Library/\($0)" })
     }
@@ -270,6 +270,10 @@ final class DirectDraftAttachmentTests: XCTestCase {
                      "draft=1", "headers", "quote wrapper", "integrity check", "sending it from Mail", "copy of each file", "strict form"] {
             XCTAssertTrue(caveat.contains(part), "missing \(part): \(caveat)")
         }
+        for statement in ["with its headers, body and files unchanged", "without a quote wrapper (type=cite) other than the quote of a reply",
+                          "Mail's own copy of each file under its Attachments folder, which is not written"] {
+            XCTAssertTrue(caveat.contains(statement), statement)
+        }
         let dir = try directory()
         let result = try await create([file("a.txt", Data("hello\n".utf8), in: dir), file("b.bin", allOctets, in: dir)]).text
         XCTAssertTrue(result?.contains("2 attachments") == true && result?.contains("262 octets") == true, result ?? "")
@@ -342,7 +346,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
             ("relative", [good, "good.txt"], "attachment 2 has no absolute path"), ("missing", [dir.path + "/none.txt"], "none.txt' not found"), ("directory", [dir.path], "not a regular file"),
             ("symbolic link", [dir.path + "/link.txt"], "'link.txt' is reached through a symbolic link"), ("hard link", [hard], "'hard.txt' has more than one hard link"),
             ("too big", [big], "'big.bin' is larger than 10 MiB"), ("together too big", eight, "larger than 15 MiB together"),
-            ("refused directory", [good, secret], "sensitive directory"), ("refused directory, other case", [denied.path.replacingOccurrences(of: "denied", with: "DENIED") + "/s.txt"], "sensitive directory"),
+            ("refused directory", [good, secret], "sensitive directory"), ("relative, then one under a refused directory", ["s.txt", secret], "attachment 2 stands under the sensitive directory"),
             ("too big under a refused directory", [denied.path + "/big.bin"], "sensitive directory"),
             ("missing under a refused directory", [denied.path + "/none.txt"], "sensitive directory"),
             ("directory under a refused directory", [denied.path + "/sub"], "sensitive directory"),
@@ -350,7 +354,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
             ("missing, then one under a refused directory", [dir.path + "/none.txt", denied.path + "/none.txt"], "sensitive directory"),
             ("51 paths", Array(repeating: good, count: 51), "at most 50"), ("a name with a colon", [dir.path + "/a:b"], "colon"),
         ]
-        for c in cases {
+        let otherCase = denied.path.replacingOccurrences(of: "denied", with: "DENIED")
+        let sameDirectory = FileManager.default.fileExists(atPath: otherCase)   // only on a volume that ignores case
+        for c in cases + (sameDirectory ? [("refused directory, other case", [otherCase + "/s.txt"], "sensitive directory")] : []) {
             let mail = FakeDirectDraftMail { _ in XCTFail("\(c.name): no upload") }
             let (_, refused, outcomes) = try await create(c.paths, body: "**x**", format: .markdown, mail: mail, denyRoots: [denied.path])
             XCTAssertTrue(refused?.contains(c.says) == true, "\(c.name): \(refused ?? "accepted")")
@@ -358,8 +364,36 @@ final class DirectDraftAttachmentTests: XCTestCase {
             XCTAssertEqual(outcomes, ["not_attempted:attachments"], c.name)
             if c.name.contains("under a refused") { for told in ["MiB", "not found", "not a regular"] { XCTAssertFalse(refused?.contains(told) == true, refused ?? "") } }
         }
+        // A volume that is not of this computer, through the tool's own path.
+        let (_, network, outcomes) = try await create([good], body: "**x**", format: .markdown, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) {
+            $0.isOnLocalVolume = { _ in false }
+        }
+        XCTAssertTrue(network?.contains("'good.txt' is not on a volume of this computer") == true, network ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        // Outside the allowed directories, a missing file and an existing one are told the same.
+        let allowed = dir.appendingPathComponent("allowed").path
+        setenv("MAIL_MCP_ATTACHMENT_ROOTS", allowed, 1)
+        defer { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
+        for path in [good, dir.path + "/none.txt", dir.path + "/sub-none/none.txt", hard] {
+            let why = await refusal([path])
+            XCTAssertEqual(why, "'\(path)' rejected: outside MAIL_MCP_ATTACHMENT_ROOTS allow-list")
+        }
         XCTAssertEqual(try snapshot(), before)
         XCTAssertEqual(store.emlxFiles(), files)
+    }
+
+    func testACancelledReadIsNotCalledAChange() async throws {
+        let path = try file("a.txt", Data("hello".utf8), in: directory())
+        let before = try snapshot()
+        let call = Task { try await self.create([path], mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) { direct in
+            direct.prepareWriter = { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        } }
+        let (text, refused, outcomes) = try await call.value
+        XCTAssertNil(text)
+        XCTAssertTrue(refused?.contains("cancelled") == true && refused?.contains("Nothing was written") == true, refused ?? "")
+        XCTAssertFalse(refused?.contains("changed") == true, refused ?? "")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
     }
 
     // spec-example: message-composition / a Bcc call with an attachment names the attachment reason
@@ -424,7 +458,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
             _ = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true, isLocal: { _ in false })
             XCTFail("a network volume is refused before any gate")
         } catch MailError.invalidParameter(let why) { XCTAssertEqual(why, "'a.txt' is not on a volume of this computer") }
-        let anyVolume = try await IMAPMIMEDraftAttachment.validate([path], isLocal: { _ in false })[0]
+        let anyVolume = try await IMAPMIMEDraftAttachment.validate([path], isLocal: { _ in XCTFail("not asked"); return false })[0]
         XCTAssertNoThrow(try anyVolume.read(isLocal: { _ in false }), "the IMAP path has no such rule")
     }
 
