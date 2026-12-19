@@ -156,71 +156,100 @@ enum IMAPMIMEDraftBody {
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// The place after the body and outside every element of it (#478): before the last `</body` end tag,
-    /// or the end of the input when there is none. Nil when an element whose end tag HTML requires is
-    /// still open there, elements overlap, the input ends inside a comment, a tag or an element whose
-    /// content is not markup, or it holds `svg` or `math`, whose content follows other rules. A `</body>`
-    /// in a comment, an attribute value, a script or a `template` is not the end tag.
+    /// Where a `div` added after the body stands outside every element of it (#478): before the last `</body`
+    /// end tag, or the end of the input when there is none. Nil when another element is still open there (an
+    /// open `p` is not counted: a `div` ends it), elements overlap, the input ends inside a comment, a tag or
+    /// an element whose content is not markup, or it holds `svg`, `math` or `frameset`, whose content follows
+    /// other rules. A `</body>` in a comment, an attribute value, a script or a `template` is not the end tag.
     static func endOfBody(_ html: String) -> String.Index? {
         let bytes = Array(html.utf8)
-        let notMarkup: Set<String> = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
-        let noEndTag: Set<String> = [
-            "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link",
-            "meta", "param", "source", "track", "wbr",
-            // The end tag of these may be left out.
-            "html", "head", "body", "p", "li", "dt", "dd", "rt", "rp", "optgroup", "option", "colgroup", "caption",
-            "thead", "tbody", "tfoot", "tr", "td", "th",
-        ]
-        func isLetter(_ byte: UInt8) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
-        var open: [String] = []
+        var elements = OpenElements()
         var bodyEnd: Int?
         var i = 0
-        scan: while let tagStart = bytes[i...].firstIndex(of: 60) {
+        // False where nothing after this point can give a later place.
+        var readable = true
+        while readable, let tagStart = bytes[i...].firstIndex(of: 60) {
             i = tagStart + 1
-            guard i < bytes.count else { break }
+            guard i < bytes.count else { break }   // a `<` at the very end is text
             let closing = bytes[i] == 47
             if closing { i += 1 }
-            guard i < bytes.count else { return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) } }
-            guard isLetter(bytes[i]) else {
+            guard i < bytes.count else { readable = false; break }
+            guard (65...90).contains(bytes[i]) || (97...122).contains(bytes[i]) else {
                 guard closing || bytes[i] == 33 || bytes[i] == 63 else { continue }   // a `<` that is text
                 let comment = !closing && bytes[i...].starts(with: Array("!--".utf8))
-                guard let end = index(after: Array((comment ? "-->" : ">").utf8), in: bytes, from: comment ? i + 1 : i) else {
-                    return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) }
-                }
-                i = end
+                if let end = index(after: Array((comment ? "-->" : ">").utf8), in: bytes, from: comment ? i + 1 : i) { i = end }
+                else { readable = false }
                 continue
             }
             let name = i
             while i < bytes.count, !nameEnd.contains(bytes[i]) { i += 1 }
-            let tag = String(decoding: bytes[name..<i].prefix(16).map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
+            let tag = String(decoding: bytes[name..<i].map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
             let end = endOfTagFound(in: bytes, from: i)
-            guard end.found else { return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) } }
             i = end.end
-            let inTemplate = open.contains("template")
-            switch (closing, tag) {
-            case (true, "template"):
-                if let start = open.lastIndex(of: tag) { open.removeSubrange(start...) }
-            case (true, "body") where !inTemplate:
-                guard open.isEmpty else { break scan }
-                bodyEnd = tagStart
-            case (true, _):
-                if open.last == tag { open.removeLast() } else if open.contains(tag), !inTemplate { break scan }
-            case (false, "plaintext"):
-                open.append(tag)
-                break scan
-            case (false, "svg"), (false, "math"):
-                open.append(tag)
-                if !inTemplate { break scan }
-            case (false, _) where notMarkup.contains(tag):
+            if !end.found {
+                readable = false
+            } else if closing, tag == "body" {
+                guard !elements.inTemplate else { continue }
+                if elements.allowADivAfterThem { bodyEnd = tagStart } else { readable = false }
+            } else if closing {
+                readable = elements.close(tag)
+            } else if OpenElements.otherRules.contains(tag) {
+                readable = false
+            } else if OpenElements.notMarkup.contains(tag) {
                 let bounds = rawTextBounds(tag, in: bytes, from: i)
-                guard bounds.after > bounds.content else { open.append(tag); break scan }
+                readable = bounds.after > bounds.content   // else it has no end tag
                 i = bounds.after
-            case (false, _):
-                if !noEndTag.contains(tag) { open.append(tag) }
+            } else {
+                elements.open(tag)
             }
         }
         if let bodyEnd { return html.utf8.index(html.startIndex, offsetBy: bodyEnd) }
-        return open.isEmpty ? html.endIndex : nil
+        return readable && elements.allowADivAfterThem ? html.endIndex : nil
+    }
+
+    /// The elements open while `endOfBody` reads. Every step takes constant time on average, whatever the depth.
+    private struct OpenElements {
+        static let notMarkup: Set<String> = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
+        static let otherRules: Set<String> = ["svg", "math", "frameset", "plaintext"]
+        /// No content, or an element that is there whether or not its tags are.
+        private static let notTracked: Set<String> = [
+            "html", "head", "body", "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img",
+            "input", "keygen", "link", "meta", "param", "source", "track", "wbr",
+        ]
+        /// Their end tag may be left out; the end tag of the element around them then closes them.
+        private static let optionalEnd: Set<String> = [
+            "p", "li", "dt", "dd", "rt", "rp", "optgroup", "option", "colgroup", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
+        ]
+        private static let endsP: Set<String> = [
+            "address", "article", "aside", "blockquote", "center", "details", "dialog", "dir", "div", "dl", "fieldset",
+            "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr", "main",
+            "menu", "nav", "ol", "p", "pre", "section", "summary", "table", "ul",
+        ]
+        private var names: [String] = []
+        private var counts: [String: Int] = [:]
+
+        var inTemplate: Bool { counts["template", default: 0] > 0 }
+        var allowADivAfterThem: Bool { names.isEmpty || names == ["p"] }
+
+        private mutating func pop() { counts[names.removeLast(), default: 0] -= 1 }
+
+        mutating func open(_ tag: String) {
+            if names.last == "p", Self.endsP.contains(tag) { pop() }
+            guard !Self.notTracked.contains(tag) else { return }
+            names.append(tag)
+            counts[tag, default: 0] += 1
+        }
+
+        /// False when the end tag closes an element that another one, still open, stands in the way of.
+        mutating func close(_ tag: String) -> Bool {
+            guard counts[tag, default: 0] > 0 else { return true }   // closes nothing
+            while let last = names.last, last != tag {
+                guard tag == "template" || Self.optionalEnd.contains(last) else { return false }   // a template ends with all in it
+                pop()
+            }
+            pop()
+            return true
+        }
     }
 
     /// What ends a tag's name: an HTML space character, `/` or `>`.

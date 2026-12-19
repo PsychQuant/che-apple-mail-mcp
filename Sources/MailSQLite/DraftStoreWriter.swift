@@ -104,6 +104,7 @@ public final class DraftStoreWriter {
     public enum WriteError: Error, Equatable {
         case open(String), sql(String), noEmlxPath, emlxExists(String), emlxWrite(String),
              alreadyUploaded, unexpectedMailbox,
+             notBegun(String),     // the store refused the write transaction; nothing was written (#478)
              notReversed(String)   // a failed write that its own cleanup did not undo (#478)
     }
 
@@ -311,7 +312,7 @@ public final class DraftStoreWriter {
 
     public func insert(_ d: Draft, emlx: Data) throws -> Inserted {
         let now = Int64(d.date.timeIntervalSince1970)
-        try exec("BEGIN IMMEDIATE")
+        do { try exec("BEGIN IMMEDIATE") } catch { throw WriteError.notBegun("\(error)") }
         var placed: String?
         var created: [String] = []
         do {
@@ -401,12 +402,12 @@ public final class DraftStoreWriter {
         } catch {
             // SQLite may have rolled back by itself; then ROLLBACK fails and no transaction is open.
             let rolledBack = (try? exec("ROLLBACK")) != nil || sqlite3_get_autocommit(db) != 0
-            if let p = placed { try? FileManager.default.removeItem(atPath: p) }
+            // Gone only when it was removed, or the system says there is none: a check that cannot look is no proof.
+            let fileGone = placed.map { unlink($0) == 0 || errno == ENOENT } ?? true
             removeCreatedDirectories(created)
-            let fileGone = placed.map { !FileManager.default.fileExists(atPath: $0) } ?? true
             guard rolledBack, fileGone else {
                 let left = [rolledBack ? nil : "the transaction could not be rolled back",
-                            fileGone ? nil : "the draft's message file is still there"].compactMap { $0 }
+                            fileGone ? nil : "the draft's message file could not be removed"].compactMap { $0 }
                 throw WriteError.notReversed("\(error); " + left.joined(separator: "; "))
             }
             throw error

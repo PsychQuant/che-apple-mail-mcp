@@ -67,22 +67,26 @@ enum DirectDraftReply {
     static let maxChain = 100
 
     /// Printable ASCII without spaces or angle brackets, with an `@` that has text on both sides, short
-    /// enough to stand alone on a header line that begins with `label`. Real mail holds ids outside the
+    /// enough to stand alone on a header line that begins with `label` (nil: of any length). Real mail holds ids outside the
     /// RFC 5322 dot-atom form, so nothing more is asked of it.
-    private static func isMessageID(_ id: String, on label: String) -> Bool {
+    private static func isMessageID(_ id: String, on label: String?) -> Bool {
         id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 }
             && id.utf8.dropFirst().dropLast().contains(64)
-            && label.utf8.count + id.utf8.count <= DirectDraft.maxLineOctets
+            && (label.map { $0.utf8.count + id.utf8.count <= DirectDraft.maxLineOctets } ?? true)
     }
 
     /// The usable `<id>` tokens of a header value, in order. Comments in parentheses and quoted strings
     /// are skipped (RFC 5322 section 3.2); anything else that is no id is ignored. A `<` that begins no id
     /// is read as junk: what follows it is read again, so that it cannot hide where a comment begins.
-    static func ids(_ header: String) -> [String] {
+    /// `anyLength` also returns ids too long for the headers of a draft.
+    static func ids(_ header: String, anyLength: Bool = false) -> [String] {
         let bytes = Array(header.utf8)
         var found: [String] = []
         var start: Int?
-        var unclosed: Set<UInt8> = []   // an opener without an end is looked for once, so the scan stays linear
+        // Once an opener had no end, the rest of the header is not searched again: `commentEnds` then holds
+        // the comments that do close after it, and no later quote can close either. So the scan stays linear.
+        var commentEnds: [Int: Int]?
+        var quoteIsUnclosed = false
         var i = 0
         while i < bytes.count {
             let c = bytes[i]
@@ -90,34 +94,53 @@ enum DirectDraftReply {
                 guard c == 60 || c == 62 else { i += 1; continue }
                 start = nil
                 let id = c == 62 ? String(decoding: bytes[open..<i], as: UTF8.self) : ""
-                guard isMessageID(id, on: "References: <>") else { i = open; continue }
+                guard isMessageID(id, on: anyLength ? nil : "References: <>") else { i = open; continue }
                 found.append(id)
             } else if c == 60 {
                 start = i + 1
-            } else if c == 40 || c == 34, !unclosed.contains(c) {
-                if let end = endOfSkipped(bytes, from: i) { i = end; continue }
-                unclosed.insert(c)
+            } else if c == 40 {
+                if let ends = commentEnds {
+                    if let end = ends[i] { i = end; continue }
+                } else {
+                    let (end, inner) = commentEnd(bytes, from: i)
+                    if let end { i = end; continue }
+                    commentEnds = inner
+                }
+            } else if c == 34, !quoteIsUnclosed {
+                if let end = quoteEnd(bytes, from: i) { i = end; continue }
+                quoteIsUnclosed = true
             }
             i += 1
         }
         return found
     }
 
-    /// Just past the comment or quoted string that opens at `from`, or nil when it has no end.
-    private static func endOfSkipped(_ bytes: [UInt8], from: Int) -> Int? {
-        let quoted = bytes[from] == 34
-        var depth = 1
-        var i = from + 1
+    /// Just past the comment that opens at `from`; when it has no end, the ends of the comments inside it.
+    private static func commentEnd(_ bytes: [UInt8], from: Int) -> (end: Int?, inner: [Int: Int]) {
+        var open: [Int] = []
+        var ends: [Int: Int] = [:]
+        var i = from
         while i < bytes.count {
             switch bytes[i] {
             case 92: i += 1   // the next character is escaped
-            case 34 where quoted: return i + 1
-            case 40 where !quoted: depth += 1
-            case 41 where !quoted:
-                depth -= 1
-                if depth == 0 { return i + 1 }
+            case 40: open.append(i)
+            case 41:
+                guard let start = open.popLast() else { break }
+                if open.isEmpty { return (i + 1, [:]) }
+                ends[start] = i + 1
             default: break
             }
+            i += 1
+        }
+        return (nil, ends)
+    }
+
+    /// Just past the quoted string that opens at `from`, or nil when it has no end.
+    private static func quoteEnd(_ bytes: [UInt8], from: Int) -> Int? {
+        var i = from + 1
+        while i < bytes.count {
+            if bytes[i] == 92 { i += 2; continue }
+            if bytes[i] == 34 { return i + 1 }
             i += 1
         }
         return nil
@@ -185,7 +208,7 @@ enum DirectDraftReply {
     static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
         guard let end = IMAPMIMEDraftBody.endOfBody(rendered.html) else {
             throw Unusable(reason: "the quote cannot be placed after the HTML body and outside it: at its end an element, a comment or "
-                + "a tag is still open, elements overlap, or it holds svg or math; close them in order, or pass include_original: false")
+                + "a tag is still open, elements overlap, or it holds svg, math or frameset; close them in order, or pass include_original: false")
         }
         let lines = lineEnds(quote.text).components(separatedBy: "\n")
         let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
@@ -221,7 +244,7 @@ enum DirectDraftReply {
                 continue
             }
             // The index row and the file must name the same message.
-            guard ids(content.messageId) == [request.parentID] else { otherID = true; continue }
+            guard ids(content.messageId, anyLength: true) == [request.parentID] else { otherID = true; continue }
             if request.includeOriginal, content.fromPartialEmlx { partial = true; continue }
             return Original(
                 rowId: row.rowId,

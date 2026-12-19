@@ -77,6 +77,8 @@ struct DirectDraftPath {
     let reader: EnvelopeIndexReader?
     var enabled: Bool = DirectDraft.isEnabled
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
+    /// A test makes the writer fail here (#478).
+    var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
     /// #484: the rest of what the gates read from the host, so a test store does
@@ -173,6 +175,7 @@ struct DirectDraftPath {
         var timingCode: String? {
             switch self {
             case .notAttempted(nil): return nil
+            case .notAttempted(.insert(_, reversed: false)?): return "write_not_reversed"
             case .notAttempted(let gate?): return "not_attempted:\(gate.code)"
             case .created(_, let pending): return pending ? "created:upload_pending" : "created"
             case .fellBack: return "fell_back:trigger"
@@ -181,8 +184,8 @@ struct DirectDraftPath {
     }
 
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
-    /// attempt (when enabled) and, unless it created the draft, the GUI path for a plain call
-    /// that is not a reply (a markdown or html call, #477, and a reply, #478, fail instead),
+    /// attempt (when enabled) and, unless it created the draft or left part of a write behind, the GUI
+    /// path for a plain call that is not a reply (a markdown or html call, #477, and a reply, #478, fail instead),
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
     static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain, isReply: Bool = false,
                             direct: () async -> Outcome,
@@ -381,6 +384,7 @@ struct DirectDraftPath {
         let writer: DraftStoreWriter
         do { writer = try DraftStoreWriter(databasePath: databasePath) }
         catch { return .notAttempted(.writerOpen("\(error)")) }
+        prepareWriter(writer)
         let drift = writer.schemaDrift(forReply: reply != nil)
         guard drift.isEmpty else { return .notAttempted(.schemaDrift(drift)) }
         timer.mark("writer_opened")
@@ -421,6 +425,7 @@ struct DirectDraftPath {
             flags: DirectDraft.draftFlags, date: now)
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
+        catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
         catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
         catch { return .notAttempted(.insert("\(error)")) }
         timer.mark("inserted")
