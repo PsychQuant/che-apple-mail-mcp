@@ -79,6 +79,8 @@ struct DirectDraftPath {
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
     /// #479: refused for attachments on top of the shared list.
     var refusedAttachmentDirectories = DirectDraftAttachment.refusedDirectories
+    /// A test changes a file here, after the list was accepted (#479).
+    var attachmentsAccepted: @Sendable () -> Void = {}
     /// A test makes the writer fail here (#478).
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
@@ -178,6 +180,9 @@ struct DirectDraftPath {
         case created(String, pending: Bool)
         /// Written, then rolled back before Mail had it; the GUI path should run.
         case fellBack(String)
+        /// As `fellBack`, but an attachment is no longer the file that was written (#479): the GUI path
+        /// would open its path again, so it is not taken.
+        case fellBackWithChangedAttachment(String, changed: String)
 
         /// The `outcome` column of this attempt's `direct` timing rows (#475);
         /// nil when the attempt did not run at all.
@@ -187,7 +192,7 @@ struct DirectDraftPath {
             case .notAttempted(.insert(_, reversed: false)?): return "write_not_reversed"
             case .notAttempted(let gate?): return "not_attempted:\(gate.code)"
             case .created(_, let pending): return pending ? "created:upload_pending" : "created"
-            case .fellBack: return "fell_back:trigger"
+            case .fellBack, .fellBackWithChangedAttachment: return "fell_back:trigger"
             }
         }
     }
@@ -208,6 +213,8 @@ struct DirectDraftPath {
                 case .notAttempted(let gate):
                     if let gate { refusal = DirectOnlyRefusal(gate) }
                     note = gate.map { fallbackNote($0.reason) } ?? ""
+                case .fellBackWithChangedAttachment(let why, let changed):
+                    refusal = .reversedAndAttachmentChanged(why, changed)
                 case .fellBack(let why):
                     refusal = .reversedAfterUploadRequest(why)
                     note = fallbackNote(why)
@@ -250,6 +257,7 @@ struct DirectDraftPath {
         case rolledBackBeforeUploadRequest(Gate)
         case notFullyReversed(Gate)
         case reversedAfterUploadRequest(String)
+        case reversedAndAttachmentChanged(String, String)
 
         init(_ gate: Gate) {
             guard case .insert(_, let reversed) = gate else { self = .notWritten(gate); return }
@@ -258,7 +266,7 @@ struct DirectDraftPath {
 
         var mayTakeTheGUIPath: Bool {
             switch self {
-            case .notFullyReversed, .notWritten(.attachmentChanged): return false
+            case .notFullyReversed, .notWritten(.attachmentChanged), .reversedAndAttachmentChanged: return false
             default: return true
             }
         }
@@ -292,6 +300,10 @@ struct DirectDraftPath {
             case .notFullyReversed(let gate):
                 return "\(isReply || rich != nil ? path : "create_draft tried the experimental direct write (\(DirectDraft.envKey)=1)"): "
                     + "\(gate.reason). No other path was tried and no upload was requested; check the Drafts mailbox before retrying."
+            case .reversedAndAttachmentChanged(let why, let changed):
+                return "create_draft failed after the draft was written: \(why). The local write was reversed; an upload Mail may already "
+                    + "have begun is not ruled out (#475), so check the Drafts mailbox before retrying in any way. \(changed), so no other "
+                    + "path was tried: it may name another file by now."
             case .reversedAfterUploadRequest(let why):
                 return "\(path), and this call failed after the draft was written: \(why). The local write was reversed; "
                     + "an upload Mail may already have begun is not ruled out (#475), so check the Drafts mailbox before "
@@ -312,10 +324,21 @@ struct DirectDraftPath {
         timer.mark("enter")
         var original: DirectDraftReply.Original?
         var written = (files: 0, octets: 0)
+        var accepted: [IMAPMIMEDraftAttachment] = []
         let outcome = await attemptSteps(to: to, subject: subject, body: body, cc: cc, bcc: bcc,
                                          attachments: attachments, format: format, fromAddress: fromAddress,
-                                         signature: signature, reply: reply, original: &original, written: &written, timer: timer)
+                                         signature: signature, reply: reply, original: &original, written: &written, accepted: &accepted, timer: timer)
         timer.finish(outcome)
+        // #479: one more look before a call goes on to the GUI path, which opens the paths again.
+        if let file = accepted.first(where: { !$0.isUnchanged }) {
+            let changed = "'\(file.filename)' changed after it was checked"
+            switch outcome {
+            case .notAttempted(.attachmentChanged), .notAttempted(.insert(_, reversed: false)), .notAttempted(nil), .created: break
+            case .notAttempted(let gate?): return .notAttempted(.attachmentChanged("\(gate.reason); \(changed)"))
+            case .fellBack(let why): return .fellBackWithChangedAttachment(why, changed: changed)
+            case .fellBackWithChangedAttachment: break
+            }
+        }
         // The direct write inserted no signature; say so, as the GUI path's
         // receipt does (#322 verify).
         if case .created(let result, let pending) = outcome {
@@ -332,7 +355,7 @@ struct DirectDraftPath {
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
                               signature: ComposeSignatureSelection, reply: DirectDraftReply.Request?,
                               original: inout DirectDraftReply.Original?, written: inout (files: Int, octets: Int),
-                              timer: DirectDraftTimer) async -> Outcome {
+                              accepted: inout [IMAPMIMEDraftAttachment], timer: DirectDraftTimer) async -> Outcome {
         // #477: a rich body is rendered once, here; condition 1 is whether it rendered.
         var richRendering: DirectDraft.RenderedBody?
         var renderFailure: String?
@@ -345,7 +368,7 @@ struct DirectDraftPath {
         var files: [IMAPMIMEDraftAttachment] = []
         var attachmentFailure: String?
         if enabled, let paths = attachments, !paths.isEmpty, renderFailure == nil {
-            do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories, localVolumesOnly: true) }
+            do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories, localVolumesOnly: true); accepted = files; attachmentsAccepted() }
             catch MailError.invalidParameter(let why) { attachmentFailure = why }
             catch { attachmentFailure = error.localizedDescription }
             if attachmentFailure == nil, let richRendering {
