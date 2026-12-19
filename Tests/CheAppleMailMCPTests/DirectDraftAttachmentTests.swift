@@ -136,14 +136,22 @@ final class DirectDraftAttachmentTests: XCTestCase {
     }
 
     // spec-example: message-composition / Markdown and HTML bodies with an attachment
-    func testMarkdownAndHTMLBodiesWithAnAttachment() throws {
+    func testMarkdownAndHTMLBodiesWithAnAttachment() async throws {
+        let path = try file("申請書.pdf", allOctets, in: directory())
         for (body, format) in [("**Yes**", BodyFormat.markdown), ("<html><body><p>Yes</p></body></html>", .html)] {
-            let files = [attachment("a.pdf")]
-            let rendered = try DirectDraftAttachment.addReferences(to: DirectDraft.renderBody(body, format: format), files: files, quote: nil, format: format)
-            XCTAssertEqual(rendered.plain, "Yes")
-            let yes = try XCTUnwrap(rendered.html.range(of: "Yes")), end = try XCTUnwrap(rendered.html.range(of: "</body>"))
-            let reference = try XCTUnwrap(rendered.html.range(of: "data=\"cid:\(files[0].contentID)\""))
-            XCTAssertTrue(yes.upperBound < reference.lowerBound && reference.upperBound < end.lowerBound, rendered.html)
+            let (_, refused, outcomes) = try await create([path], body: body, format: format)
+            XCTAssertNil(refused)
+            XCTAssertEqual(outcomes, ["created"])
+            let row = try saved(), first = try XCTUnwrap(row.emlx.firstIndex(of: 10))
+            let all = try parts(Data(row.emlx[(first + 1)...].prefix(row.size)))
+            XCTAssertEqual(all.map(\.contentType), ["text/plain", "text/html", "application/pdf"])
+            XCTAssertEqual(String(decoding: all[0].decodedData, as: UTF8.self).trimmingCharacters(in: .newlines), "Yes")
+            XCTAssertEqual(all[2].decodedData, allOctets)
+            let html = String(decoding: all[1].decodedData, as: UTF8.self)
+            let id = try XCTUnwrap(all[2].headers["content-id"]).trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+            let yes = try XCTUnwrap(html.range(of: "Yes")), end = try XCTUnwrap(html.range(of: "</body>"))
+            let reference = try XCTUnwrap(html.range(of: "data=\"cid:\(id)\""))
+            XCTAssertTrue(yes.upperBound < reference.lowerBound && reference.upperBound < end.lowerBound, html)
         }
     }
 
@@ -257,9 +265,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "create_draft" })
         let text = try XCTUnwrap(tool.description)
         let start = try XCTUnwrap(text.range(of: "The opt-in direct write also writes attachments")).lowerBound
-        let caveat = text[start...].prefix(1_700)
+        let caveat = text[start...].prefix(1_900)
         for part in ["#479", "#480", "10 MiB", "15 MiB", "NOT YET RUN AGAINST A REAL MAIL STORE", "without a restart", "editable",
-                     "draft=1", "headers", "integrity check", "sending it from Mail", "copy of each file", "strict form"] {
+                     "draft=1", "headers", "quote wrapper", "integrity check", "sending it from Mail", "copy of each file", "strict form"] {
             XCTAssertTrue(caveat.contains(part), "missing \(part): \(caveat)")
         }
         let dir = try directory()
@@ -327,13 +335,17 @@ final class DirectDraftAttachmentTests: XCTestCase {
         try FileManager.default.createDirectory(at: denied, withIntermediateDirectories: false)
         let secret = try file("s.txt", x, in: denied)
         _ = try file("big.bin", Data(count: 10 * 1_048_576 + 1), in: denied)
+        try FileManager.default.createDirectory(at: denied.appendingPathComponent("sub"), withIntermediateDirectories: false)
         let before = try snapshot(), files = store.emlxFiles()
         let cases: [(name: String, paths: [String], says: String)] = [
-            ("relative", ["good.txt"], "absolute"), ("missing", [dir.path + "/none.txt"], "none.txt' not found"), ("directory", [dir.path], "not a regular file (directory)"),
+            ("relative", [good, "good.txt"], "attachment 2 has no absolute path"), ("missing", [dir.path + "/none.txt"], "none.txt' not found"), ("directory", [dir.path], "not a regular file (directory)"),
             ("symbolic link", [dir.path + "/link.txt"], "'link.txt' is reached through a symbolic link"), ("hard link", [hard], "'hard.txt' has more than one hard link"),
             ("too big", [big], "'big.bin' is larger than 10 MiB"), ("together too big", eight, "larger than 15 MiB together"),
             ("refused directory", [good, secret], "sensitive directory"), ("refused directory, other case", [denied.path.replacingOccurrences(of: "denied", with: "DENIED") + "/s.txt"], "sensitive directory"),
             ("too big under a refused directory", [denied.path + "/big.bin"], "sensitive directory"),
+            ("missing under a refused directory", [denied.path + "/none.txt"], "sensitive directory"),
+            ("directory under a refused directory", [denied.path + "/sub"], "sensitive directory"),
+            ("missing, then one under a refused directory", [dir.path + "/none.txt", denied.path + "/none.txt"], "sensitive directory"),
             ("51 paths", Array(repeating: good, count: 51), "at most 50"), ("a name with a colon", [dir.path + "/a:b"], "colon"),
         ]
         for c in cases {
@@ -342,7 +354,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
             XCTAssertTrue(refused?.contains(c.says) == true, "\(c.name): \(refused ?? "accepted")")
             XCTAssertTrue(refused?.contains("attachment") == true && refused?.contains("IMAP attachment") == false, refused ?? "")
             XCTAssertEqual(outcomes, ["not_attempted:attachments"], c.name)
-            if c.name.hasPrefix("too big under") { XCTAssertFalse(refused?.contains("MiB") == true, refused ?? "") }
+            if c.name.contains("under a refused") { for told in ["MiB", "not found", "not a regular"] { XCTAssertFalse(refused?.contains(told) == true, refused ?? "") } }
         }
         XCTAssertEqual(try snapshot(), before)
         XCTAssertEqual(store.emlxFiles(), files)
@@ -377,22 +389,60 @@ final class DirectDraftAttachmentTests: XCTestCase {
 
     // spec-example: message-composition / a refused directory that takes the place of a checked one
     func testARefusedDirectoryThatTakesThePlaceOfACheckedOne() async throws {
-        let dir = try directory(), inner = dir.appendingPathComponent("inner")
+        let dir = try directory(), inner = dir.appendingPathComponent("inner"), refused = dir.path + "/refused"
         try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: false)
         let path = try file("a.txt", Data("hello".utf8), in: inner)
-        var checked = try await IMAPMIMEDraftAttachment.validate([path])[0]
+        let checked = try await IMAPMIMEDraftAttachment.validate([path], alsoRefusing: [refused])[0]
         XCTAssertEqual(try checked.read(), Data("hello".utf8))
-        // The check has passed; by the time of the read the directory is a refused one, found by its identity.
-        checked.refusedRoots.append(inner.path.replacingOccurrences(of: "inner", with: "INNER"))
-        XCTAssertThrowsError(try checked.read())
-        checked.refusedRoots = [dir.path]
-        XCTAssertThrowsError(try checked.read(), "any directory on the way counts")
-        checked.refusedRoots = []
+        // The refused name now means the directory of the file. The file itself, its path and its times are as before.
+        try FileManager.default.createSymbolicLink(atPath: refused, withDestinationPath: inner.path)
+        XCTAssertTrue(checked.isUnchanged)
+        XCTAssertThrowsError(try checked.read()) { XCTAssertTrue("\($0)".contains("a.txt"), "\($0)") }
+        try FileManager.default.removeItem(atPath: refused)
         XCTAssertEqual(try checked.read(), Data("hello".utf8))
         // A link in place of a directory on the way.
         try FileManager.default.moveItem(atPath: inner.path, toPath: dir.path + "/moved")
         try FileManager.default.createSymbolicLink(atPath: inner.path, withDestinationPath: dir.path + "/moved")
+        XCTAssertFalse(checked.isUnchanged)
         XCTAssertThrowsError(try checked.read())
+    }
+
+    func testTheVolumeIsCheckedOnTheDescriptor() async throws {
+        let path = try file("a.txt", Data("hello".utf8), in: directory())
+        let checked = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true)[0]
+        XCTAssertEqual(try checked.read(), Data("hello".utf8))
+        XCTAssertThrowsError(try checked.read(isLocal: { _ in false }))
+        let anyVolume = try await IMAPMIMEDraftAttachment.validate([path])[0]
+        XCTAssertNoThrow(try anyVolume.read(isLocal: { _ in false }), "the IMAP path has no such rule")
+    }
+
+    // spec-example: message-composition / a file that changes before the GUI path
+    func testAFileThatChangesBeforeTheGUIPath() async throws {
+        for changes in [false, true] {
+            for (name, bcc, version, fails) in [("bcc", ["b@example.invalid"], 27, false), ("gate", nil, 26, false), ("upload", nil, 27, true)] as [(String, [String]?, Int, Bool)] {
+                let path = try file("a.txt", Data("hello".utf8), in: directory())
+                let replace: @Sendable () -> Void = { if changes { try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic) } }
+                let before = try snapshot()
+                var calls = 0
+                let mail = FakeDirectDraftMail { _ in
+                    XCTAssertTrue(fails, name)
+                    replace()
+                    throw MailError.scriptFailed(message: "fixture", code: -1)
+                }
+                let (text, refused, _) = try await create([path], mail: mail, bcc: bcc, gui: { calls += 1; return "GUI" }) { direct in
+                    direct.macOSMajorVersion = version
+                    if !fails { direct.attachmentsAccepted = replace }
+                }
+                XCTAssertEqual(calls, changes ? 0 : 1, "\(name), changes \(changes)")
+                XCTAssertEqual(text == nil, changes, name)
+                if changes {
+                    XCTAssertTrue(refused?.contains("'a.txt' changed") == true, "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("check the Drafts mailbox"), fails, "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("Nothing was written"), !fails, "\(name): \(refused ?? "")")
+                }
+                XCTAssertEqual(try snapshot(), before, name)
+            }
+        }
     }
 
     // spec-example: message-composition / an html body without a place for the references

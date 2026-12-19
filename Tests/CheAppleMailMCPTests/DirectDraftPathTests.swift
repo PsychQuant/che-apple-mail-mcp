@@ -397,7 +397,7 @@ final class DirectDraftPathTests: XCTestCase {
         XCTAssertLessThan(account.upperBound, gate.lowerBound)
         XCTAssertLessThan(gate.upperBound, reader.lowerBound)
         let attempt = try XCTUnwrap(source.range(of: "func attempt(to:"))
-        let attemptBody = source[attempt.lowerBound...].prefix(1500)
+        let attemptBody = source[attempt.lowerBound...].prefix(3000)
         XCTAssertTrue(attemptBody.contains("return .created(Self.withSignatureDisclosure(text, signature), pending: pending)"))
     }
 
