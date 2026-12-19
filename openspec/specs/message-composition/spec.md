@@ -605,7 +605,7 @@ No executable check: the change to reason 5 names the direct write as a second p
 
 #### Scenario: Missing Accessibility fails and names the zero-TCC alternative
 
-- **WHEN** `create_draft` is invoked while Accessibility is not granted and the direct-write path does not create the draft
+- **WHEN** `create_draft` is invoked while Accessibility is not granted, the direct-write path does not create the draft and the call goes on to the GUI path
 - **THEN** the tool SHALL fail naming Accessibility as the reason
 - **AND** the error SHALL name `open_mailto` as an alternative that requires no TCC grant, noting that it cannot carry attachments
 - **AND** the GUI path SHALL create no draft; when the direct write had asked for an upload before, the error SHALL also say that an upload Mail may already have begun is not ruled out
@@ -826,7 +826,7 @@ A call with `format` `markdown` or `html`, and a call with `reply_to_message_id`
 - The write failed and was rolled back: the error SHALL say that the direct write did not create the draft, that its write was rolled back, and that no upload was requested.
 - The write failed and could not be fully reversed (the rollback failed, or the draft's `.emlx` file is still there or could not be confirmed gone): the error SHALL say so and that no upload was requested, SHALL tell the caller to check the Drafts mailbox before retrying, and SHALL NOT say that the write was rolled back.
 - The upload request failed and the write was reversed: the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), SHALL tell the caller to check the Drafts mailbox before retrying in any way, and SHALL NOT say, in any wording, that no draft was created or that nothing was written. 
-A `plain` call that is not a reply and stops because an attachment changed SHALL get the statement of the stage it had reached, as above, and SHALL be told which attachment changed and that no other path was tried; only a call that had not yet asked for an upload SHALL be told to call again.
+A `plain` call that is not a reply and stops because an attachment changed SHALL get the statement of the stage it had reached, as above, and SHALL be told which attachment changed and that no other path was tried; only a call that had not yet asked for an upload SHALL be told to call again. When a call goes on to the GUI path after an upload request and the GUI path fails, whatever the error, that error SHALL be given together with the statements of the last stage: the write was reversed, an upload may already have begun, and the Drafts mailbox is to be checked.
 
 When the reason is condition 1 (the body cannot be rendered), the error SHALL give the renderer's own reason (for a body over the limit, the limit in octets) and SHALL say that `transport: "imap"` uses the same renderer, so the body must be corrected to keep its format. The timing code of condition 1 stays `format`.
 
@@ -1885,8 +1885,8 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 
 ##### Example: a file name that the GUI path refuses after an upload request
 - **GIVEN** a `plain` call with one file named `申請書.pdf`, whose upload request fails and whose write is reversed, and the same call stopped at the version gate
-- **WHEN** the GUI path refuses the name
-- **THEN** both errors give that reason; the first also says that an upload Mail may already have begun is not ruled out and to check the Drafts mailbox, and the second does not
+- **WHEN** the GUI path refuses the name, or a script of it fails
+- **THEN** the errors give that reason; the first also says that an upload Mail may already have begun is not ruled out and to check the Drafts mailbox, and the second does not
 
 ##### Example: a file that changes before the GUI path
 - **GIVEN** an accepted list, a file of it that is replaced afterwards, and, in turn, a Bcc recipient, a failed pre-write gate, a write that fails and is rolled back, and an upload request that fails after the bytes were read
