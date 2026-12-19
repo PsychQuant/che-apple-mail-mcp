@@ -1,0 +1,237 @@
+import XCTest
+import SQLite3
+@testable import CheAppleMailMCP
+@testable import MailSQLite
+
+/// #478 — a reply through the real `attemptSteps`, the real writer and the real local reader, on a
+/// synthetic store that also holds the original. Only Mail is a stand-in.
+final class DirectDraftReplyOutcomeTests: XCTestCase {
+
+    private static let other = "99999999-2222-4333-8444-555555555555"
+    private var store: FixtureDraftStore!
+    private var originalOverride: String?
+
+    override func setUpWithError() throws {
+        store = try FixtureDraftStore()
+        originalOverride = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = store.mailRoot.path
+        try store.exec("""
+            CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator);
+            INSERT INTO mailboxes (ROWID, url) VALUES (2, 'imap://\(FixtureDraftStore.account)/INBOX');
+            INSERT INTO mailboxes (ROWID, url) VALUES (3, 'imap://\(Self.other)/INBOX');
+            INSERT INTO subjects (ROWID, subject) VALUES (500, 'Plan');
+            INSERT INTO conversations (conversation_id, flags) VALUES (700, 0);
+            """)
+    }
+
+    override func tearDown() {
+        EnvelopeIndexReader.mailStoragePathOverride = originalOverride
+        store?.remove()
+        store = nil
+        super.tearDown()
+    }
+
+    /// Puts a received message in the store: an index row and its file.
+    private func addOriginal(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, deleted: Int = 0,
+                             headers: String = "", body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8",
+                             partial: Bool = false, file: Bool = true) throws {
+        try store.exec("""
+            INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent, conversation_id, root_status)
+                VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), 1797661620, 700, 1);
+            INSERT INTO conversation_id_message_id VALUES (700, \(DirectDraft.messageIdHash(id)), 1797661620);
+            """)
+        guard file else { return }
+        let account = mailbox == 3 ? Self.other : FixtureDraftStore.account
+        let dir = store.mailRoot.appendingPathComponent("\(account)/INBOX.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let mime = "From: Ann Lee <ann@example.invalid>\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: <\(fileId ?? id)>\n"
+            + headers + "Content-Type: \(contentType)\n\n" + body
+        try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date())
+            .write(to: dir.appendingPathComponent("\(row)\(partial ? ".partial" : "").emlx"))
+    }
+
+    private func run(_ mail: FakeDirectDraftMail, body: String = "My answer", format: BodyFormat = .plain, bcc: [String]? = nil,
+                     includeOriginal: Bool = true) async throws -> (text: String, rows: [TimingRow]) {
+        let csv = csvPath()
+        let text = try await call(mail, csv: csv, body: body, format: format, bcc: bcc, includeOriginal: includeOriginal)
+        return (text, try TimingRow.read(csv))
+    }
+
+    private func csvPath() -> String { store.root.appendingPathComponent("timing-\(UUID().uuidString).csv").path }
+
+    private func call(_ mail: FakeDirectDraftMail, csv: String, body: String = "My answer", format: BodyFormat = .plain,
+                      bcc: [String]? = nil, includeOriginal: Bool = true) async throws -> String {
+        var path = DirectDraftPath(
+            controller: mail,
+            reader: try EnvelopeIndexReader(databasePath: store.databasePath,
+                                            accountMapping: [FixtureDraftStore.account: FixtureDraftStore.sender]),
+            enabled: true, databasePath: store.databasePath, mailInfoPlist: store.mailInfoPlist.path)
+        path.macOSMajorVersion = 27
+        path.accountUUIDs = { _ in [FixtureDraftStore.account] }
+        path.accountSignatureIDs = { _ in [] }
+        path.prefersTraditionalChinese = { false }
+        let ready = path
+        return try await DirectDraftPath.createDraft(
+            csvPath: csv, directEnabled: true, format: format, isReply: true,
+            direct: {
+                await ready.attempt(to: ["ann@example.invalid"], subject: "Re: Plan", body: body, cc: nil, bcc: bcc, attachments: nil,
+                                    format: format, fromAddress: FixtureDraftStore.sender,
+                                    reply: .init(parentID: "p@x", includeOriginal: includeOriginal))
+            },
+            gui: { XCTFail("a reply never takes the GUI path"); return "GUI" })
+    }
+
+    private func uploading() -> FakeDirectDraftMail { FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) } }
+
+    /// The source of the one draft the call wrote.
+    private func savedDraft(since before: [String]) throws -> String {
+        let new = store.emlxFiles().filter { !before.contains($0) }
+        XCTAssertEqual(new.count, 1)
+        return String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(try XCTUnwrap(new.first))), as: UTF8.self)
+    }
+
+    private func counts() throws -> [String: Int] {
+        var counts = try store.rowCounts()
+        counts["message_references"] = try store.count("message_references")
+        return counts
+    }
+
+    // spec-example: message-composition / rows of a reply in a one-message thread
+    // spec-example: message-composition / the supplied body of a reply stands outside the quote
+    func testRowsOfAReplyInAOneMessageThread() async throws {
+        try addOriginal(10)
+        let before = store.emlxFiles()
+        let (text, rows) = try await run(uploading())
+        XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
+        XCTAssertTrue(text.contains("message 10"), text)
+        XCTAssertTrue(text.contains("quoted"), text)
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["created"])
+        let draft = "ROWID = (SELECT max(ROWID) FROM messages)"
+        XCTAssertEqual(try store.count("messages", where: "\(draft) AND root_status = 0 AND subject = 500 AND subject_prefix = 'Re: ' AND conversation_id <> 700 AND conversation_id > 0"), 1)
+        XCTAssertEqual(try store.count("message_references"), 1)
+        XCTAssertEqual(try store.count("message_references", where:
+            "message = (SELECT max(ROWID) FROM messages) AND reference = \(DirectDraft.messageIdHash("p@x")) AND is_originator = 1"), 1)
+        XCTAssertEqual(try store.count("conversation_id_message_id", where: "conversation_id = 700"), 1, "the original's conversation is as it was")
+
+        let source = try savedDraft(since: before)
+        XCTAssertTrue(source.contains("\nIn-Reply-To: <p@x>\nReferences: <p@x>\n"), source)
+        XCTAssertTrue(source.contains("On ") && source.contains("Ann Lee wrote:"), source)
+        XCTAssertEqual(source.components(separatedBy: "<blockquote type=\"cite\">").count - 1, 1)
+        let answer = try XCTUnwrap(source.range(of: "My answer")), cite = try XCTUnwrap(source.range(of: "<blockquote type=\"cite\">"))
+        let question = try XCTUnwrap(source.range(of: "Their question"))
+        XCTAssertLessThan(answer.upperBound, cite.lowerBound)
+        XCTAssertLessThan(cite.upperBound, question.lowerBound)
+    }
+
+    func testTheChainOfTheOriginalReachesTheHeadersAndTheRows() async throws {
+        try addOriginal(10, headers: "References: <a@x>\n <b@x>\nIn-Reply-To: <b@x>\n")
+        let before = store.emlxFiles()
+        _ = try await run(uploading())
+        XCTAssertTrue(try savedDraft(since: before).contains("\nReferences: <a@x> <b@x> <p@x>\n"))
+        for (id, originator) in [("a@x", 1), ("b@x", 0), ("p@x", 0)] {
+            XCTAssertEqual(try store.count("message_references", where: "reference = \(DirectDraft.messageIdHash(id)) AND is_originator = \(originator)"), 1, id)
+        }
+    }
+
+    // spec-example: message-composition / reversing a reply removes its reference rows
+    func testReversingAReplyRemovesItsReferenceRows() async throws {
+        try addOriginal(10)
+        let before = try counts(), files = store.emlxFiles()
+        let mail = FakeDirectDraftMail { _ in
+            XCTAssertEqual(try self.store.count("message_references"), 1, "written before the upload request")
+            throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1)
+        }
+        do { _ = try await run(mail); XCTFail("expected the refusal") }
+        catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("reply_to_message_id") && message.contains("check the Drafts mailbox"), message)
+        }
+        XCTAssertEqual(mail.triggers, 1)
+        XCTAssertEqual(try counts(), before)
+        XCTAssertEqual(store.emlxFiles(), files)
+        XCTAssertEqual(try store.count("conversation_id_message_id", where: "conversation_id = 700"), 1)
+    }
+
+    // spec-example: message-composition / include_original false quotes nothing
+    func testIncludeOriginalFalseQuotesNothing() async throws {
+        try addOriginal(10, partial: true)
+        let before = store.emlxFiles()
+        let (text, _) = try await run(uploading(), includeOriginal: false)
+        XCTAssertTrue(text.contains("not quoted"), text)
+        let source = try savedDraft(since: before)
+        XCTAssertTrue(source.contains("In-Reply-To: <p@x>"))
+        XCTAssertFalse(source.contains("blockquote") || source.contains("AppleOriginalContents") || source.contains("Their question"), source)
+    }
+
+    /// Refused with no row, no file, no upload request and no GUI call.
+    private func refusal(_ name: String, includeOriginal: Bool = true, line: UInt = #line) async throws -> (String, [TimingRow]) {
+        let before = try counts(), files = store.emlxFiles(), csv = csvPath()
+        let mail = FakeDirectDraftMail { _ in XCTFail("\(name): no upload may be requested") }
+        var message: String?
+        do { _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) }
+        catch MailError.invalidParameter(let text) { message = text }
+        XCTAssertEqual(mail.triggers, 0, name, line: line)
+        XCTAssertEqual(try counts(), before, name, line: line)
+        XCTAssertEqual(store.emlxFiles(), files, name, line: line)
+        return (try XCTUnwrap(message, name, line: line), try TimingRow.read(csv))
+    }
+
+    // spec-example: message-composition / unusable originals
+    func testUnusableOriginals() async throws {
+        let notFound = "no local message has this Message-ID"
+        let cases: [(name: String, says: [String], add: () throws -> Void)] = [
+            ("missing", [notFound], {}),
+            ("deleted", [notFound], { try self.addOriginal(10, deleted: 1) }),
+            ("partial", ["only partly downloaded", "include_original: false"], { try self.addOriginal(10, partial: true) }),
+            ("no file", ["missing or unreadable"], { try self.addOriginal(10, file: false) }),
+            ("another id in the file", ["missing or unreadable"], { try self.addOriginal(10, fileId: "q@x") }),
+            ("no text", ["no text to quote", "include_original: false"], {
+                try self.addOriginal(10, body: "<img src=\"x\">", contentType: "text/html") }),
+            ("too long", ["5000000", "include_original: false"], {
+                try self.addOriginal(10, body: String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)) }),
+        ]
+        for c in cases {
+            try c.add()
+            let (message, rows) = try await refusal(c.name)
+            for part in c.says + ["reply_to_message_id"] { XCTAssertTrue(message.contains(part), "\(c.name): \(message)") }
+            XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"], c.name)
+            try store.exec("DELETE FROM messages WHERE ROWID = 10; DELETE FROM conversation_id_message_id;")
+            try? FileManager.default.removeItem(at: store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox"))
+        }
+    }
+
+    // spec-example: compose-timing / a reply whose original is not found records the reply_original code
+    func testAReplyWhoseOriginalIsNotFoundRecordsTheReplyOriginalCode() async throws {
+        let (_, rows) = try await refusal("missing")
+        XCTAssertEqual(rows.direct.map { $0.label }, ["enter", "eligibility", "version_gate", "drafts_resolved", "writer_opened", "returned"])
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"])
+    }
+
+    // spec-example: message-composition / the account of from_address is preferred
+    func testTheAccountOfFromAddressIsPreferred() async throws {
+        try addOriginal(10, mailbox: 3, body: "other account\n")
+        try addOriginal(20, partial: true)
+        try addOriginal(30, body: "this account\n")
+        let before = store.emlxFiles()
+        let (text, _) = try await run(uploading())
+        XCTAssertTrue(text.contains("message 30"), text)
+        let source = try savedDraft(since: before)
+        XCTAssertTrue(source.contains("this account") && !source.contains("other account"), source)
+    }
+
+    // spec-example: message-composition / an original in another account can be answered
+    func testAnOriginalInAnotherAccountCanBeAnswered() async throws {
+        try addOriginal(10, mailbox: 3)
+        let (text, _) = try await run(uploading())
+        XCTAssertTrue(text.hasPrefix("Draft created successfully") && text.contains("message 10"), text)
+        XCTAssertEqual(try store.count("messages", where: "ROWID = (SELECT max(ROWID) FROM messages) AND mailbox = 1"), 1)
+    }
+
+    func testAReplyNeedsTheReferencesTable() async throws {
+        try addOriginal(10)
+        try store.exec("ALTER TABLE message_references RENAME COLUMN is_originator TO other")
+        let csv = csvPath()
+        do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv); XCTFail("expected the refusal") }
+        catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("message_references"), message) }
+        XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:schema_drift"])
+    }
+}
