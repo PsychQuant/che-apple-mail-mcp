@@ -213,6 +213,25 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
     }
 
+    /// Where a composed and a decomposed name are two directories, only the configured one is allowed (#479 verify
+    /// round 13). No volume of a Mac keeps them apart, so what a path stands for is given here.
+    func testAnotherSpellingOfAnAllowedDirectoryMustBeThatDirectory() {
+        let nfc = "/x/caf\u{E9}", nfd = "/x/cafe\u{301}"
+        func isAllowed(_ path: String, _ root: String, _ ids: [String: UInt64]) -> Bool {
+            MailController.isAllowed(path, by: [root]) { asked in ids[Data(asked.utf8).base64EncodedString()].map { .init(device: 1, inode: $0) } }
+        }
+        func key(_ path: String) -> String { Data(path.utf8).base64EncodedString() }
+        let apart = [key(nfc): UInt64(1), key(nfd): 2], one = [key(nfc): UInt64(1), key(nfd): 1]
+        for slash in ["", "/"] {
+            XCTAssertTrue(isAllowed(nfd + "/a.txt", nfc + slash, [nfc + slash, nfd].reduce(into: [:]) { $0[key($1)] = 1 }), "one directory")
+            XCTAssertFalse(isAllowed(nfd + "/a.txt", nfc + slash, [key(nfc + slash): 1, key(nfd): 2]), "two directories")
+            XCTAssertFalse(isAllowed(nfd + "/a.txt", nfc + slash, [:]), "neither can be examined")
+            XCTAssertTrue(isAllowed(nfc + "/a.txt", nfc + slash, [:]), "the same octets need no look")
+        }
+        XCTAssertFalse(isAllowed("/x/other/a.txt", nfc, one))
+        XCTAssertFalse(isAllowed(nfd, nfc, apart))
+    }
+
     /// What is wrong with a file in an allowed directory is told, also when the directory is written in another
     /// letter case (#479 verify round 10).
     func testAMissingFileInAnAllowedDirectoryInAnotherCase() async throws {
@@ -309,7 +328,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                                         format: format, fromAddress: FixtureDraftStore.sender, reply: reply)
                 },
                 gui: { if let gui { return try gui() }; XCTFail("no GUI call"); return "GUI" })
-        } catch MailError.invalidParameter(let why) { refused = why } catch let error as MailError { refused = error.localizedDescription }
+        } catch MailError.invalidParameter(let why) { refused = why } catch let error as MailError { refused = error.localizedDescription } catch is CancellationError { refused = "cancelled" }
         return (text, refused, Set(try TimingRow.read(csv).direct.map { $0.outcome }))
     }
 
@@ -589,8 +608,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
     // spec-example: message-composition / a file name that the GUI path refuses after an upload request
     func testAFileNameThatTheGUIPathRefusesAfterAnUploadRequest() async throws {
         let path = try file("申請書.pdf", Data("%PDF".utf8), in: directory())
-        let errors: [(MailError, String)] = [(.invalidParameter("fixture: the attachment path is not ASCII"), "the attachment path is not ASCII"),
-                                             (.scriptFailed(message: "fixture: no window", code: -1719), "AppleScript error (-1719): fixture: no window")]
+        let errors: [(Error, String)] = [(CancellationError(), "the GUI path was cancelled"),
+                                         (MailError.invalidParameter("fixture: the attachment path is not ASCII"), "the attachment path is not ASCII"),
+                                         (MailError.scriptFailed(message: "fixture: no window", code: -1719), "AppleScript error (-1719): fixture: no window")]
         for ((error, says), requested) in errors.flatMap({ e in [(e, true), (e, false)] }) {
             let mail = FakeDirectDraftMail { _ in
                 XCTAssertTrue(requested)
@@ -600,7 +620,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                 if !requested { direct.macOSMajorVersion = 26 }
             }
             XCTAssertNil(text)
-            XCTAssertTrue(refused?.contains(says) == true, refused ?? "")
+            if requested || error is MailError { XCTAssertTrue(refused?.contains(says) == true, refused ?? "") }
             XCTAssertEqual(refused?.contains("an upload Mail may already have begun is not ruled out"), requested, refused ?? "")
             XCTAssertEqual(refused?.contains("check the Drafts mailbox"), requested, refused ?? "")
             XCTAssertEqual(outcomes, [requested ? "fell_back:trigger" : "not_attempted:version"])
