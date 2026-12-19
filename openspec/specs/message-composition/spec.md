@@ -804,7 +804,7 @@ In this requirement, a statement that the call SHALL take the GUI path applies t
 Before writing anything, the system SHALL check eligibility. The call is ineligible, and SHALL take the GUI path, when any of the following holds. This list is closed; no other condition makes a call ineligible at this stage. The conditions SHALL be checked in this order, each across all entries it concerns, and the reason reported SHALL be that of the first condition that holds:
 
 1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose rendered HTML, before Mail's document shell is added, exceeds the IMAP draft body limit; and a `markdown` or `html` body whose UTF-8 length exceeds that limit, which SHALL be refused before the body is handed to any parser (#477). A `plain` body is always rendered.
-2. `attachments` holds a file that cannot be written directly, as the closed list of Requirement: Direct-write attachments states, or the body has no place for the references to the files. A file that changed after it was checked, or could not be read in full, SHALL NOT send the call to the GUI path, whatever its format: the path may name another file by then, so the call SHALL fail and say so.
+2. `attachments` holds a file that cannot be written directly, as the closed list of Requirement: Direct-write attachments states, or the body has no place for the references to the files. When the direct write finds that a file of an accepted list changed, or cannot read it in full, the call SHALL fail in every format and say so, and SHALL NOT take the GUI path: the path may name another file by then. It SHALL look for such a change when it reads the files, and once more before any call whose list it accepted goes on to the GUI path, also after a reversed write. The GUI path then checks and opens the paths itself, at its own time, as it did before #479; what Mail opens is not bound to the file the direct write checked.
 3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
 5. A `to` or `cc` entry carries a display name that contains a control character (U+0000 to U+001F, or U+007F).
@@ -825,7 +825,7 @@ A call with `format` `markdown` or `html`, and a call with `reply_to_message_id`
 - Nothing was written (the call is ineligible, a pre-write gate fails, or the store refuses to begin the write transaction): the error SHALL say that the direct write did not create the draft and that nothing was written.
 - The write failed and was rolled back: the error SHALL say that the direct write did not create the draft, that its write was rolled back, and that no upload was requested.
 - The write failed and could not be fully reversed (the rollback failed, or the draft's `.emlx` file is still there or could not be confirmed gone): the error SHALL say so and that no upload was requested, SHALL tell the caller to check the Drafts mailbox before retrying, and SHALL NOT say that the write was rolled back.
-- The upload request failed and the write was reversed: the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), SHALL tell the caller to check the Drafts mailbox before retrying in any way, and SHALL NOT say, in any wording, that no draft was created or that nothing was written.
+- The upload request failed and the write was reversed: the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), SHALL tell the caller to check the Drafts mailbox before retrying in any way, and SHALL NOT say, in any wording, that no draft was created or that nothing was written. A `plain` call that stops here because an attachment changed SHALL get the same statements and SHALL be told that an attachment changed.
 
 When the reason is condition 1 (the body cannot be rendered), the error SHALL give the renderer's own reason (for a body over the limit, the limit in octets) and SHALL say that `transport: "imap"` uses the same renderer, so the body must be corrected to keep its format. The timing code of condition 1 stays `format`.
 
@@ -1800,7 +1800,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 ---
 ### Requirement: Direct-write attachments
 
-The direct write of Requirement: Direct-write draft path SHALL write the files named in `attachments` into the draft, whatever the script of their names. A file SHALL be written only when all of the following hold; this list is closed, and a file that fails one makes the call ineligible by condition 2 of that requirement with a reason that says why:
+The direct write of Requirement: Direct-write draft path SHALL write the files named in `attachments` into the draft, whatever the script of their names. A file SHALL be written only when all of the following hold; this list is closed, and the list of files is accepted or refused as a whole, and a file that fails one makes the call ineligible by condition 2 of that requirement with a reason that says why:
 
 1. There are at most 50 paths.
 2. The path is absolute and shorter than the system's limit, holds no control character and no line or paragraph separator (U+2028, U+2029), and its last component has 1 to 255 octets and holds no backslash, no colon, no bidirectional control, and not both `=?` and `?=`, which some readers would decode.
@@ -1809,7 +1809,7 @@ The direct write of Requirement: Direct-write draft path SHALL write the files n
 5. It passes the check that every composing tool applies to attachment paths (Requirement: Attachment paths must be regular files, with its refused and allowed directories).
 6. It does not stand in one of these directories of the user's `Library`, which macOS protects and this process may read: `Mail`, `Messages`, `Safari`, `Containers/com.apple.Safari`, `Application Support/AddressBook`, `Calendars`, `Group Containers/group.com.apple.calendar`.
 
-The paths SHALL be checked on every call against the files as they are then. The reason SHALL name the condition that failed and, where one file failed it, the file; the size of a file SHALL be reported only after conditions 5 and 6 hold for every file. The bytes SHALL be read after the pre-write gates and before the write begins, each file through one descriptor that is opened directory by directory from the root, without following a link, and that is refused when a directory on the way is one of conditions 5 and 6; when the identity, size or times of a file differ from the check, or it cannot be read in full, the call SHALL end by condition 2 with nothing written and without the GUI path. Source files SHALL NOT be changed.
+The paths SHALL be checked on every call against the files as they are then. The reason SHALL name the condition that failed and, where one file failed it, the file by its name, or by its number in the list when the path itself cannot be used. Whether a path stands under a directory of conditions 5 and 6 SHALL be decided for every path before anything else about a file is reported, its existence, kind and size included. The bytes SHALL be read after the pre-write gates and before the write begins, each file through one descriptor that is opened directory by directory from the root, without following a link, and that is refused when a directory on the way is one of conditions 5 and 6 or the descriptor is not on a volume of this computer; when the identity, size or times of a file differ from the check, or it cannot be read in full, the call SHALL end by condition 2 with nothing written and without the GUI path. Source files SHALL NOT be changed.
 
 The message SHALL have the layout Mail was observed to write for a draft with attachments (#479, live observation of 2026-12-19): `multipart/alternative` with the `text/plain` part and a `multipart/related` with `type="text/html"`, which holds the `text/html` part and then one part per file in the order given. Each file SHALL be `base64` in lines of at most 76 characters, with `Content-Disposition: attachment`, a `Content-Id` of its own, and the media type macOS knows for its extension, or `application/octet-stream` when it knows none or the type is `message/*` or `multipart/*`. A name made only of ASCII letters, digits, `.`, `_` and `-` SHALL be written as `filename=` and `name=` as it is; one that also holds spaces, `(`, `)`, `,`, `+`, `@`, `&` or `=`, and neither begins nor ends with a space, in quotes; every other name as `filename*=utf-8''` with percent-encoded octets (RFC 2231) and as `name=` with RFC 2047 encoded words. A reader SHALL decode exactly the octets of the last path component: no Unicode normalization is applied.
 
@@ -1817,7 +1817,7 @@ The `text/html` part SHALL hold, after the caller's body and, in a reply, before
 
 `messages.flags`, and the flags in the `.emlx` file, SHALL carry `0x400` when the draft has at least one attachment, whatever the number, and `messages.size` SHALL count the files. The write SHALL add no row to the `attachments` table and no file under Mail's `Attachments` directory. The tool result SHALL name the number of files written into the draft and their size in octets. A call without attachments SHALL write the message and the rows it wrote before #479.
 
-Until #480 records a live check, the `create_draft` tool description SHALL say that a draft with attachments written directly has not been run against a real Mail store; SHALL name what was not observed: that Mail lists it without a restart and opens it as an editable draft, that the server keeps it as a draft with its headers, body and files unchanged, that the store passes an integrity check, sending it from Mail, and Mail's own copy of each file, which is not written; SHALL say that an `html` body must be in the strict form to carry attachments; and SHALL name #480.
+Until #480 records a live check, the `create_draft` tool description SHALL say that a draft with attachments written directly has not been run against a real Mail store; SHALL name what was not observed: that Mail lists it without a restart and opens it as an editable draft, that the server keeps it as a draft with its headers, body and files unchanged and without a quote wrapper other than the quote of a reply, that the store passes an integrity check, sending it from Mail, and Mail's own copy of each file, which is not written; SHALL say that an `html` body must be in the strict form to carry attachments; and SHALL name #480.
 
 #### Scenario: The files are written in the observed layout
 
@@ -1860,7 +1860,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **THEN** nothing SHALL be written, and the reason SHALL be condition 2
 
 ##### Example: files that are refused
-- **GIVEN** in turn: a relative path; a missing file; a directory; a symbolic link; a file with two hard links; a file of 10 MiB and one octet; two files of 8 MiB; a file under a refused directory, named with other letter case; a file over the size limit under a refused directory; and 51 paths
+- **GIVEN** in turn: a relative path; a missing file; a directory; a symbolic link; a file with two hard links; a file of 10 MiB and one octet; two files of 8 MiB; a file under a refused directory, named with other letter case; a file over the size limit, a missing file and a directory, each under a refused directory; and 51 paths
 - **WHEN** `create_draft` runs as a `markdown` draft
 - **THEN** each call fails with a reason that names its case, the timing code is `not_attempted:attachments`, nothing is written, no upload is requested, and the GUI path is not called
 
@@ -1869,8 +1869,13 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **WHEN** a `plain` call and a `markdown` call go on
 - **THEN** each fails and says that the file changed, the timing code is `not_attempted:attachments`, nothing is written, and the GUI path is not called
 
+##### Example: a file that changes before the GUI path
+- **GIVEN** an accepted list, a file of it that is replaced afterwards, and, in turn, a Bcc recipient, a failed pre-write gate, and an upload request that fails after the bytes were read
+- **WHEN** a `plain` call goes on
+- **THEN** each call fails and says that the file changed, the GUI path is not called, and the store is as before; with the file unchanged, each takes the GUI path once
+
 ##### Example: a refused directory that takes the place of a checked one
-- **GIVEN** a file that passes the check, whose directory is refused by the time the bytes are read
+- **GIVEN** a file that passes the check, and a refused directory that did not exist then and is the directory of the file by the time the bytes are read
 - **WHEN** the file is read
 - **THEN** the read fails and no octet is returned
 
@@ -1891,8 +1896,8 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 
 ##### Example: Markdown and HTML bodies with an attachment
 - **GIVEN** `format: "markdown"` with `**Yes**`, and `format: "html"` with `<html><body><p>Yes</p></body></html>`, each with one attachment
-- **WHEN** they are written
-- **THEN** the reference stands after `Yes` and before `</body>`, and the `text/plain` part is `Yes`
+- **WHEN** the drafts are created and their message files are read
+- **THEN** the reference stands after `Yes` and before `</body>`, the `text/plain` part is `Yes`, and the file is there with the `Content-Id` the reference names
 
 #### Scenario: The result and the description say what was done and what was not observed
 
