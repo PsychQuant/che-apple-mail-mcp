@@ -213,6 +213,24 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
     }
 
+    /// An allowed directory in another spelling is asked again when the file is read (#479 verify round 15).
+    func testAnAllowedDirectoryThatIsRenamedBeforeTheRead() async throws {
+        let dir = try directory(), inner = dir.path + "/in"
+        try FileManager.default.createDirectory(atPath: inner, withIntermediateDirectories: false)
+        XCTAssertTrue(FileManager.default.createFile(atPath: inner + "/a.txt", contents: Data("x".utf8)))
+        try XCTSkipUnless(FileManager.default.fileExists(atPath: dir.path + "/IN"), "a volume that tells the cases apart")
+        setenv("MAIL_MCP_ATTACHMENT_ROOTS", inner, 1)
+        defer { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
+        let other = try await IMAPMIMEDraftAttachment.validate([dir.path + "/IN/a.txt"])[0]
+        let written = try await IMAPMIMEDraftAttachment.validate([inner + "/a.txt"])[0]
+        XCTAssertEqual(try other.read(), Data("x".utf8))
+        let rename = { XCTAssertEqual(Darwin.rename(inner, dir.path + "/In"), 0) }
+        XCTAssertThrowsError(try other.read(afterReading: rename), "after the last octet")
+        XCTAssertTrue(other.isUnchanged, "the file itself and its times are as before")
+        XCTAssertThrowsError(try other.read(), "before the file is opened")
+        XCTAssertEqual(try written.read(), Data("x".utf8), "the path is written under the allowed directory")
+    }
+
     /// Where a composed and a decomposed name are two directories, only the configured one is allowed (#479 verify
     /// round 13). No volume of a Mac keeps them apart, so what a path stands for is given here.
     func testAnotherSpellingOfAnAllowedDirectoryMustBeThatDirectory() {
@@ -291,8 +309,12 @@ final class DirectDraftAttachmentTests: XCTestCase {
 
     private var store: FixtureDraftStore!
     private var originalOverride: String?
+    private var hostAllowRoots: String?
 
     override func setUpWithError() throws {
+        // The fixtures stand in the caches directory, whatever this computer allows.
+        hostAllowRoots = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
+        unsetenv("MAIL_MCP_ATTACHMENT_ROOTS")
         store = try FixtureDraftStore()
         originalOverride = EnvelopeIndexReader.mailStoragePathOverride
         EnvelopeIndexReader.mailStoragePathOverride = store.mailRoot.path
@@ -300,6 +322,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
 
     override func tearDown() {
         EnvelopeIndexReader.mailStoragePathOverride = originalOverride
+        if let hostAllowRoots { setenv("MAIL_MCP_ATTACHMENT_ROOTS", hostAllowRoots, 1) }
         store?.remove()
         store = nil
         super.tearDown()
