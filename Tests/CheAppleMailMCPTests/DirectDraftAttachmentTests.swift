@@ -166,6 +166,53 @@ final class DirectDraftAttachmentTests: XCTestCase {
         catch { return "\(error)" }
     }
 
+    /// The early check of the allowed directories must not refuse a path that the check of every composing tool
+    /// accepts (#479 verify round 8), and a refused directory is refused in every spelling.
+    func testEverySpellingThatTheSharedCheckAccepts() async throws {
+        let dir = try directory(), nfc = "caf\u{E9}", nfd = "cafe\u{301}"
+        for name in ["in", nfc] { try FileManager.default.createDirectory(atPath: dir.path + "/" + name, withIntermediateDirectories: false) }
+        let root = dir.path + "/in", accented = dir.path + "/" + nfc
+        for path in [root + "/a.txt", root + "/\u{301}a.txt", accented + "/a.txt"] {
+            XCTAssertTrue(FileManager.default.createFile(atPath: path, contents: Data("x".utf8)), path)
+        }
+        var cases: [(name: String, root: String, path: String)] = [
+            ("as it is", root, root + "/a.txt"),
+            ("two slashes before the directory", root, dir.path + "//in/a.txt"),
+            ("two slashes before the name", root, root + "//a.txt"),
+            ("two slashes at the start", root, "/" + root + "/a.txt"),
+            ("a root that ends in a slash", root + "/", root + "/a.txt"),
+            ("a root with two slashes", dir.path + "//in", root + "/a.txt"),
+            ("the root of the volume", "/", root + "/a.txt"),
+            ("a name that starts with a combining mark", root, root + "/\u{301}a.txt"),
+            ("a composed root, a decomposed path", accented, dir.path + "/" + nfd + "/a.txt"),
+            ("a decomposed root, a composed path", dir.path + "/" + nfd, accented + "/a.txt"),
+        ]
+        if FileManager.default.fileExists(atPath: dir.path + "/IN/a.txt") {   // a volume that ignores case
+            cases.append(("another case", root, dir.path + "/IN/a.txt"))
+        }
+        let previous = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
+        defer { if let previous { setenv("MAIL_MCP_ATTACHMENT_ROOTS", previous, 1) } else { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") } }
+        for c in cases {
+            setenv("MAIL_MCP_ATTACHMENT_ROOTS", c.root, 1)
+            var shared = true
+            do { try await MailController.shared.validateAttachmentPaths([c.path]) } catch { shared = false }
+            let imap = await refusal([c.path])
+            let (text, refused, _) = try await create([c.path])
+            if c.name == "another case" {
+                // The shared check compares the allowed directories by spelling too; whatever it says, both say it.
+                XCTAssertEqual(imap == nil, shared, c.name)
+                XCTAssertEqual(text != nil, shared, c.name)
+            } else {
+                XCTAssertTrue(shared, "\(c.name): the shared check")
+                XCTAssertNil(imap, "\(c.name): transport imap")
+                XCTAssertNotNil(text, "\(c.name): direct write: \(refused ?? "")")
+            }
+            unsetenv("MAIL_MCP_ATTACHMENT_ROOTS")
+            let denied = await refusal([c.path], denyRoots: [c.root])
+            XCTAssertTrue(denied?.contains("stands under the sensitive directory") == true, "\(c.name): \(denied ?? "accepted")")
+        }
+    }
+
     func testTheExtraRefusedDirectories() async throws {
         let dir = try directory(), inside = dir.appendingPathComponent("Messages")
         try FileManager.default.createDirectory(at: inside, withIntermediateDirectories: false)
@@ -399,7 +446,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let underRoot = await refusal([good], denyRoots: [dir.path + "/root"])
         XCTAssertEqual(underRoot, "attachment 1 stands under the sensitive directory '\(dir.path)/root'")
         for (path, root, isUnder) in [("/a/b", "/a", true), ("/a/b", "/a/", true), ("/a/b", "/a//", true), ("/a", "/a/", true), ("/a/b", "/", true),
-                                      ("/ab", "/a", false), ("/ab", "/a/", false), ("/a", "", false)] {
+                                      ("/ab", "/a", false), ("/ab", "/a/", false), ("/a", "", false), ("/a//b", "/a", true), ("//a/b", "/a", true), ("/a/\u{301}b", "/a", true), ("/docs/x", "docs", false)] {
             XCTAssertEqual(MailController.path(path, isUnder: root), isUnder, "\(path) under \(root)")
         }
         // Outside the allowed directories, a missing file and an existing one are told the same.
