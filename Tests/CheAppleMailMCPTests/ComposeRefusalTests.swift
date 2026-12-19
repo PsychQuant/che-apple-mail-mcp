@@ -525,6 +525,17 @@ final class ComposeRefusalTests: XCTestCase {
         }
     }
 
+    // spec-example: message-composition / an empty format is plain and a number names all three values
+    func testAnEmptyFormatIsPlainAndANumberNamesAllThreeValues() throws {
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string(""), directEnabled: true), .plain)
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.int(1), directEnabled: true)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            for value in ["\"plain\"", "\"markdown\"", "\"html\""] {
+                XCTAssertTrue(message.contains(value), message)
+            }
+        }
+    }
+
     func testParseBodyFormat_plainAndOmittedStillWork() throws {
         XCTAssertEqual(try parseBodyFormat("plain"), .plain)
         XCTAssertEqual(try parseBodyFormat(nil), .plain)

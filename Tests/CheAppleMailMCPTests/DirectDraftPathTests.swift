@@ -523,6 +523,7 @@ final class DirectDraftPathTests: XCTestCase {
                 XCTAssertTrue(message.contains(part), "missing \(part): \(message)")
             }
             XCTAssertFalse(message.contains(" — GUI path]"), message)
+            XCTAssertTrue(message.contains("did not create this draft"), message)
             XCTAssertTrue(message.contains("Nothing was written"), message)
         }
         XCTAssertEqual(guiCalls, 0)
@@ -549,6 +550,19 @@ final class DirectDraftPathTests: XCTestCase {
         }
     }
 
+    // spec-example: message-composition / a disabled direct write does not render the body
+    func testADisabledDirectWriteDoesNotRenderTheBody() {
+        func check(enabled: Bool, rendered: () -> Void) -> DirectDraft.Ineligible? {
+            DirectDraft.eligibility(enabled: enabled, format: .html, body: "<img src=\"x\">", to: ["a@example.org"],
+                                    cc: [], bcc: [], attachments: [], subject: "S", fromAddress: "me@example.org",
+                                    renderer: { body, format in rendered(); return try DirectDraft.renderBody(body, format: format) })
+        }
+        XCTAssertEqual(check(enabled: false, rendered: { XCTFail("not rendered while disabled") }), .disabled)
+        var calls = 0
+        XCTAssertEqual(check(enabled: true, rendered: { calls += 1 }), .format)
+        XCTAssertEqual(calls, 1)
+    }
+
     // spec-example: message-composition / a Markdown body over the limit is ineligible
     func testAMarkdownBodyOverTheLimitIsIneligible() {
         let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)
@@ -571,7 +585,9 @@ final class DirectDraftPathTests: XCTestCase {
             XCTAssertTrue(message.contains("local write was reversed"), message)
             XCTAssertTrue(message.contains("not ruled out"), message)
             XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
-            XCTAssertFalse(message.contains("Nothing was created"), message)
+            for claim in ["did not create", "Nothing was created", "Nothing was written"] {
+                XCTAssertFalse(message.contains(claim), "an upload may have begun: \(message)")
+            }
         }
         XCTAssertEqual(guiCalls, 0)
     }
