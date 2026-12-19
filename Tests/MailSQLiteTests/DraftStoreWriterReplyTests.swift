@@ -167,6 +167,8 @@ final class DraftStoreWriterReplyTests: XCTestCase {
             ("root_status", "UPDATE messages SET root_status = 1 WHERE ROWID = NEW.message"),
             ("root_status_text", "UPDATE messages SET root_status = '0x' WHERE ROWID = NEW.message"),
             ("prefix", "UPDATE messages SET subject_prefix = NULL WHERE ROWID = NEW.message"),
+            ("prefix_case", "UPDATE messages SET subject_prefix = 'RE: ' WHERE ROWID = NEW.message"),
+            ("message_id", "UPDATE messages SET message_id = 5 WHERE ROWID = NEW.message"),
             ("subject", "UPDATE messages SET subject = 900 WHERE ROWID = NEW.message"),
             ("conversation", "UPDATE messages SET conversation_id = 900 WHERE ROWID = NEW.message"),
             ("conversation_row", "DELETE FROM conversations WHERE conversation_id <> 900"),
@@ -195,6 +197,34 @@ final class DraftStoreWriterReplyTests: XCTestCase {
         XCTAssertThrowsError(try writer.rollback(inserted))
         XCTAssertEqual(messageRow(inserted.messageRowId), [["0", "-2", "Re: ", "Plan"]])
         XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["1"]])
+        XCTAssertEqual(emlxFiles().count, 1)
+    }
+
+    /// An existing row is reused as the column compares; the header, not the row, carries the caller's spelling.
+    func testASubjectRowIsReusedUnderTheCollationOfItsColumn() throws {
+        try exec(Self.referencesTable + "DROP TABLE subjects; CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT COLLATE NOCASE UNIQUE);"
+            + "INSERT INTO subjects (ROWID, subject) VALUES (500, 'PLAN');")
+        let inserted = try DraftStoreWriter(databasePath: databasePath).insert(draft(subject: "Re: Plan", references: [11]), emlx: Data("x".utf8))
+        XCTAssertEqual(messageRow(inserted.messageRowId), [["0", "-2", "Re: ", "PLAN"]])
+    }
+
+    // spec-example: message-composition / a failed write that leaves its file behind is not called rolled back
+    func testAFailedWriteThatLeavesItsFileBehindIsNotReversed() throws {
+        struct HookFailure: Error {}
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var directory = ""
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
+        writer.placementHook = { step in
+            guard case .filePlaced(let path) = step else { return }
+            directory = (path as NSString).deletingLastPathComponent
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory)
+            throw HookFailure()
+        }
+        XCTAssertThrowsError(try writer.insert(draft(subject: "Plan", references: []), emlx: Data("x".utf8))) {
+            guard case .notReversed(let why)? = $0 as? DraftStoreWriter.WriteError else { return XCTFail("\($0)") }
+            XCTAssertTrue(why.contains("HookFailure") && why.contains("message file"), why)
+        }
+        XCTAssertEqual(rows("SELECT count(*) FROM messages"), [["1"]], "the rows are rolled back")
         XCTAssertEqual(emlxFiles().count, 1)
     }
 }

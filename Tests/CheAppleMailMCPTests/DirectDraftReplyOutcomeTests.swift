@@ -97,18 +97,22 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     }
 
     /// Every row of every table the reversal restores; what it leaves is named in #628.
-    private func contents() throws -> [String: [String]] {
+    private func contents() throws -> [String: [[String]]] {
         var db: OpaquePointer?
         defer { sqlite3_close(db) }
         XCTAssertEqual(sqlite3_open_v2(store.databasePath, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
-        var tables: [String: [String]] = [:]
+        var tables: [String: [[String]]] = [:]
         for table in try counts().keys {
             var st: OpaquePointer?
             defer { sqlite3_finalize(st) }
             XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT * FROM \(table) ORDER BY rowid", -1, &st, nil), SQLITE_OK, table)
-            var rows: [String] = []
+            var rows: [[String]] = []
             while sqlite3_step(st) == SQLITE_ROW {
-                rows.append((0..<sqlite3_column_count(st)).map { sqlite3_column_text(st, $0).map { String(cString: $0) } ?? "NULL" }.joined(separator: "|"))
+                rows.append((0..<sqlite3_column_count(st)).map { column in   // type and every byte, so NULL, 'NULL' and a blob differ
+                    let type = sqlite3_column_type(st, column)
+                    let bytes = sqlite3_column_blob(st, column).map { Data(bytes: $0, count: Int(sqlite3_column_bytes(st, column))) } ?? Data()
+                    return "\(type):\(bytes.base64EncodedString())"
+                })
             }
             tables[table] = rows
         }
@@ -126,7 +130,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         XCTAssertTrue(text.contains("quoted"), text)
         XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["created"])
         let draft = "ROWID = (SELECT max(ROWID) FROM messages)"
-        XCTAssertEqual(try store.count("messages", where: "\(draft) AND root_status = 0 AND subject = 500 AND subject_prefix = 'Re: ' AND conversation_id <> 700 AND conversation_id > 0"), 1)
+        XCTAssertEqual(try store.count("messages", where: "\(draft) AND root_status = 0 AND type = 5 AND message_id = (SELECT message_id FROM message_global_data WHERE ROWID = global_message_id) AND subject = 500 AND subject_prefix = 'Re: ' AND conversation_id <> 700 AND conversation_id > 0"), 1)
+        XCTAssertEqual(try store.count("conversations", where: "flags = 0 AND sync_key IS NULL AND conversation_id = (SELECT conversation_id FROM messages WHERE \(draft))"), 1)
         XCTAssertEqual(try store.count("message_references"), 1)
         XCTAssertEqual(try store.count("message_references", where:
             "message = (SELECT max(ROWID) FROM messages) AND reference = \(DirectDraft.messageIdHash("p@x")) AND is_originator = 1"), 1)
@@ -205,8 +210,10 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("deleted", [notFound], { try self.addOriginal(10, deleted: 1) }),
             ("partial", ["only partly downloaded", "include_original: false"], { try self.addOriginal(10, partial: true) }),
             ("no file", ["missing or unreadable"], { try self.addOriginal(10, file: false) }),
-            ("another id in the file", ["missing or unreadable"], { try self.addOriginal(10, fileId: "q@x") }),
-            ("a second id in the file", ["missing or unreadable"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
+            ("another id in the file", ["does not hold exactly the requested Message-ID"], { try self.addOriginal(10, fileId: "q@x") }),
+            ("a second id in the file", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
+            ("the id only in a comment", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<q@x> (was <p@x>)") }),
+            ("the id only in a comment of a broken token", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<broken (see <p@x>)") }),
             ("no text", ["no text to quote", "include_original: false"], {
                 try self.addOriginal(10, body: "<img src=\"x\">", contentType: "text/html") }),
             ("too long", ["5000000", "include_original: false"], {
@@ -289,5 +296,20 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("include_original: false"), message) }
         XCTAssertEqual(try contents(), before)
         XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:reply_original"])
+    }
+
+    // spec-example: message-composition / the account is read from the mailbox URL's authority
+    func testTheAccountIsReadFromTheMailboxURLsAuthority() async throws {
+        try store.exec("INSERT INTO mailboxes (ROWID, url) VALUES (4, 'imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y')")
+        try addOriginal(10, mailbox: 4, file: false)
+        let dir = store.mailRoot.appendingPathComponent(
+            "\(Self.other)/INBOX.mbox/x:.mbox/\(FixtureDraftStore.account).mbox/y.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try addOriginal(20, body: "this account\n")
+        XCTAssertEqual(try EnvelopeIndexReader(databasePath: store.databasePath).messages(withMessageIdHash: DirectDraft.messageIdHash("p@x")).map(\.rowId), [10, 20])
+        XCTAssertTrue(DirectDraftReply.isIn(account: FixtureDraftStore.account.lowercased(), mailboxURL: "imap://\(FixtureDraftStore.account)/INBOX"))
+        XCTAssertFalse(DirectDraftReply.isIn(account: FixtureDraftStore.account, mailboxURL: "imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y"))
+        let (text, _) = try await run(uploading())
+        XCTAssertTrue(text.contains("message 20"), text)
     }
 }

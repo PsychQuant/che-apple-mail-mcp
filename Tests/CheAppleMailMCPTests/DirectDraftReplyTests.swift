@@ -23,6 +23,7 @@ final class DirectDraftReplyTests: XCTestCase {
             ("<a@x> <p@x> <a@x> <b@x>", "", ["a@x", "b@x", "p@x"]),
             ("<a@x> junk <b x@x> <c@x", "", ["a@x", "p@x"]),
             ("(see <c@x>) <a@x> \"<d@x>\" <not-an-id>", "", ["a@x", "p@x"]),
+            ("<broken (see <c@x>) \"<d@x>\" <a@x>", "", ["a@x", "p@x"]),
         ]
         for c in cases {
             let chain = DirectDraftReply.chain(parent: "p@x", references: c.references, inReplyTo: c.inReplyTo)
@@ -46,10 +47,13 @@ final class DirectDraftReplyTests: XCTestCase {
             ("\"a \\\" <c@x>\" <e@x>", ["e@x"]),
             ("( <a@x>", ["a@x"]), ("\" <a@x>", ["a@x"]), ("( \" <a@x> \"b\" <c@x>", ["c@x"]),
             ("<(a)@x> <\"q\"@x>", ["(a)@x", "\"q\"@x"]), ("<@x> <a@> <@>", []), ("<a@b@c>", ["a@b@c"]),
+            ("<bad(comment <c@x>)@x> <e@x>", ["e@x"]), ("<bad (see> <c@x>) <e@x>", ["e@x"]), ("<bad \"q> <c@x>\" <e@x>", ["e@x"]),
+            ("<a(b<e@x>", ["e@x"]), ("<broken (see <c@x>)", []),
         ]
         for c in cases { XCTAssertEqual(DirectDraftReply.ids(c.header), c.ids, c.header) }
         let many = String(repeating: "(\"", count: 200_000)
         XCTAssertEqual(DirectDraftReply.ids(many + "<a@x>"), ["a@x"], "an unclosed opener is looked for once")
+        XCTAssertEqual(DirectDraftReply.ids(String(repeating: "<a ", count: 200_000) + "<a@x>"), ["a@x"], "each token is reread once")
     }
 
     func testAnIdFitsItsOwnHeaderLineExactly() {
@@ -95,7 +99,7 @@ final class DirectDraftReplyTests: XCTestCase {
         let after = try XCTUnwrap(rendered.html.range(of: "My answer\n").map { String(rendered.html[$0.upperBound...]) })
         XCTAssertEqual(after, "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
             + "<blockquote type=\"cite\"><div>On 2026-12-19 14:27, Ann Lee wrote:</div><br class=\"Apple-interchange-newline\">"
-            + "<div>1 &lt; 2<br>\nbye</div></blockquote></div><br>\n</body></html>")
+            + "<div style=\"white-space: pre-wrap;\">1 &lt; 2<br>bye</div></blockquote></div><br>\n</body></html>")
     }
 
     // spec-example: message-composition / attribution lines
@@ -157,7 +161,8 @@ final class DirectDraftReplyTests: XCTestCase {
         let commented = try html("<body><p>Yes</p></body><!-- </body> -->")
         XCTAssertTrue(commented.hasPrefix("<body><p>Yes</p><br id=") && commented.hasSuffix("</div><br>\n</body><!-- </body> -->"), commented)
         for body in ["<p>Yes</p><!-- </body> -->", "<p title=\"</body>\">Yes</p>", "<script>\"</body>\"</script><p>Yes</p>",
-                     "<textarea></body></textarea><p>Yes</p>", "<template></body></template><p>Yes</p>", "<p>Yes</p></bodyx>", "1 < 2 </"] {
+                     "<textarea></body></textarea><p>Yes</p>", "<template><div></body></template><p>Yes</p>", "<p>Yes</p></bodyx>", "1 < 2 <",
+                     "<!DOCTYPE html><ul><li>Yes<li>x</ul><table><tr><td>a</table><img src=\"x\"><br/><p>Yes", "a</3> b</div>"] {
             let quoted = try html(body)
             XCTAssertTrue(quoted.hasPrefix(body + "<br id="), quoted)
         }
@@ -168,7 +173,9 @@ final class DirectDraftReplyTests: XCTestCase {
     // spec-example: message-composition / an HTML body that ends where a quote would not show
     func testAnHTMLBodyThatEndsWhereAQuoteWouldNotShow() throws {
         for body in ["<p>Yes</p><!-- open", "<p>Yes</p><style>p{}", "<template><p>Yes</p>", "<p>Yes</p><a href=\"x",
-                     "<p>Yes</p><!-- open </body>", "<textarea>Yes", "<plaintext>Yes</body>", "<p>Yes</p><iframe>"] {
+                     "<p>Yes</p><!-- open </body>", "<textarea>Yes", "<plaintext>Yes</body>", "<p>Yes</p><iframe>",
+                     "<div hidden><p>Yes</p>", "<body><div>Yes</body>", "<b><i>Yes</b></i>", "<div/>Yes",
+                     "<svg><![CDATA[a > b </body>]]></svg><p>Yes</p>", "<math></math>", "1 < 2 </", "<p>Yes</p><?x"] {
             XCTAssertThrowsError(try DirectDraftReply.addQuote(quote("a"), to: .init(plain: "", html: body), format: .html), body) {
                 XCTAssertTrue(($0 as? DirectDraftReply.Unusable)?.reason.contains("include_original: false") == true, "\($0)")
             }
@@ -176,8 +183,10 @@ final class DirectDraftReplyTests: XCTestCase {
     }
 
     // spec-example: message-composition / the whitespace of a plain-text original
-    func testTheWhitespaceOfAPlainTextOriginal() {
+    func testTheWhitespaceOfAPlainTextOriginal() throws {
         XCTAssertEqual(DirectDraftReply.quotedText(textBody: "  code\r\nx\r\n\r\n", htmlBody: nil), "  code\nx")
+        let shown = try DirectDraftReply.addQuote(quote("  code\n\tx"), to: DirectDraft.plainRendering("y"), format: .plain).html
+        XCTAssertTrue(shown.contains("<div style=\"white-space: pre-wrap;\">  code<br>\tx</div>"), shown)
     }
 
     // MARK: - Message
@@ -271,8 +280,31 @@ final class DirectDraftReplyTests: XCTestCase {
         } catch MailError.invalidParameter(let message) {
             XCTAssertTrue(message.contains("reply_to_message_id") && message.contains("\"markdown\""), message)
             XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
+            XCTAssertTrue(message.contains("leave reply_to_message_id and include_original out"), message)
             for claim in ["did not create", "Nothing was written", "Nothing was created"] { XCTAssertFalse(message.contains(claim), message) }
         }
+    }
+
+    // spec-example: message-composition / a failed write that leaves its file behind is not called rolled back
+    func testAWriteThatWasNotFullyReversedNeverTakesTheGUIPath() async throws {
+        for (format, isReply) in [(BodyFormat.plain, false), (.plain, true), (.markdown, false), (.html, true)] {
+            do {
+                _ = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, format: format, isReply: isReply,
+                    direct: { .notAttempted(.insert("x; the draft's message file is still there", reversed: false)) },
+                    gui: { XCTFail("no GUI"); return "gui" })
+                XCTFail("expected the refusal")
+            } catch MailError.invalidParameter(let message) {
+                for part in ["could not be fully reversed", "no upload was requested", "check the Drafts mailbox", "message file is still there"] {
+                    XCTAssertTrue(message.contains(part), "missing \(part): \(message)")
+                }
+                for claim in ["rolled back", "Nothing was written", "GUI path]"] { XCTAssertFalse(message.contains(claim), message) }
+                XCTAssertEqual(message.contains("reply_to_message_id"), isReply, message)
+                XCTAssertEqual(message.contains("\"\(format.rawValue)\""), format != .plain, message)
+            }
+        }
+        let text = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true,
+            direct: { .notAttempted(.insert("x")) }, gui: { "gui" })
+        XCTAssertTrue(text.hasPrefix("gui") && text.contains("rolled back: x"), text)
     }
 
     // MARK: - Description
