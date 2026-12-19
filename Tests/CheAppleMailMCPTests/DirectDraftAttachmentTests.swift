@@ -309,7 +309,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                                         format: format, fromAddress: FixtureDraftStore.sender, reply: reply)
                 },
                 gui: { if let gui { return try gui() }; XCTFail("no GUI call"); return "GUI" })
-        } catch MailError.invalidParameter(let why) { refused = why }
+        } catch MailError.invalidParameter(let why) { refused = why } catch let error as MailError { refused = error.localizedDescription }
         return (text, refused, Set(try TimingRow.read(csv).direct.map { $0.outcome }))
     }
 
@@ -451,7 +451,8 @@ final class DirectDraftAttachmentTests: XCTestCase {
             ("directory under a refused directory", [denied.path + "/sub"], "sensitive directory"),
             ("through a link into a refused directory", [dir.path + "/way/s.txt"], "symbolic link"), ("dot components", [dir.path + "/x/../denied/s.txt"], "'..' component"),
             ("missing, then one under a refused directory", [dir.path + "/none.txt", denied.path + "/none.txt"], "sensitive directory"),
-            ("51 paths", Array(repeating: good, count: 51), "at most 50"), ("a name with a colon", [dir.path + "/a:b"], "colon"),
+            ("51 paths", Array(repeating: good, count: 51), "at most 50"), ("a name with a colon", [dir.path + "/a:b"], "colon"), ("a backslash", [dir.path + "/a\\b"], "backslash"),
+            ("a bidirectional control", [dir.path + "/a\u{202E}b"], "bidirectional control"), ("an encoded word", [dir.path + "/=?utf-8?q?a?="], "both =? and ?="),
         ]
         let otherCase = denied.path.replacingOccurrences(of: "denied", with: "DENIED")
         let sameDirectory = FileManager.default.fileExists(atPath: otherCase)   // only on a volume that ignores case
@@ -588,17 +589,18 @@ final class DirectDraftAttachmentTests: XCTestCase {
     // spec-example: message-composition / a file name that the GUI path refuses after an upload request
     func testAFileNameThatTheGUIPathRefusesAfterAnUploadRequest() async throws {
         let path = try file("申請書.pdf", Data("%PDF".utf8), in: directory())
-        let refusal = MailError.invalidParameter("fixture: the attachment path is not ASCII")
-        for requested in [true, false] {
+        let errors: [(MailError, String)] = [(.invalidParameter("fixture: the attachment path is not ASCII"), "the attachment path is not ASCII"),
+                                             (.scriptFailed(message: "fixture: no window", code: -1719), "AppleScript error (-1719): fixture: no window")]
+        for ((error, says), requested) in errors.flatMap({ e in [(e, true), (e, false)] }) {
             let mail = FakeDirectDraftMail { _ in
                 XCTAssertTrue(requested)
                 throw MailError.scriptFailed(message: "fixture", code: -1)
             }
-            let (text, refused, outcomes) = try await create([path], mail: mail, gui: { throw refusal }) { direct in
+            let (text, refused, outcomes) = try await create([path], mail: mail, gui: { throw error }) { direct in
                 if !requested { direct.macOSMajorVersion = 26 }
             }
             XCTAssertNil(text)
-            XCTAssertTrue(refused?.contains("fixture: the attachment path is not ASCII") == true, refused ?? "")
+            XCTAssertTrue(refused?.contains(says) == true, refused ?? "")
             XCTAssertEqual(refused?.contains("an upload Mail may already have begun is not ruled out"), requested, refused ?? "")
             XCTAssertEqual(refused?.contains("check the Drafts mailbox"), requested, refused ?? "")
             XCTAssertEqual(outcomes, [requested ? "fell_back:trigger" : "not_attempted:version"])
