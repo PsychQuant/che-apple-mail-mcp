@@ -356,6 +356,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
             ("a line separator under a refused directory", [denied.path + "/a\u{2028}b"], "attachment 1 stands under the sensitive directory"),
             ("missing, then one written under a refused link", [dir.path + "/none.txt", dir.path + "/linked/s.txt"], "attachment 2 stands under the sensitive directory"),
             ("a line separator in a usable directory", [dir.path + "/a\u{2028}b"], "the name of attachment 1 holds a control character or a line separator"),
+            ("a slash at the end of a refused directory", [dir.path + "//denied/"], "attachment 1 stands under the sensitive directory"),
             ("too long", ["/" + String(repeating: "a/", count: 100_000) + "x"], "the path of attachment 1 is too long"), ("relative, then one under a refused directory", ["s.txt", secret], "attachment 2 stands under the sensitive directory"),
             ("too big under a refused directory", [denied.path + "/big.bin"], "sensitive directory"),
             ("missing under a refused directory", [denied.path + "/none.txt"], "sensitive directory"),
@@ -384,7 +385,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let far = dir.appendingPathComponent("far")
         try FileManager.default.createDirectory(at: far, withIntermediateDirectories: false)
         let inode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: far.path)[.systemFileNumber] as? UInt64)
-        for paths in [[dir.path + "/none.txt", far.path + "/x.txt"], [far.path + "/x.txt", dir.path + "/none.txt"]] {
+        for paths in [[dir.path + "/none.txt", far.path + "/x.txt"], [far.path + "/x.txt", dir.path + "/none.txt"], [far.path + "/no/such/x.txt"]] {
             do {
                 _ = try await IMAPMIMEDraftAttachment.validate(paths, localVolumesOnly: true) { descriptor in
                     var info = stat()
@@ -393,11 +394,26 @@ final class DirectDraftAttachmentTests: XCTestCase {
                 XCTFail("accepted")
             } catch MailError.invalidParameter(let why) { XCTAssertEqual(why, "'x.txt' is not on a volume of this computer") }
         }
+        // The root itself can be a refused directory, under another name.
+        try FileManager.default.createSymbolicLink(atPath: dir.path + "/root", withDestinationPath: "/")
+        let underRoot = await refusal([good], denyRoots: [dir.path + "/root"])
+        XCTAssertEqual(underRoot, "attachment 1 stands under the sensitive directory '\(dir.path)/root'")
+        for (path, root, isUnder) in [("/a/b", "/a", true), ("/a/b", "/a/", true), ("/a/b", "/a//", true), ("/a", "/a/", true), ("/a/b", "/", true),
+                                      ("/ab", "/a", false), ("/ab", "/a/", false), ("/a", "", false)] {
+            XCTAssertEqual(MailController.path(path, isUnder: root), isUnder, "\(path) under \(root)")
+        }
         // Outside the allowed directories, a missing file and an existing one are told the same.
         let allowed = dir.appendingPathComponent("allowed").path
         let previous = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
         setenv("MAIL_MCP_ATTACHMENT_ROOTS", allowed, 1)
         defer { if let previous { setenv("MAIL_MCP_ATTACHMENT_ROOTS", previous, 1) } else { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") } }
+        for root in [dir.path, dir.path + "/", "/"] {
+            setenv("MAIL_MCP_ATTACHMENT_ROOTS", root, 1)
+            let why = await refusal([good]), denies = await refusal([secret], denyRoots: [denied.path])
+            XCTAssertNil(why, root)
+            XCTAssertTrue(denies?.contains("sensitive directory") == true, "an allowed root does not lift a refused one")
+        }
+        setenv("MAIL_MCP_ATTACHMENT_ROOTS", allowed, 1)
         for path in [good, dir.path + "/none.txt", dir.path + "/sub-none/none.txt", hard] {
             let why = await refusal([path])
             XCTAssertEqual(why, "attachment 1 is outside the directories that MAIL_MCP_ATTACHMENT_ROOTS allows")
@@ -511,6 +527,23 @@ final class DirectDraftAttachmentTests: XCTestCase {
         XCTAssertNoThrow(try anyVolume.read(isLocal: { _ in false }), "the IMAP path has no such rule")
     }
 
+    // spec-example: message-composition / a file that becomes shorter while it is read
+    func testAFileThatBecomesShorterWhileItIsRead() async throws {
+        let path = try file("a.txt", Data(repeating: 7, count: 100_000), in: directory())
+        let before = try snapshot()
+        let (text, refused, outcomes) = try await create([path], mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) { direct in
+            direct.isOnLocalVolume = { descriptor in
+                var info = stat()
+                if fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG { XCTAssertEqual(truncate(path, 10), 0) }   // just opened
+                return true
+            }
+        }
+        XCTAssertNil(text)
+        XCTAssertTrue(refused?.contains("'a.txt' changed or became unreadable") == true, refused ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
+    }
+
     // spec-example: message-composition / a file that changes before the GUI path
     func testAFileThatChangesBeforeTheGUIPath() async throws {
         for changes in [false, true] {
@@ -538,6 +571,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                 XCTAssertEqual(text == nil, changes, name)
                 if changes {
                     XCTAssertTrue(refused?.contains("'a.txt' changed") == true, "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("call again"), !fails, "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("check the Drafts mailbox"), fails, "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("Nothing was written"), ["bcc", "gate"].contains(name), "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("was rolled back"), ["rollback", "upload"].contains(name), "\(name): \(refused ?? "")")
