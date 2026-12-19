@@ -336,15 +336,17 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let secret = try file("s.txt", x, in: denied)
         _ = try file("big.bin", Data(count: 10 * 1_048_576 + 1), in: denied)
         try FileManager.default.createDirectory(at: denied.appendingPathComponent("sub"), withIntermediateDirectories: false)
+        try FileManager.default.createSymbolicLink(atPath: dir.path + "/way", withDestinationPath: denied.path)
         let before = try snapshot(), files = store.emlxFiles()
         let cases: [(name: String, paths: [String], says: String)] = [
-            ("relative", [good, "good.txt"], "attachment 2 has no absolute path"), ("missing", [dir.path + "/none.txt"], "none.txt' not found"), ("directory", [dir.path], "not a regular file (directory)"),
+            ("relative", [good, "good.txt"], "attachment 2 has no absolute path"), ("missing", [dir.path + "/none.txt"], "none.txt' not found"), ("directory", [dir.path], "not a regular file"),
             ("symbolic link", [dir.path + "/link.txt"], "'link.txt' is reached through a symbolic link"), ("hard link", [hard], "'hard.txt' has more than one hard link"),
             ("too big", [big], "'big.bin' is larger than 10 MiB"), ("together too big", eight, "larger than 15 MiB together"),
             ("refused directory", [good, secret], "sensitive directory"), ("refused directory, other case", [denied.path.replacingOccurrences(of: "denied", with: "DENIED") + "/s.txt"], "sensitive directory"),
             ("too big under a refused directory", [denied.path + "/big.bin"], "sensitive directory"),
             ("missing under a refused directory", [denied.path + "/none.txt"], "sensitive directory"),
             ("directory under a refused directory", [denied.path + "/sub"], "sensitive directory"),
+            ("through a link into a refused directory", [dir.path + "/way/s.txt"], "symbolic link"), ("dot components", [dir.path + "/x/../denied/s.txt"], "'..' component"),
             ("missing, then one under a refused directory", [dir.path + "/none.txt", denied.path + "/none.txt"], "sensitive directory"),
             ("51 paths", Array(repeating: good, count: 51), "at most 50"), ("a name with a colon", [dir.path + "/a:b"], "colon"),
         ]
@@ -399,6 +401,12 @@ final class DirectDraftAttachmentTests: XCTestCase {
         XCTAssertTrue(checked.isUnchanged)
         XCTAssertThrowsError(try checked.read()) { XCTAssertTrue("\($0)".contains("a.txt"), "\($0)") }
         try FileManager.default.removeItem(atPath: refused)
+        // The same change, only after the last octet was read.
+        XCTAssertThrowsError(try checked.read(afterReading: {
+            try? FileManager.default.createSymbolicLink(atPath: refused, withDestinationPath: inner.path)
+        }))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: refused), "the link was made after the last octet")
+        try FileManager.default.removeItem(atPath: refused)
         XCTAssertEqual(try checked.read(), Data("hello".utf8))
         // A link in place of a directory on the way.
         try FileManager.default.moveItem(atPath: inner.path, toPath: dir.path + "/moved")
@@ -412,14 +420,18 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let checked = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true)[0]
         XCTAssertEqual(try checked.read(), Data("hello".utf8))
         XCTAssertThrowsError(try checked.read(isLocal: { _ in false }))
-        let anyVolume = try await IMAPMIMEDraftAttachment.validate([path])[0]
+        do {
+            _ = try await IMAPMIMEDraftAttachment.validate([path], localVolumesOnly: true, isLocal: { _ in false })
+            XCTFail("a network volume is refused before any gate")
+        } catch MailError.invalidParameter(let why) { XCTAssertEqual(why, "'a.txt' is not on a volume of this computer") }
+        let anyVolume = try await IMAPMIMEDraftAttachment.validate([path], isLocal: { _ in false })[0]
         XCTAssertNoThrow(try anyVolume.read(isLocal: { _ in false }), "the IMAP path has no such rule")
     }
 
     // spec-example: message-composition / a file that changes before the GUI path
     func testAFileThatChangesBeforeTheGUIPath() async throws {
         for changes in [false, true] {
-            for (name, bcc, version, fails) in [("bcc", ["b@example.invalid"], 27, false), ("gate", nil, 26, false), ("upload", nil, 27, true)] as [(String, [String]?, Int, Bool)] {
+            for (name, bcc, version, fails) in [("bcc", ["b@example.invalid"], 27, false), ("gate", nil, 26, false), ("rollback", nil, 27, false), ("upload", nil, 27, true)] as [(String, [String]?, Int, Bool)] {
                 let path = try file("a.txt", Data("hello".utf8), in: directory())
                 let replace: @Sendable () -> Void = { if changes { try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic) } }
                 let before = try snapshot()
@@ -429,17 +441,27 @@ final class DirectDraftAttachmentTests: XCTestCase {
                     replace()
                     throw MailError.scriptFailed(message: "fixture", code: -1)
                 }
-                let (text, refused, _) = try await create([path], mail: mail, bcc: bcc, gui: { calls += 1; return "GUI" }) { direct in
+                let (text, refused, outcomes) = try await create([path], mail: mail, bcc: bcc, gui: { calls += 1; return "GUI" }) { direct in
                     direct.macOSMajorVersion = version
-                    if !fails { direct.attachmentsAccepted = replace }
+                    if name == "rollback" {
+                        direct.prepareWriter = { $0.placementHook = { step in
+                            guard case .filePlaced = step else { return }
+                            replace()
+                            throw MailError.operationFailed("fixture")
+                        } }
+                    } else if !fails { direct.attachmentsAccepted = replace }
                 }
                 XCTAssertEqual(calls, changes ? 0 : 1, "\(name), changes \(changes)")
                 XCTAssertEqual(text == nil, changes, name)
                 if changes {
                     XCTAssertTrue(refused?.contains("'a.txt' changed") == true, "\(name): \(refused ?? "")")
                     XCTAssertEqual(refused?.contains("check the Drafts mailbox"), fails, "\(name): \(refused ?? "")")
-                    XCTAssertEqual(refused?.contains("Nothing was written"), !fails, "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("Nothing was written"), ["bcc", "gate"].contains(name), "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("was rolled back"), ["rollback", "upload"].contains(name), "\(name): \(refused ?? "")")
+                    XCTAssertEqual(refused?.contains("No upload was requested"), name == "rollback", "\(name): \(refused ?? "")")
                 }
+                XCTAssertEqual(outcomes, [["bcc": "not_attempted:bcc", "gate": "not_attempted:version", "rollback": "not_attempted:insert",
+                                           "upload": "fell_back:trigger"][name]], "how the direct attempt ended, whether or not the file changed")
                 XCTAssertEqual(try snapshot(), before, name)
             }
         }
