@@ -116,7 +116,8 @@ struct DirectDraftPath {
         case sender
         /// #478: the original of a reply was not found or cannot be used.
         case replyOriginal(String)
-        case insert(String)
+        /// `reversed` false: the failed write left its file or its transaction behind (#478).
+        case insert(String, reversed: Bool = true)
 
         var code: String {
             switch self {
@@ -152,7 +153,8 @@ struct DirectDraftPath {
             case .mailbox: return "the Drafts mailbox is not a single IMAP mailbox row"
             case .sender: return "no existing sender row for from_address in this account"
             case .replyOriginal(let why): return why
-            case .insert(let why): return "the direct write failed and was rolled back: \(why)"
+            case .insert(let why, let reversed):
+                return "the direct write failed and \(reversed ? "was rolled back" : "could not be fully reversed"): \(why)"
             }
         }
     }
@@ -201,7 +203,8 @@ struct DirectDraftPath {
             }
             // #477/#478: Markdown, HTML and replies are written only directly; the GUI path writes plain
             // text only and cannot thread a draft.
-            guard format == .plain, !isReply else {
+            // A write that was not fully reversed may not be followed by another path either.
+            guard format == .plain, !isReply, refusal.mayTakeTheGUIPath else {
                 throw MailError.invalidParameter(refusal.message(format, isReply: isReply))
             }
             do { return try await gui() + note }
@@ -233,11 +236,15 @@ struct DirectDraftPath {
     enum DirectOnlyRefusal: Equatable {
         case notWritten(Gate)
         case rolledBackBeforeUploadRequest(Gate)
+        case notFullyReversed(Gate)
         case reversedAfterUploadRequest(String)
 
         init(_ gate: Gate) {
-            if case .insert = gate { self = .rolledBackBeforeUploadRequest(gate) } else { self = .notWritten(gate) }
+            guard case .insert(_, let reversed) = gate else { self = .notWritten(gate); return }
+            self = reversed ? .rolledBackBeforeUploadRequest(gate) : .notFullyReversed(gate)
         }
+
+        var mayTakeTheGUIPath: Bool { if case .notFullyReversed = self { false } else { true } }
 
         func message(_ format: BodyFormat, isReply: Bool) -> String {
             let rich = format == .plain ? nil : "format \"\(format.rawValue)\""
@@ -247,7 +254,7 @@ struct DirectDraftPath {
             let noGUI = " The GUI path was not tried because it \(limits.joined(separator: " and ")). "
             let alternatives = isReply
                 ? "use transport: \"imap\" (threaded, but without the quoted original), use reply_email with save_as_draft: true, "
-                    + "or leave \(DirectDraftReply.idKey) out for a draft outside the thread."
+                    + "or leave \(DirectDraftReply.idKey) and \(DirectDraftReply.includeKey) out for a draft outside the thread."
                 : "use format: \"plain\", or use transport: \"imap\"."
             switch self {
             case .notWritten(let gate):
@@ -262,6 +269,9 @@ struct DirectDraftPath {
             case .rolledBackBeforeUploadRequest(let gate):
                 return "\(path), which did not create this draft: \(gate.reason). The write was rolled back and "
                     + "no upload was requested.\(noGUI)Remove that reason, \(alternatives)"
+            case .notFullyReversed(let gate):
+                return "\(isReply || rich != nil ? path : "create_draft tried the experimental direct write (\(DirectDraft.envKey)=1)"): "
+                    + "\(gate.reason). No other path was tried and no upload was requested; check the Drafts mailbox before retrying."
             case .reversedAfterUploadRequest(let why):
                 return "\(path), and this call failed after the draft was written: \(why). The local write was reversed; "
                     + "an upload Mail may already have begun is not ruled out (#475), so check the Drafts mailbox before "
@@ -411,6 +421,7 @@ struct DirectDraftPath {
             flags: DirectDraft.draftFlags, date: now)
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
+        catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
         catch { return .notAttempted(.insert("\(error)")) }
         timer.mark("inserted")
 

@@ -76,7 +76,8 @@ enum DirectDraftReply {
     }
 
     /// The usable `<id>` tokens of a header value, in order. Comments in parentheses and quoted strings
-    /// are skipped (RFC 5322 section 3.2); anything else that is no id is ignored.
+    /// are skipped (RFC 5322 section 3.2); anything else that is no id is ignored. A `<` that begins no id
+    /// is read as junk: what follows it is read again, so that it cannot hide where a comment begins.
     static func ids(_ header: String) -> [String] {
         let bytes = Array(header.utf8)
         var found: [String] = []
@@ -85,13 +86,15 @@ enum DirectDraftReply {
         var i = 0
         while i < bytes.count {
             let c = bytes[i]
-            if let open = start, c == 62 {
-                let id = String(decoding: bytes[open..<i], as: UTF8.self)
-                if isMessageID(id, on: "References: <>") { found.append(id) }
+            if let open = start {
+                guard c == 60 || c == 62 else { i += 1; continue }
                 start = nil
+                let id = c == 62 ? String(decoding: bytes[open..<i], as: UTF8.self) : ""
+                guard isMessageID(id, on: "References: <>") else { i = open; continue }
+                found.append(id)
             } else if c == 60 {
                 start = i + 1
-            } else if start == nil, c == 40 || c == 34, !unclosed.contains(c) {
+            } else if c == 40 || c == 34, !unclosed.contains(c) {
                 if let end = endOfSkipped(bytes, from: i) { i = end; continue }
                 unclosed.insert(c)
             }
@@ -177,17 +180,18 @@ enum DirectDraftReply {
     }
 
     /// The caller's body with the quote after and outside it, in the markup Mail was observed to
-    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` when an HTML body ends where
-    /// the quote would not show.
+    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` when no place after the HTML body
+    /// is outside every element of the caller.
     static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
         guard let end = IMAPMIMEDraftBody.endOfBody(rendered.html) else {
-            throw Unusable(reason: "the HTML body ends inside a comment, a tag, or an element whose content is not shown, so the quote "
-                + "would not show; close it, or pass include_original: false")
+            throw Unusable(reason: "the quote cannot be placed after the HTML body and outside it: at its end an element, a comment or "
+                + "a tag is still open, elements overlap, or it holds svg or math; close them in order, or pass include_original: false")
         }
         let lines = lineEnds(quote.text).components(separatedBy: "\n")
         let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
             + "<blockquote type=\"cite\"><div>\(DirectDraft.escapeHTML(quote.attribution))</div><br class=\"Apple-interchange-newline\">"
-            + "<div>\(lines.map(DirectDraft.escapeHTML).joined(separator: "<br>\n"))</div></blockquote></div><br>"
+            // pre-wrap keeps the spaces; a line break is the <br> alone, or it would show twice.
+            + "<div style=\"white-space: pre-wrap;\">\(lines.map(DirectDraft.escapeHTML).joined(separator: "<br>"))</div></blockquote></div><br>"
         var html = rendered.html
         html.insert(contentsOf: end == html.endIndex ? markup : markup + "\n", at: end)
         guard format != .plain else { return DirectDraft.RenderedBody(plain: rendered.plain, html: html) }
@@ -206,10 +210,9 @@ enum DirectDraftReply {
         do { rows = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID)) }
         catch { throw Unusable(reason: "the index could not be searched for the original: \(error.localizedDescription)") }
         guard !rows.isEmpty else { throw Unusable(reason: "no local message has this Message-ID") }
-        let own = "://\(accountUUID)/".lowercased()
-        let isOwn = { (row: EnvelopeIndexReader.MessageLocation) in row.mailboxURL.lowercased().contains(own) }
+        let isOwn = { (row: EnvelopeIndexReader.MessageLocation) in isIn(account: accountUUID, mailboxURL: row.mailboxURL) }
 
-        var partial = false
+        var partial = false, otherID = false
         for row in rows.filter(isOwn) + rows.filter({ !isOwn($0) }) {
             let content: EmailContent
             do { content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL) }
@@ -218,7 +221,7 @@ enum DirectDraftReply {
                 continue
             }
             // The index row and the file must name the same message.
-            guard ids(content.messageId) == [request.parentID] else { continue }
+            guard ids(content.messageId) == [request.parentID] else { otherID = true; continue }
             if request.includeOriginal, content.fromPartialEmlx { partial = true; continue }
             return Original(
                 rowId: row.rowId,
@@ -228,7 +231,13 @@ enum DirectDraftReply {
         }
         throw Unusable(reason: partial
             ? "the original is only partly downloaded; open it in Mail first, or pass include_original: false"
+            : otherID ? "the original's message file does not hold exactly the requested Message-ID"
             : "the original's message file is missing or unreadable")
+    }
+
+    /// Whether a mailbox URL belongs to the account: its authority, not a match anywhere in the URL.
+    static func isIn(account: String, mailboxURL: String) -> Bool {
+        MailboxURL.decode(mailboxURL)?.accountUUID.caseInsensitiveCompare(account) == .orderedSame
     }
 
     private static func quote(_ content: EmailContent, sent: Int64?, traditionalChinese: Bool, timeZone: TimeZone) throws -> Quote {

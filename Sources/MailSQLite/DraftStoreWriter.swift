@@ -103,7 +103,8 @@ public final class DraftStoreWriter {
 
     public enum WriteError: Error, Equatable {
         case open(String), sql(String), noEmlxPath, emlxExists(String), emlxWrite(String),
-             alreadyUploaded, unexpectedMailbox
+             alreadyUploaded, unexpectedMailbox,
+             notReversed(String)   // a failed write that its own cleanup did not undo (#478)
     }
 
     /// The `messages` columns the insert was verified against (macOS 27.2,
@@ -286,15 +287,16 @@ public final class DraftStoreWriter {
     }
 
     /// The other rows a reply stores differently from a plain draft, and the conversation it must have
-    /// of its own. `subject` is compared as the column itself compares, because an existing row is reused.
+    /// of its own. `subject` is compared as the column itself compares, because an existing row is reused;
+    /// the header carries the caller's spelling.
     private func verifyReplyRow(message mid: Int64, conversation: Int64, messageIdHash: Int64, prefix: String?, subject: String) throws {
         let matches = try scalarInt("""
             SELECT count(*) FROM messages m
             JOIN subjects s ON s.ROWID = m.subject
             JOIN conversations c ON c.conversation_id = m.conversation_id
             JOIN conversation_id_message_id l ON l.conversation_id = m.conversation_id
-            WHERE m.ROWID = ? AND typeof(m.root_status) = 'integer' AND m.root_status = 0
-              AND m.subject_prefix IS ? AND s.subject = ? AND m.conversation_id = ? AND l.message_id = ?
+            WHERE m.ROWID = ? AND typeof(m.root_status) = 'integer' AND m.root_status = 0 AND m.message_id = l.message_id
+              AND m.subject_prefix IS ? COLLATE BINARY AND s.subject = ? AND m.conversation_id = ? AND l.message_id = ?
               AND (SELECT count(*) FROM conversation_id_message_id WHERE conversation_id = m.conversation_id) = 1
             """, [.int(mid), prefix.map(Value.text) ?? .null, .text(subject), .int(conversation), .int(messageIdHash)])
         guard matches == 1 else { throw WriteError.sql("reply rows differ from the expected rows") }
@@ -397,9 +399,16 @@ public final class DraftStoreWriter {
                             messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created,
                             isReply: isReply)
         } catch {
-            _ = try? exec("ROLLBACK")
+            // SQLite may have rolled back by itself; then ROLLBACK fails and no transaction is open.
+            let rolledBack = (try? exec("ROLLBACK")) != nil || sqlite3_get_autocommit(db) != 0
             if let p = placed { try? FileManager.default.removeItem(atPath: p) }
             removeCreatedDirectories(created)
+            let fileGone = placed.map { !FileManager.default.fileExists(atPath: $0) } ?? true
+            guard rolledBack, fileGone else {
+                let left = [rolledBack ? nil : "the transaction could not be rolled back",
+                            fileGone ? nil : "the draft's message file is still there"].compactMap { $0 }
+                throw WriteError.notReversed("\(error); " + left.joined(separator: "; "))
+            }
             throw error
         }
     }

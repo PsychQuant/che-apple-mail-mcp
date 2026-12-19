@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   real Mail store (#480); the rows for a reply inside a longer thread and the look
   of the draft in Mail's conversation view were not observed.
 
+### Fixed
+
+- A direct write that fails and cannot be fully undone (its message file is still
+  there, or the rollback failed) is no longer reported as rolled back. No other
+  path is tried, and the error says to check the Drafts mailbox
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+
 ## [6.1.0] - 2026-12-19
 
 ### Added

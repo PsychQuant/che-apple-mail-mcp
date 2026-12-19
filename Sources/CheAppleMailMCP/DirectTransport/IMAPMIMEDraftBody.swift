@@ -156,57 +156,71 @@ enum IMAPMIMEDraftBody {
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    /// Where text added to the body shows (#478): before the last `</body` end tag, or the end of the input
-    /// when there is none. Nil when the input then ends inside a comment, a tag, a `template`, or an element
-    /// whose content is not markup. Tags are read as `plainAlternative` reads them, so a `</body>` in a
-    /// comment, an attribute value or a script is not taken for one.
+    /// The place after the body and outside every element of it (#478): before the last `</body` end tag,
+    /// or the end of the input when there is none. Nil when an element whose end tag HTML requires is
+    /// still open there, elements overlap, the input ends inside a comment, a tag or an element whose
+    /// content is not markup, or it holds `svg` or `math`, whose content follows other rules. A `</body>`
+    /// in a comment, an attribute value, a script or a `template` is not the end tag.
     static func endOfBody(_ html: String) -> String.Index? {
         let bytes = Array(html.utf8)
         let notMarkup: Set<String> = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
-        let comment = Array("<!--".utf8)
-        var templates = 0
+        let noEndTag: Set<String> = [
+            "area", "base", "basefont", "bgsound", "br", "col", "embed", "frame", "hr", "img", "input", "keygen", "link",
+            "meta", "param", "source", "track", "wbr",
+            // The end tag of these may be left out.
+            "html", "head", "body", "p", "li", "dt", "dd", "rt", "rp", "optgroup", "option", "colgroup", "caption",
+            "thead", "tbody", "tfoot", "tr", "td", "th",
+        ]
+        func isLetter(_ byte: UInt8) -> Bool { (65...90).contains(byte) || (97...122).contains(byte) }
+        var open: [String] = []
         var bodyEnd: Int?
-        var endsOpen = false
         var i = 0
-        while i < bytes.count {
-            guard bytes[i] == 60, i + 1 < bytes.count,
-                  [33, 47, 63].contains(bytes[i + 1]) || (65...90).contains(bytes[i + 1]) || (97...122).contains(bytes[i + 1]) else {
-                i += 1
-                continue
-            }
-            if bytes[i...].starts(with: comment) {
-                guard let end = index(after: Array("-->".utf8), in: bytes, from: i + 2) else { endsOpen = true; break }
+        scan: while let tagStart = bytes[i...].firstIndex(of: 60) {
+            i = tagStart + 1
+            guard i < bytes.count else { break }
+            let closing = bytes[i] == 47
+            if closing { i += 1 }
+            guard i < bytes.count else { return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) } }
+            guard isLetter(bytes[i]) else {
+                guard closing || bytes[i] == 33 || bytes[i] == 63 else { continue }   // a `<` that is text
+                let comment = !closing && bytes[i...].starts(with: Array("!--".utf8))
+                guard let end = index(after: Array((comment ? "-->" : ">").utf8), in: bytes, from: comment ? i + 1 : i) else {
+                    return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) }
+                }
                 i = end
                 continue
             }
-            let open = i
-            let closing = bytes[i + 1] == 47
-            i += bytes[i + 1] == 33 || bytes[i + 1] == 63 || closing ? 2 : 1
-            let start = i
+            let name = i
             while i < bytes.count, !nameEnd.contains(bytes[i]) { i += 1 }
-            let tag = String(decoding: bytes[start..<i].prefix(16).map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
-            // `</` at the very end is text, as a browser shows it.
-            if closing, start == bytes.count { break }
+            let tag = String(decoding: bytes[name..<i].prefix(16).map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
             let end = endOfTagFound(in: bytes, from: i)
-            guard end.found else { endsOpen = true; break }
+            guard end.found else { return bodyEnd.map { html.utf8.index(html.startIndex, offsetBy: $0) } }
             i = end.end
-            if bytes[open + 1] == 33 || bytes[open + 1] == 63 { continue }
-            if closing {
-                if tag == "body", templates == 0 { bodyEnd = open }
-                if tag == "template", templates > 0 { templates -= 1 }
-            } else if tag == "template" {
-                templates += 1
-            } else if tag == "plaintext" {
-                endsOpen = true
-                break
-            } else if notMarkup.contains(tag) {
+            let inTemplate = open.contains("template")
+            switch (closing, tag) {
+            case (true, "template"):
+                if let start = open.lastIndex(of: tag) { open.removeSubrange(start...) }
+            case (true, "body") where !inTemplate:
+                guard open.isEmpty else { break scan }
+                bodyEnd = tagStart
+            case (true, _):
+                if open.last == tag { open.removeLast() } else if open.contains(tag), !inTemplate { break scan }
+            case (false, "plaintext"):
+                open.append(tag)
+                break scan
+            case (false, "svg"), (false, "math"):
+                open.append(tag)
+                if !inTemplate { break scan }
+            case (false, _) where notMarkup.contains(tag):
                 let bounds = rawTextBounds(tag, in: bytes, from: i)
-                guard bounds.after > bounds.content else { endsOpen = true; break }
+                guard bounds.after > bounds.content else { open.append(tag); break scan }
                 i = bounds.after
+            case (false, _):
+                if !noEndTag.contains(tag) { open.append(tag) }
             }
         }
         if let bodyEnd { return html.utf8.index(html.startIndex, offsetBy: bodyEnd) }
-        return endsOpen || templates > 0 ? nil : html.endIndex
+        return open.isEmpty ? html.endIndex : nil
     }
 
     /// What ends a tag's name: an HTML space character, `/` or `>`.
