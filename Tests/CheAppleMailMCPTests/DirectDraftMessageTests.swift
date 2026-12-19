@@ -9,11 +9,11 @@ final class DirectDraftMessageTests: XCTestCase {
 
     // MARK: - Eligibility
 
-    private func check(enabled: Bool = true, format: BodyFormat = .plain, to: [String] = ["a@example.org"],
+    private func check(enabled: Bool = true, format: BodyFormat = .plain, body: String = "", to: [String] = ["a@example.org"],
                        cc: [String] = [], bcc: [String] = [], attachments: [String] = [],
                        subject: String = "S", from: String? = "me@example.org",
                        signature: ComposeSignatureSelection = .mailDefault) -> DirectDraft.Ineligible? {
-        DirectDraft.eligibility(enabled: enabled, format: format, to: to, cc: cc, bcc: bcc,
+        DirectDraft.eligibility(enabled: enabled, format: format, body: body, to: to, cc: cc, bcc: bcc,
                                 attachments: attachments, subject: subject, fromAddress: from,
                                 signature: signature)
     }
@@ -25,7 +25,8 @@ final class DirectDraftMessageTests: XCTestCase {
 
     func testEachIneligibleReasonIsNamed() {
         XCTAssertEqual(check(enabled: false), .disabled)
-        XCTAssertEqual(check(format: .html), .format)
+        // #477: condition 1 is a rich body that cannot be rendered.
+        XCTAssertEqual(check(format: .html, body: "<img src=\"x\">"), .format)
         XCTAssertEqual(check(attachments: ["/tmp/x.pdf"]), .attachments)
         XCTAssertEqual(check(bcc: ["c@example.org"]), .bcc)
         XCTAssertEqual(check(to: ["Ann\u{7F} <a@example.org>"]), .displayNameControlCharacter)
@@ -467,5 +468,142 @@ final class DirectDraftMessageTests: XCTestCase {
         XCTAssertEqual(DirectDraft.messageIdHash("0E5F3C1A-1111-4222-8333-944455556666@example.org"), 1571834967991677254)
         XCTAssertEqual(DirectDraft.messageIdHash("probe@example.invalid"), 2030007984244379960)
         XCTAssertEqual(build().messageIdNoBrackets, "0E5F3C1A-1111-4222-8333-944455556666@example.org")
+    }
+
+    // MARK: - Rich bodies (#477)
+
+    private func buildRich(_ body: String, _ format: BodyFormat) throws -> String {
+        let rendered = try DirectDraft.renderBody(body, format: format)
+        let m = DirectDraft.buildMessage(fromName: "Me Example", fromAddress: "me@example.org", to: ["a@example.org"],
+                                         subject: "Hello", rendered: rendered, date: date, documentUUID: doc,
+                                         messageIdLocalPart: local, boundary: boundary,
+                                         mailVersion: "16.0 (3901.200.41)",
+                                         timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
+        return text(m)
+    }
+
+    /// The content of the part of the given type, between its blank line and the next delimiter.
+    private func partContent(_ s: String, _ type: String) throws -> String {
+        let marker = "--Apple-Mail=_9685C001-8FB1-45DF-BCD1-AD7AB5F8542C"
+        let part = try XCTUnwrap(s.components(separatedBy: marker).first { $0.contains("Content-Type: text/\(type);") })
+        let afterHeaders = try XCTUnwrap(part.range(of: "\n\n"))
+        return String(part[afterHeaders.upperBound...].dropLast())   // the "\n" before the delimiter
+    }
+
+    // spec-example: message-composition / Markdown gives strong text in HTML and its words in plain text
+    func testMarkdownGivesStrongTextInHTMLAndItsWordsInPlainText() throws {
+        let s = try buildRich("**Hi** there", .markdown)
+        let html = try partContent(s, "html")
+        XCTAssertTrue(html.contains("<strong>Hi</strong> there"), html)
+        XCTAssertTrue(html.hasPrefix("<html><head></head><body dir=\"auto\""), html)
+        XCTAssertTrue(html.hasSuffix("</body></html>"), html)
+        XCTAssertEqual(try partContent(s, "plain"), "Hi there")
+        XCTAssertTrue(s.contains("Content-Type: multipart/alternative;"))
+    }
+
+    // spec-example: message-composition / HTML keeps the caller's markup and gets a plain alternative
+    func testHTMLKeepsTheCallersMarkupAndGetsAPlainAlternative() throws {
+        let s = try buildRich("<p>Hello <b>you</b></p>", .html)
+        XCTAssertEqual(try partContent(s, "html"), "<p>Hello <b>you</b></p>")
+        XCTAssertEqual(try partContent(s, "plain"), "Hello you")
+    }
+
+    // spec-example: message-composition / a plain body keeps its layout
+    func testAPlainBodyKeepsItsLayout() throws {
+        let marker = "Apple-Mail=_9685C001-8FB1-45DF-BCD1-AD7AB5F8542C"
+        let expected = "--\(marker)\nContent-Transfer-Encoding: 7bit\nContent-Type: text/plain;\n\tcharset=us-ascii\n\n\n"
+            + "--\(marker)\nContent-Transfer-Encoding: 7bit\nContent-Type: text/html;\n\tcharset=us-ascii\n\n"
+            + "<html><head></head><body dir=\"auto\" style=\"overflow-wrap: break-word; -webkit-nbsp-mode: space; "
+            + "line-break: after-white-space;\">\na &lt; b<br>\nc\n</body></html>\n"
+            + "--\(marker)--\n"
+        for s in [try buildRich("a < b\nc", .plain), text(build(body: "a < b\nc"))] {
+            let body = try XCTUnwrap(s.range(of: "\n\n").map { String(s[$0.upperBound...]) })
+            XCTAssertEqual(body, expected)
+        }
+    }
+
+    // spec-example: message-composition / a plain body holding a NUL is quoted-printable
+    func testAPlainBodyHoldingANulIsQuotedPrintable() throws {
+        let s = text(build(body: "a\u{0}b"))
+        XCTAssertEqual(try partContent(s, "plain"), "")
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/plain;"), s)
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), s)
+        XCTAssertTrue(try partContent(s, "html").contains("=00"))
+    }
+
+    // spec-example: message-composition / heading and list markers stay literal
+    func testHeadingAndListMarkersStayLiteral() throws {
+        let s = try buildRich("# Title\n- item", .markdown)
+        let html = try partContent(s, "html")
+        XCTAssertTrue(html.contains("# Title"), html)
+        XCTAssertTrue(html.contains("- item"), html)
+        XCTAssertFalse(html.contains("<h1"), html)
+        XCTAssertFalse(html.contains("<li"), html)
+    }
+
+    // spec-example: message-composition / a too-large Markdown source is refused before parsing
+    func testATooLargeMarkdownSourceIsRefusedBeforeParsing() {
+        let body = String(repeating: "a", count: AppendDraftTool.maxBodyOctets + 1)
+        XCTAssertThrowsError(try DirectDraft.renderBody(body, format: .markdown,
+                                                        markdownParser: { _ in XCTFail("the parser must not run"); return ("", "") }))
+        XCTAssertThrowsError(try DirectDraft.renderBody(body, format: .html))
+        XCTAssertNoThrow(try DirectDraft.renderBody(body, format: .plain), "plain has no limit")
+        var parsed = 0
+        XCTAssertNoThrow(try DirectDraft.renderBody("**hi**", format: .markdown,
+                                                    markdownParser: { _ in parsed += 1; return ("hi", "<strong>hi</strong>") }))
+        XCTAssertEqual(parsed, 1)
+    }
+
+    func testATrailingCRInAPlainBodyStaysSevenBit() {
+        let s = text(build(body: "a\r"))
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), s)
+    }
+
+    // spec-example: message-composition / a NUL in caller HTML makes the HTML part quoted-printable
+    func testANulInCallerHTMLMakesTheHTMLPartQuotedPrintable() throws {
+        let s = try buildRich("<p>a\u{0}b</p>", .html)
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), s)
+        XCTAssertTrue(try partContent(s, "html").contains("=00"))
+    }
+
+    // spec-example: message-composition / a bare CR is encoded and a CRLF line of 998 octets stays 7bit
+    func testABareCRIsEncodedAndACRLFLineOf998OctetsStays7bit() throws {
+        let bare = try buildRich("<p>a\rb</p>", .html)
+        XCTAssertTrue(bare.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"), bare)
+        XCTAssertTrue(try partContent(bare, "html").contains("=0D"))
+        let long = try buildRich(String(repeating: "a", count: 998) + "\r\nx", .html)
+        XCTAssertTrue(long.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), "CRLF is a line ending")
+        let over = try buildRich(String(repeating: "a", count: 999) + "\r\nx", .html)
+        XCTAssertTrue(over.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"))
+    }
+
+    // spec-example: message-composition / a plain line of 998 octets ending in a CR is 7bit
+    func testAPlainLineOf998OctetsEndingInACRIs7bit() {
+        let s = text(build(body: String(repeating: "a", count: 998) + "\r"))
+        XCTAssertTrue(s.contains("Content-Transfer-Encoding: 7bit\nContent-Type: text/html;"), "the shell's LF completes the CRLF")
+        let over = text(build(body: String(repeating: "a", count: 999) + "\r"))
+        XCTAssertTrue(over.contains("Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;"))
+    }
+
+    // spec-example: message-composition / CJK Markdown decodes to its text in both parts
+    func testCJKMarkdownDecodesToItsTextInBothParts() throws {
+        let s = try buildRich("**你好**", .markdown)
+        func decoded(_ type: String) throws -> String {
+            let bytes = try XCTUnwrap(RFC822Parser.decodeQuotedPrintableBytes(try partContent(s, type)))
+            return try XCTUnwrap(String(data: bytes, encoding: .utf8))
+        }
+        XCTAssertEqual(try decoded("plain"), "你好")
+        XCTAssertTrue(try decoded("html").contains("<strong>你好</strong>"))
+    }
+
+    func testANonASCIIRichBodyIsQuotedPrintableUTF8InBothParts() throws {
+        let s = try buildRich("**你好**", .markdown)
+        XCTAssertEqual(s.components(separatedBy: "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/").count - 1, 2, s)
+        XCTAssertFalse(s.contains("charset=us-ascii"))
+    }
+
+    func testAnImageOnlyHTMLBodyCannotBeRendered() {
+        XCTAssertThrowsError(try DirectDraft.renderBody("<img src=\"x\">", format: .html))
+        XCTAssertNoThrow(try DirectDraft.renderBody("", format: .html))
     }
 }

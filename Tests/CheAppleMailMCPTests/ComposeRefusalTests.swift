@@ -492,6 +492,50 @@ final class ComposeRefusalTests: XCTestCase {
         }
     }
 
+    // spec-example: message-composition / markdown is accepted with the direct write and refused without it
+    func testMarkdownIsAcceptedWithTheDirectWriteAndRefusedWithoutIt() throws {
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string("markdown"), directEnabled: true), .markdown)
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string("html"), directEnabled: true), .html)
+        XCTAssertEqual(try parseCreateDraftBodyFormat(nil, directEnabled: true), .plain)
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("markdown"), directEnabled: false)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(message, ComposeRefusal.richTextFormat(.markdown).message)
+        }
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("html"), directEnabled: false)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertEqual(message, ComposeRefusal.richTextFormat(.html).message)
+        }
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.null, directEnabled: true), .plain)
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string("plain"), directEnabled: false), .plain)
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: true))
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.int(1), directEnabled: true))
+    }
+
+    // spec-example: message-composition / an unknown format with the direct write names all three values
+    func testAnUnknownFormatWithTheDirectWriteNamesAllThreeValues() {
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: true)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            for value in ["\"plain\"", "\"markdown\"", "\"html\""] {
+                XCTAssertTrue(message.contains(value), message)
+            }
+        }
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.string("rtf"), directEnabled: false)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            XCTAssertFalse(message.contains("\"markdown\""), "the disabled path keeps its message: \(message)")
+        }
+    }
+
+    // spec-example: message-composition / an empty format is plain and a number names all three values
+    func testAnEmptyFormatIsPlainAndANumberNamesAllThreeValues() throws {
+        XCTAssertEqual(try parseCreateDraftBodyFormat(.string(""), directEnabled: true), .plain)
+        XCTAssertThrowsError(try parseCreateDraftBodyFormat(.int(1), directEnabled: true)) { error in
+            guard case MailError.invalidParameter(let message) = error else { return XCTFail("\(error)") }
+            for value in ["\"plain\"", "\"markdown\"", "\"html\""] {
+                XCTAssertTrue(message.contains(value), message)
+            }
+        }
+    }
+
     func testParseBodyFormat_plainAndOmittedStillWork() throws {
         XCTAssertEqual(try parseBodyFormat("plain"), .plain)
         XCTAssertEqual(try parseBodyFormat(nil), .plain)
@@ -508,4 +552,5 @@ func XCTAssertThrowsErrorAsync<T>(
         _ = try await expression()
         XCTFail("expected error", file: file, line: line)
     } catch {}
+
 }

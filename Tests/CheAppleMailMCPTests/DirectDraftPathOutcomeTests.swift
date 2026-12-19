@@ -49,15 +49,16 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// Runs one `create_draft` through the same entry the server uses, with a timing CSV, and
     /// returns the result and the `direct` rows (label, outcome). `onGUI` runs inside the GUI path.
     private func run(_ path: DirectDraftPath, to: [String] = ["to@example.invalid"], cc: [String]? = nil, bcc: [String]? = nil,
+                     body: String = "Fixture body", format: BodyFormat = .plain,
                      onGUI: @escaping () throws -> Void = {}) async throws
         -> (text: String, gui: Int, rows: [TimingRow]) {
         let csv = store.mailRoot.deletingLastPathComponent().appendingPathComponent("timing-\(UUID().uuidString).csv").path
         var guiCalls = 0
         let text = try await DirectDraftPath.createDraft(
-            csvPath: csv, directEnabled: true,
+            csvPath: csv, directEnabled: true, format: format,
             direct: {
-                await path.attempt(to: to, subject: "Fixture subject", body: "Fixture body",
-                                   cc: cc, bcc: bcc, attachments: nil, format: .plain,
+                await path.attempt(to: to, subject: "Fixture subject", body: body,
+                                   cc: cc, bcc: bcc, attachments: nil, format: format,
                                    fromAddress: FixtureDraftStore.sender)
             },
             gui: { guiCalls += 1; try onGUI(); return "GUI" })
@@ -104,6 +105,116 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
         XCTAssertTrue(source.contains("\nTo: Ann Lee <ann@example.invalid>, bob@example.invalid\n"), source)
         XCTAssertTrue(source.contains("\nCc: =?utf-8?B?"), source)
+    }
+
+    // spec-example: message-composition / a Markdown draft written through the whole attempt carries both parts
+    func testAMarkdownDraftWrittenThroughTheWholeAttemptCarriesBothParts() async throws {
+        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let (text, gui, _) = try await run(path(mail), body: "**Hi** there", format: .markdown)
+        XCTAssertEqual(gui, 0)
+        XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
+        let saved = try XCTUnwrap(store.emlxFiles().first)
+        let source = String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(saved)), as: UTF8.self)
+        XCTAssertTrue(source.contains("<strong>Hi</strong> there"), source)
+        XCTAssertTrue(source.contains("Content-Type: text/plain;\n\tcharset=us-ascii\n\nHi there\n--"), source)
+    }
+
+    // spec-example: message-composition / a failed upload request reverses a rich write and fails
+    func testAFailedUploadRequestReversesARichWriteAndFails() async throws {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
+        do {
+            _ = try await run(path(mail), body: "<p>Hello</p>", format: .html, onGUI: { XCTFail("no GUI for a rich call") })
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("\"html\""), message)
+            XCTAssertTrue(message.contains("local write was reversed"), message)
+            XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
+            for claim in ["did not create", "Nothing was written", "Nothing was created"] {
+                XCTAssertFalse(message.contains(claim), message)
+            }
+        }
+        XCTAssertEqual(mail.triggers, 1, "the write committed and the upload was requested")
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(try store.count("recipients"), 0)
+        XCTAssertEqual(store.emlxFiles(), [])
+    }
+
+    /// Runs a rich call that must be refused with no upload request, no GUI call and the store as it
+    /// was, and returns the error and the outcome column of the `direct` timing rows.
+    private func refusedRichCall(body: String, format: BodyFormat, bcc: [String]? = nil) async throws
+        -> (message: String, outcomes: Set<String>) {
+        let before = try store.rowCounts()
+        let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
+        let csv = store.mailRoot.deletingLastPathComponent().appendingPathComponent("timing-\(UUID().uuidString).csv").path
+        let path = try path(mail)
+        var refusal: String?
+        do {
+            _ = try await DirectDraftPath.createDraft(
+                csvPath: csv, directEnabled: true, format: format,
+                direct: {
+                    await path.attempt(to: ["to@example.invalid"], subject: "Fixture subject", body: body, cc: nil, bcc: bcc,
+                                       attachments: nil, format: format, fromAddress: FixtureDraftStore.sender)
+                },
+                gui: { XCTFail("no GUI for a rich call"); return "GUI" })
+        } catch MailError.invalidParameter(let message) { refusal = message }
+        XCTAssertEqual(mail.triggers, 0)
+        XCTAssertEqual(try store.rowCounts(), before)
+        XCTAssertEqual(store.emlxFiles(), [])
+        return (try XCTUnwrap(refusal, "the call must be refused"), Set(try TimingRow.read(csv).direct.map { $0.outcome }))
+    }
+
+    // spec-example: message-composition / an oversized HTML body is refused with the limit
+    func testAnOversizedHTMLBodyIsRefusedWithTheLimit() async throws {
+        let body = "<p>" + String(repeating: "a", count: AppendDraftTool.maxBodyOctets - 2)
+        XCTAssertEqual(body.utf8.count, AppendDraftTool.maxBodyOctets + 1)
+        let (message, outcomes) = try await refusedRichCall(body: body, format: .html)
+        XCTAssertTrue(message.contains("5000000"), message)
+        XCTAssertFalse(message.contains("visible text"), "the body has text; only the size is wrong: \(message)")
+        XCTAssertTrue(message.contains("transport: \"imap\" uses the same renderer"), message)
+        XCTAssertEqual(outcomes, ["not_attempted:format"])
+    }
+
+    // spec-example: message-composition / the render reason wins over Bcc in the whole attempt
+    func testTheRenderReasonWinsOverBccInTheWholeAttempt() async throws {
+        let (message, outcomes) = try await refusedRichCall(body: "<img src=\"x\">", format: .html, bcc: ["c@example.invalid"])
+        XCTAssertTrue(message.contains(IMAPMIMEDraftBody.noVisibleText), message)
+        XCTAssertFalse(message.lowercased().contains("bcc"), message)
+        XCTAssertTrue(message.contains("Nothing was written"), message)
+        XCTAssertEqual(outcomes, ["not_attempted:format"])
+    }
+
+    // spec-example: message-composition / a renderable rich body with Bcc fails with the Bcc reason in the whole attempt
+    func testARenderableRichBodyWithBccFailsWithTheBccReason() async throws {
+        let (message, outcomes) = try await refusedRichCall(body: "**Hi** there", format: .markdown, bcc: ["c@example.invalid"])
+        XCTAssertTrue(message.contains("bcc is not written directly"), message)
+        XCTAssertTrue(message.contains("Nothing was written"), message)
+        XCTAssertEqual(outcomes, ["not_attempted:bcc"])
+    }
+
+    // spec-example: message-composition / Markdown that renders over the limit is refused with the limit
+    func testMarkdownThatRendersOverTheLimitIsRefusedWithTheLimit() async throws {
+        let body = String(repeating: "&", count: AppendDraftTool.maxBodyOctets / 4 + 1)
+        let (message, outcomes) = try await refusedRichCall(body: body, format: .markdown)
+        XCTAssertTrue(message.contains("5000000"), message)
+        XCTAssertTrue(message.contains("rendered"), "it is the rendered HTML that is too long: \(message)")
+        XCTAssertEqual(outcomes, ["not_attempted:format"])
+    }
+
+    // spec-example: message-composition / a failed store write is rolled back before any upload request
+    func testAFailedStoreWriteIsRolledBackBeforeAnyUploadRequest() async throws {
+        try store.exec("""
+            CREATE TRIGGER refuse_recipients BEFORE INSERT ON recipients
+            BEGIN SELECT RAISE(ABORT, 'fixture refuses recipients'); END;
+            """)
+        let (message, outcomes) = try await refusedRichCall(body: "**Hi** there", format: .markdown)
+        XCTAssertTrue(message.contains("fixture refuses recipients"), message)
+        XCTAssertTrue(message.contains("rolled back"), message)
+        XCTAssertTrue(message.contains("no upload was requested"), message)
+        XCTAssertTrue(message.contains("did not create this draft"), message)
+        XCTAssertFalse(message.contains("Nothing was written"), message)
+        XCTAssertFalse(message.contains("Drafts mailbox"), message)
+        XCTAssertEqual(outcomes, ["not_attempted:insert"])
     }
 
     // spec-example: message-composition / named To and Cc rows are gone when the GUI path starts

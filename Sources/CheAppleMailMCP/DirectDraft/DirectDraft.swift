@@ -27,7 +27,7 @@ enum DirectDraft {
         var reason: String {
             switch self {
             case .disabled: return "\(DirectDraft.envKey) is not set"
-            case .format: return "only plain text is written directly"
+            case .format: return "the body cannot be rendered in its format (html with no visible text, or Markdown that cannot be parsed or is too long)"
             case .attachments: return "attachments are not written directly"
             case .bcc: return "bcc is not written directly"
             case .noRecipient: return "no To recipient"
@@ -42,13 +42,28 @@ enum DirectDraft {
         }
     }
 
-    static func eligibility(enabled: Bool, format: BodyFormat, to: [String], cc: [String], bcc: [String],
+    static func eligibility(enabled: Bool, format: BodyFormat, body: String = "", to: [String], cc: [String], bcc: [String],
+                            attachments: [String], subject: String, fromAddress: String?,
+                            signature: ComposeSignatureSelection = .mailDefault,
+                            renderer: (String, BodyFormat) throws -> RenderedBody = { try renderBody($0, format: $1) }) -> Ineligible? {
+        // A plain body always renders, so it is not rendered here; nothing is while disabled.
+        eligibility(enabled: enabled, format: format,
+                    bodyRenders: !enabled || format == .plain || (try? renderer(body, format)) != nil,
+                    to: to, cc: cc, bcc: bcc, attachments: attachments, subject: subject,
+                    fromAddress: fromAddress, signature: signature)
+    }
+
+    /// The closed list with condition 1 already decided by the caller, who rendered the body
+    /// once and keeps the result for the message (#477 verify).
+    static func eligibility(enabled: Bool, format: BodyFormat, bodyRenders: Bool, to: [String], cc: [String], bcc: [String],
                             attachments: [String], subject: String, fromAddress: String?,
                             signature: ComposeSignatureSelection = .mailDefault) -> Ineligible? {
         guard enabled else { return .disabled }
-        guard format == .plain else { return .format }
+        // #477: Markdown and HTML are written directly too; condition 1 is a rich body that cannot be rendered.
+        guard bodyRenders else { return .format }
         guard attachments.isEmpty else { return .attachments }
-        // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc goes to the GUI path.
+        // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc is not written directly:
+        // a plain call goes to the GUI path, a rich one fails (#477).
         guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
         // Condition 5 across every entry, then condition 6: the first condition that holds is reported.
@@ -111,6 +126,82 @@ enum DirectDraft {
 
     // MARK: - MIME
 
+    /// The two parts of the draft's `multipart/alternative` body (#477).
+    struct RenderedBody: Equatable {
+        let plain: String
+        let html: String
+    }
+
+    /// Mail's own `<html>`/`<body>` shell around the draft's HTML.
+    static func htmlDocument(_ inner: String) -> String {
+        "<html><head></head><body dir=\"auto\" style=\"overflow-wrap: break-word; "
+            + "-webkit-nbsp-mode: space; line-break: after-white-space;\">\n" + inner + "\n</body></html>"
+    }
+
+    /// The body in its format, rendered by the explicit IMAP draft path's renderer so that a
+    /// `create_draft` call renders the same on both paths (#477, choice A). `plain` keeps the
+    /// layout Mail writes (#472): an empty plain part and the escaped text in the shell.
+    static func renderBody(_ body: String, format: BodyFormat,
+                           markdownParser: (String) throws -> (plain: String, html: String) = IMAPMIMEDraftBody.markdown)
+        throws -> RenderedBody {
+        // A rich body over the IMAP draft body limit is refused before any parser sees it
+        // (#477 verify round 3); the rendered HTML keeps its own limit. Plain has none.
+        if format != .plain, body.utf8.count > AppendDraftTool.maxBodyOctets {
+            throw MailError.invalidParameter("The \(format.rawValue) body exceeds the draft body limit of \(AppendDraftTool.maxBodyOctets) octets")
+        }
+        switch format {
+        case .plain:
+            return plainRendering(body)
+        case .markdown:
+            let rendered = try markdownParser(body)
+            return RenderedBody(plain: rendered.plain, html: htmlDocument(rendered.html))
+        case .html:
+            let plain = IMAPMIMEDraftBody.plainAlternative(body)
+            if !body.isEmpty, plain.isEmpty { throw MailError.invalidParameter(IMAPMIMEDraftBody.noVisibleText) }
+            return RenderedBody(plain: plain, html: body)
+        }
+    }
+
+    /// The `plain` layout: an empty plain part and the escaped lines joined by `<br>`.
+    static func plainRendering(_ body: String) -> RenderedBody {
+        RenderedBody(plain: "", html: htmlDocument(body.components(separatedBy: "\n").map(escapeHTML).joined(separator: "<br>\n")))
+    }
+
+    /// One `text/<type>` part: `7bit` `us-ascii` when `isSevenBitSafe`, `quoted-printable`
+    /// `utf-8` otherwise (#588, #477). An empty plain part is what Mail writes.
+    static func textPart(_ content: String, type: String) -> String {
+        return isSevenBitSafe(content)
+            ? "Content-Transfer-Encoding: 7bit\nContent-Type: text/\(type);\n\tcharset=us-ascii\n\n\(content)"
+            : "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/\(type);\n\tcharset=utf-8\n\n"
+                + quotedPrintable(Data(content.utf8))
+    }
+
+    /// Whether a part can go out as `7bit` (RFC 2045 §2.7): ASCII, no NUL, no carriage return
+    /// outside a CRLF pair, and no line longer than `maxLineOctets` with its LF or CRLF ending
+    /// excluded (#477 verify).
+    static func isSevenBitSafe(_ content: String) -> Bool {
+        // One pass over the UTF-8 view, without copying it (#477 verify round 3).
+        var lineLength = 0
+        var pendingCR = false
+        for b in content.utf8 {
+            if pendingCR {
+                guard b == 0x0A else { return false }   // a carriage return not followed by a line feed
+                pendingCR = false
+                lineLength = 0
+                continue
+            }
+            switch b {
+            case 0x0A: lineLength = 0
+            case 0x0D: pendingCR = true
+            case 0x00, 0x80...: return false
+            default:
+                lineLength += 1
+                if lineLength > maxLineOctets { return false }
+            }
+        }
+        return !pendingCR
+    }
+
     struct Message {
         let mime: Data
         let messageIdNoBrackets: String
@@ -131,6 +222,18 @@ enum DirectDraft {
     /// `maxLineOctets` goes out as quoted-printable too (#588).
     static func buildMessage(fromName: String?, fromAddress: String, to: [String], cc: [String] = [],
                              subject: String, body: String,
+                             date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
+                             mailVersion: String, timeZone: TimeZone = .current) -> Message {
+        // A plain body always renders.
+        buildMessage(fromName: fromName, fromAddress: fromAddress, to: to, cc: cc, subject: subject,
+                     rendered: plainRendering(body), date: date, documentUUID: documentUUID,
+                     messageIdLocalPart: messageIdLocalPart, boundary: boundary, mailVersion: mailVersion,
+                     timeZone: timeZone)
+    }
+
+    /// The draft with an already rendered body (#477): the plain part and the HTML part.
+    static func buildMessage(fromName: String?, fromAddress: String, to: [String], cc: [String] = [],
+                             subject: String, rendered: RenderedBody,
                              date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
                              mailVersion: String, timeZone: TimeZone = .current) -> Message {
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "localhost"
@@ -155,26 +258,12 @@ enum DirectDraft {
             addressHeader("To", to),
         ] + (cc.isEmpty ? [] : [addressHeader("Cc", cc)])
 
-        let html = "<html><head></head><body dir=\"auto\" style=\"overflow-wrap: break-word; "
-            + "-webkit-nbsp-mode: space; line-break: after-white-space;\">\n"
-            + body.components(separatedBy: "\n").map(escapeHTML).joined(separator: "<br>\n")
-            + "\n</body></html>"
-        let ascii = html.unicodeScalars.allSatisfy { $0.isASCII }
-        // RFC 5322 §2.1.1 limits a line to 998 octets (line ending excluded),
-        // and a 7bit part does not fold. An ASCII html part with a longer line
-        // goes out as quoted-printable, which soft-wraps at 76 (#588). Short
-        // ASCII bodies keep the 7bit layout Mail itself writes (#472).
-        let sevenBitSafe = ascii
-            && !html.utf8.split(separator: 0x0A, omittingEmptySubsequences: false)
-                .contains { $0.count > maxLineOctets }
-        let htmlPart = sevenBitSafe
-            ? "Content-Transfer-Encoding: 7bit\nContent-Type: text/html;\n\tcharset=us-ascii\n\n\(html)"
-            : "Content-Transfer-Encoding: quoted-printable\nContent-Type: text/html;\n\tcharset=utf-8\n\n"
-                + quotedPrintable(Data(html.utf8))
-
+        // RFC 5322 §2.1.1 limits a line to 998 octets (line ending excluded), and a 7bit part
+        // does not fold, so a part with a longer line goes out as quoted-printable (#588).
+        // Short ASCII parts keep the 7bit layout Mail itself writes (#472).
         let text = headers.joined(separator: "\n") + "\n\n"
-            + "--\(marker)\nContent-Transfer-Encoding: 7bit\nContent-Type: text/plain;\n\tcharset=us-ascii\n\n\n"
-            + "--\(marker)\n\(htmlPart)\n"
+            + "--\(marker)\n\(textPart(rendered.plain, type: "plain"))\n"
+            + "--\(marker)\n\(textPart(rendered.html, type: "html"))\n"
             + "--\(marker)--\n"
         return Message(mime: Data(text.utf8), messageIdNoBrackets: messageId)
     }
