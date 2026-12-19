@@ -60,7 +60,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     private func csvPath() -> String { store.root.appendingPathComponent("timing-\(UUID().uuidString).csv").path }
 
     private func call(_ mail: FakeDirectDraftMail, csv: String, body: String = "My answer", format: BodyFormat = .plain,
-                      bcc: [String]? = nil, includeOriginal: Bool = true, subject: String = "Re: Plan") async throws -> String {
+                      bcc: [String]? = nil, includeOriginal: Bool = true, subject: String = "Re: Plan",
+                      configure: (inout DirectDraftPath) -> Void = { _ in }) async throws -> String {
         var path = DirectDraftPath(
             controller: mail,
             reader: try EnvelopeIndexReader(databasePath: store.databasePath,
@@ -70,6 +71,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         path.accountUUIDs = { _ in [FixtureDraftStore.account] }
         path.accountSignatureIDs = { _ in [] }
         path.prefersTraditionalChinese = { false }
+        configure(&path)
         let ready = path
         return try await DirectDraftPath.createDraft(
             csvPath: csv, directEnabled: true, format: format, isReply: true,
@@ -212,6 +214,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("no file", ["missing or unreadable"], { try self.addOriginal(10, file: false) }),
             ("another id in the file", ["does not hold exactly the requested Message-ID"], { try self.addOriginal(10, fileId: "q@x") }),
             ("a second id in the file", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
+            ("a second id too long for our header", ["does not hold exactly"], {
+                try self.addOriginal(10, idHeader: "<p@x>\n <\(String(repeating: "a", count: 983))@x>") }),
             ("the id only in a comment", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<q@x> (was <p@x>)") }),
             ("the id only in a comment of a broken token", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<broken (see <p@x>)") }),
             ("no text", ["no text to quote", "include_original: false"], {
@@ -300,16 +304,64 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     // spec-example: message-composition / the account is read from the mailbox URL's authority
     func testTheAccountIsReadFromTheMailboxURLsAuthority() async throws {
-        try store.exec("INSERT INTO mailboxes (ROWID, url) VALUES (4, 'imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y')")
+        let url = "imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y"
+        try store.exec("INSERT INTO mailboxes (ROWID, url) VALUES (4, '\(url)')")
         try addOriginal(10, mailbox: 4, file: false)
-        let dir = store.mailRoot.appendingPathComponent(
-            "\(Self.other)/INBOX.mbox/x:.mbox/\(FixtureDraftStore.account).mbox/y.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
+        // Its file is readable, so a lookup that took the path for the account would choose it.
+        let components = try XCTUnwrap(MailboxURL.decode(url)).pathComponents.filter { !$0.isEmpty }.map { "\($0).mbox" }.joined(separator: "/")
+        let dir = store.mailRoot.appendingPathComponent("\(Self.other)/\(components)/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let mime = "From: Ann Lee <ann@example.invalid>\nSubject: Plan\nMessage-Id: <p@x>\nContent-Type: text/plain\n\nother account\n"
+        try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date()).write(to: dir.appendingPathComponent("10.emlx"))
+        let alone = try await run(uploading()).text
+        XCTAssertTrue(alone.contains("message 10"), alone)
+
         try addOriginal(20, body: "this account\n")
-        XCTAssertEqual(try EnvelopeIndexReader(databasePath: store.databasePath).messages(withMessageIdHash: DirectDraft.messageIdHash("p@x")).map(\.rowId), [10, 20])
+        let both = try await run(uploading()).text
+        XCTAssertTrue(both.contains("message 20"), both)
         XCTAssertTrue(DirectDraftReply.isIn(account: FixtureDraftStore.account.lowercased(), mailboxURL: "imap://\(FixtureDraftStore.account)/INBOX"))
-        XCTAssertFalse(DirectDraftReply.isIn(account: FixtureDraftStore.account, mailboxURL: "imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y"))
-        let (text, _) = try await run(uploading())
-        XCTAssertTrue(text.contains("message 20"), text)
+    }
+
+    // spec-example: message-composition / a store that refuses the write lock is not called rolled back
+    func testAStoreThatRefusesTheWriteLockIsNotCalledRolledBack() async throws {
+        try addOriginal(10)
+        let before = try contents(), csv = csvPath()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(store.databasePath, &db), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil), SQLITE_OK)
+        do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv); XCTFail("expected the refusal") }
+        catch MailError.invalidParameter(let message) {
+            XCTAssertTrue(message.contains("could not be opened for writing") && message.contains("Nothing was written"), message)
+            XCTAssertFalse(message.contains("rolled back"), message)
+        }
+        XCTAssertEqual(sqlite3_exec(db, "ROLLBACK", nil, nil, nil), SQLITE_OK)
+        XCTAssertEqual(try contents(), before)
+        XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:writer_open"])
+    }
+
+    // spec-example: compose-timing / a failed write that was not undone has its own outcome
+    func testAFailedWriteThatWasNotUndoneHasItsOwnOutcome() async throws {
+        try addOriginal(10)
+        struct HookFailure: Error {}
+        let csv = csvPath()
+        var directory = ""
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
+        do {
+            _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv) { path in
+                path.prepareWriter = { writer in
+                    writer.placementHook = { step in
+                        guard case .filePlaced(let file) = step else { return }
+                        directory = (file as NSString).deletingLastPathComponent
+                        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory)
+                        throw HookFailure()
+                    }
+                }
+            }
+            XCTFail("expected the refusal")
+        } catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("could not be fully reversed"), message) }
+        let rows = try TimingRow.read(csv).direct
+        XCTAssertFalse(rows.isEmpty)
+        XCTAssertEqual(Set(rows.map { $0.outcome }), ["write_not_reversed"])
     }
 }

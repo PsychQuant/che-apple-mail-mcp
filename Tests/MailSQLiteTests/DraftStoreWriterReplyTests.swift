@@ -211,20 +211,37 @@ final class DraftStoreWriterReplyTests: XCTestCase {
     // spec-example: message-composition / a failed write that leaves its file behind is not called rolled back
     func testAFailedWriteThatLeavesItsFileBehindIsNotReversed() throws {
         struct HookFailure: Error {}
+        for permissions in [0o555, 0o000] {   // the file can be seen but not removed; it cannot even be looked at
+            let writer = try DraftStoreWriter(databasePath: databasePath)
+            var directory = ""
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
+            writer.placementHook = { step in
+                guard case .filePlaced(let path) = step else { return }
+                directory = (path as NSString).deletingLastPathComponent
+                try FileManager.default.setAttributes([.posixPermissions: permissions], ofItemAtPath: directory)
+                throw HookFailure()
+            }
+            XCTAssertThrowsError(try writer.insert(draft(subject: "Plan", references: []), emlx: Data("x".utf8))) {
+                guard case .notReversed(let why)? = $0 as? DraftStoreWriter.WriteError else { return XCTFail("\($0)") }
+                XCTAssertTrue(why.contains("HookFailure") && why.contains("message file"), why)
+            }
+            XCTAssertEqual(rows("SELECT count(*) FROM messages"), [["1"]], "the rows are rolled back")
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory)
+            XCTAssertEqual(emlxFiles().count, 1)
+            try FileManager.default.removeItem(atPath: directory)
+        }
+    }
+
+    func testAFileThatIsAlreadyGoneCountsAsRemoved() throws {
+        struct HookFailure: Error {}
         let writer = try DraftStoreWriter(databasePath: databasePath)
-        var directory = ""
-        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
         writer.placementHook = { step in
             guard case .filePlaced(let path) = step else { return }
-            directory = (path as NSString).deletingLastPathComponent
-            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory)
+            try FileManager.default.removeItem(atPath: path)
             throw HookFailure()
         }
         XCTAssertThrowsError(try writer.insert(draft(subject: "Plan", references: []), emlx: Data("x".utf8))) {
-            guard case .notReversed(let why)? = $0 as? DraftStoreWriter.WriteError else { return XCTFail("\($0)") }
-            XCTAssertTrue(why.contains("HookFailure") && why.contains("message file"), why)
+            XCTAssertTrue($0 is HookFailure, "\($0)")
         }
-        XCTAssertEqual(rows("SELECT count(*) FROM messages"), [["1"]], "the rows are rolled back")
-        XCTAssertEqual(emlxFiles().count, 1)
     }
 }

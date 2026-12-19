@@ -24,6 +24,7 @@ final class DirectDraftReplyTests: XCTestCase {
             ("<a@x> junk <b x@x> <c@x", "", ["a@x", "p@x"]),
             ("(see <c@x>) <a@x> \"<d@x>\" <not-an-id>", "", ["a@x", "p@x"]),
             ("<broken (see <c@x>) \"<d@x>\" <a@x>", "", ["a@x", "p@x"]),
+            ("(unfinished (see <c@x>) <a@x>", "", ["a@x", "p@x"]),
         ]
         for c in cases {
             let chain = DirectDraftReply.chain(parent: "p@x", references: c.references, inReplyTo: c.inReplyTo)
@@ -48,17 +49,20 @@ final class DirectDraftReplyTests: XCTestCase {
             ("( <a@x>", ["a@x"]), ("\" <a@x>", ["a@x"]), ("( \" <a@x> \"b\" <c@x>", ["c@x"]),
             ("<(a)@x> <\"q\"@x>", ["(a)@x", "\"q\"@x"]), ("<@x> <a@> <@>", []), ("<a@b@c>", ["a@b@c"]),
             ("<bad(comment <c@x>)@x> <e@x>", ["e@x"]), ("<bad (see> <c@x>) <e@x>", ["e@x"]), ("<bad \"q> <c@x>\" <e@x>", ["e@x"]),
+            ("( ( (a (<c@x>)) <d@x> (<f@x>) <e@x>", ["d@x", "e@x"]),
             ("<a(b<e@x>", ["e@x"]), ("<broken (see <c@x>)", []),
         ]
         for c in cases { XCTAssertEqual(DirectDraftReply.ids(c.header), c.ids, c.header) }
         let many = String(repeating: "(\"", count: 200_000)
         XCTAssertEqual(DirectDraftReply.ids(many + "<a@x>"), ["a@x"], "an unclosed opener is looked for once")
+        XCTAssertEqual(DirectDraftReply.ids(String(repeating: "(", count: 200_000) + "a)<a@x>"), ["a@x"])
         XCTAssertEqual(DirectDraftReply.ids(String(repeating: "<a ", count: 200_000) + "<a@x>"), ["a@x"], "each token is reread once")
     }
 
     func testAnIdFitsItsOwnHeaderLineExactly() {
         func id(_ octets: Int) -> String { String(repeating: "a", count: octets - 2) + "@x" }
         XCTAssertEqual(DirectDraftReply.ids("<\(id(984))> <\(id(985))>"), [id(984)])
+        XCTAssertEqual(DirectDraftReply.ids("<p@x> <\(id(985))>", anyLength: true), ["p@x", id(985)], "the original's own header counts every id")
         let headers = DirectDraftReply.headers(chain: [id(984), "p@x"])
         XCTAssertEqual(headers[1].components(separatedBy: "\n").map(\.utf8.count), [998, 6])
         XCTAssertEqual(try DirectDraftReply.parse(["reply_to_message_id": .string(id(983))], directEnabled: true)?.parentID, id(983))
@@ -162,7 +166,9 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertTrue(commented.hasPrefix("<body><p>Yes</p><br id=") && commented.hasSuffix("</div><br>\n</body><!-- </body> -->"), commented)
         for body in ["<p>Yes</p><!-- </body> -->", "<p title=\"</body>\">Yes</p>", "<script>\"</body>\"</script><p>Yes</p>",
                      "<textarea></body></textarea><p>Yes</p>", "<template><div></body></template><p>Yes</p>", "<p>Yes</p></bodyx>", "1 < 2 <",
-                     "<!DOCTYPE html><ul><li>Yes<li>x</ul><table><tr><td>a</table><img src=\"x\"><br/><p>Yes", "a</3> b</div>"] {
+                     "<!DOCTYPE html><ul><li>Yes<li>x</ul><table><tr><td>a</table><img src=\"x\"><br/><p>Yes", "a</3> b</div>",
+                     "<p>a<p>b<div>c</div>", "<ul><li><p>a</ul>", "<dl><dt>a<dd>b</dl><select><option>a<option>b</select><p hidden>Yes",
+                     "<x-12345678901234567890>a</x-12345678901234567890>"] {
             let quoted = try html(body)
             XCTAssertTrue(quoted.hasPrefix(body + "<br id="), quoted)
         }
@@ -175,11 +181,23 @@ final class DirectDraftReplyTests: XCTestCase {
         for body in ["<p>Yes</p><!-- open", "<p>Yes</p><style>p{}", "<template><p>Yes</p>", "<p>Yes</p><a href=\"x",
                      "<p>Yes</p><!-- open </body>", "<textarea>Yes", "<plaintext>Yes</body>", "<p>Yes</p><iframe>",
                      "<div hidden><p>Yes</p>", "<body><div>Yes</body>", "<b><i>Yes</b></i>", "<div/>Yes",
-                     "<svg><![CDATA[a > b </body>]]></svg><p>Yes</p>", "<math></math>", "1 < 2 </", "<p>Yes</p><?x"] {
+                     "<svg><![CDATA[a > b </body>]]></svg><p>Yes</p>", "<math></math>",
+                     "<template><svg><![CDATA[a > b </template> </body>]]></svg></template><p>Yes</p>",
+                     "<frameset><frame src=\"x\"></frameset>", "<li>Yes", "<body><table><tr><td>Yes</body>", "<p><b>Yes</p>",
+                     "<mail-preview-box-a>Yes</mail-preview-box-b>", "<div><p>Yes", "1 < 2 </", "<p>Yes</p><?x"] {
             XCTAssertThrowsError(try DirectDraftReply.addQuote(quote("a"), to: .init(plain: "", html: body), format: .html), body) {
                 XCTAssertTrue(($0 as? DirectDraftReply.Unusable)?.reason.contains("include_original: false") == true, "\($0)")
             }
         }
+    }
+
+    func testThePlaceOfTheQuoteIsFoundInLinearTime() {
+        let depth = 50_000
+        let nested = String(repeating: "<div>", count: depth) + "x" + String(repeating: "</div>", count: depth)
+        XCTAssertEqual(IMAPMIMEDraftBody.endOfBody(nested), nested.endIndex)
+        XCTAssertNil(IMAPMIMEDraftBody.endOfBody(String(repeating: "<div>", count: depth) + String(repeating: "</b>", count: depth)))
+        let items = "<ul>" + String(repeating: "<li>x", count: depth) + "</ul>"
+        XCTAssertEqual(IMAPMIMEDraftBody.endOfBody(items), items.endIndex)
     }
 
     // spec-example: message-composition / the whitespace of a plain-text original
