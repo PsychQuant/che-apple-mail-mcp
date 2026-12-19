@@ -58,7 +58,7 @@ enum DirectDraftReply {
     /// One Message-ID, with or without angle brackets.
     private static func messageID(_ text: String) -> String? {
         let core = text.hasPrefix("<") && text.hasSuffix(">") ? String(text.dropFirst().dropLast()) : text
-        return isToken(core) ? core : nil
+        return isMessageID(core, on: "In-Reply-To: <>") ? core : nil
     }
 
     // MARK: - References
@@ -66,19 +66,58 @@ enum DirectDraftReply {
     /// The longest chain written: its first id and the last ones. A received header may hold any number.
     static let maxChain = 100
 
-    /// Printable ASCII without spaces or angle brackets, short enough for its own header line.
-    private static func isToken(_ id: String) -> Bool {
-        !id.isEmpty && id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 }
-            && "In-Reply-To: <>".utf8.count + id.utf8.count <= DirectDraft.maxLineOctets
+    /// Printable ASCII without spaces or angle brackets, with an `@` that has text on both sides, short
+    /// enough to stand alone on a header line that begins with `label`. Real mail holds ids outside the
+    /// RFC 5322 dot-atom form, so nothing more is asked of it.
+    private static func isMessageID(_ id: String, on label: String) -> Bool {
+        id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 }
+            && id.utf8.dropFirst().dropLast().contains(64)
+            && label.utf8.count + id.utf8.count <= DirectDraft.maxLineOctets
     }
 
-    /// The usable `<id>` tokens of a header value, in order. Anything else in it is ignored.
+    /// The usable `<id>` tokens of a header value, in order. Comments in parentheses and quoted strings
+    /// are skipped (RFC 5322 section 3.2); anything else that is no id is ignored.
     static func ids(_ header: String) -> [String] {
-        header.components(separatedBy: "<").dropFirst().compactMap { piece in
-            guard let end = piece.firstIndex(of: ">") else { return nil }
-            let id = String(piece[..<end])
-            return isToken(id) ? id : nil
+        let bytes = Array(header.utf8)
+        var found: [String] = []
+        var start: Int?
+        var unclosed: Set<UInt8> = []   // an opener without an end is looked for once, so the scan stays linear
+        var i = 0
+        while i < bytes.count {
+            let c = bytes[i]
+            if let open = start, c == 62 {
+                let id = String(decoding: bytes[open..<i], as: UTF8.self)
+                if isMessageID(id, on: "References: <>") { found.append(id) }
+                start = nil
+            } else if c == 60 {
+                start = i + 1
+            } else if start == nil, c == 40 || c == 34, !unclosed.contains(c) {
+                if let end = endOfSkipped(bytes, from: i) { i = end; continue }
+                unclosed.insert(c)
+            }
+            i += 1
         }
+        return found
+    }
+
+    /// Just past the comment or quoted string that opens at `from`, or nil when it has no end.
+    private static func endOfSkipped(_ bytes: [UInt8], from: Int) -> Int? {
+        let quoted = bytes[from] == 34
+        var depth = 1
+        var i = from + 1
+        while i < bytes.count {
+            switch bytes[i] {
+            case 92: i += 1   // the next character is escaped
+            case 34 where quoted: return i + 1
+            case 40 where !quoted: depth += 1
+            case 41 where !quoted:
+                depth -= 1
+                if depth == 0 { return i + 1 }
+            default: break
+            }
+            i += 1
+        }
+        return nil
     }
 
     /// RFC 5322 §3.6.4: the parent's chain, or its single `In-Reply-To`, then the parent itself.
@@ -125,10 +164,12 @@ enum DirectDraftReply {
         return when.map { "On \($0), \(name) wrote:" } ?? "\(name) wrote:"
     }
 
-    /// The original's plain text, or the plain-text alternative of its HTML; "" when it has none.
+    /// The original's plain text without the line breaks at its end, or the plain-text alternative of its HTML; "" when it has none.
     static func quotedText(textBody: String?, htmlBody: String?) -> String {
-        let text = lineEnds(textBody ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? lineEnds(IMAPMIMEDraftBody.plainAlternative(htmlBody ?? "")) : text
+        var text = lineEnds(textBody ?? "")
+        guard text.contains(where: { !$0.isWhitespace }) else { return lineEnds(IMAPMIMEDraftBody.plainAlternative(htmlBody ?? "")) }
+        while text.hasSuffix("\n") { text.removeLast() }
+        return text
     }
 
     private static func lineEnds(_ text: String) -> String {
@@ -136,18 +177,19 @@ enum DirectDraftReply {
     }
 
     /// The caller's body with the quote after and outside it, in the markup Mail was observed to
-    /// use. `plain` keeps its empty plain part (#472).
-    static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) -> DirectDraft.RenderedBody {
+    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` when an HTML body ends where
+    /// the quote would not show.
+    static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
+        guard let end = IMAPMIMEDraftBody.endOfBody(rendered.html) else {
+            throw Unusable(reason: "the HTML body ends inside a comment, a tag, or an element whose content is not shown, so the quote "
+                + "would not show; close it, or pass include_original: false")
+        }
         let lines = lineEnds(quote.text).components(separatedBy: "\n")
         let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
             + "<blockquote type=\"cite\"><div>\(DirectDraft.escapeHTML(quote.attribution))</div><br class=\"Apple-interchange-newline\">"
             + "<div>\(lines.map(DirectDraft.escapeHTML).joined(separator: "<br>\n"))</div></blockquote></div><br>"
         var html = rendered.html
-        if let end = html.range(of: "</body", options: [.caseInsensitive, .backwards, .literal]) {
-            html.insert(contentsOf: markup + "\n", at: end.lowerBound)
-        } else {
-            html += markup
-        }
+        html.insert(contentsOf: end == html.endIndex ? markup : markup + "\n", at: end)
         guard format != .plain else { return DirectDraft.RenderedBody(plain: rendered.plain, html: html) }
         let quoted = lines.map { $0.isEmpty ? ">" : "> \($0)" }
         return DirectDraft.RenderedBody(
@@ -176,7 +218,7 @@ enum DirectDraftReply {
                 continue
             }
             // The index row and the file must name the same message.
-            guard ids(content.messageId).first == request.parentID else { continue }
+            guard ids(content.messageId) == [request.parentID] else { continue }
             if request.includeOriginal, content.fromPartialEmlx { partial = true; continue }
             return Original(
                 rowId: row.rowId,

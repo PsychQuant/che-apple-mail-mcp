@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   [#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
   `reply_to_message_id`, until now for `transport: "imap"` only, also works on the
   Mail transport when the direct write is enabled: the draft carries `In-Reply-To`
-  and the full `References` chain, and quotes the original's plain text unless the
+  and the `References` chain (at most 100 ids), and quotes the original's plain text unless the
   new `include_original` is `false`. The original is found by its Message-ID in
   the local index, in any account. Recipients and subject stay explicit. The rows
   follow what Mail wrote for a reply draft of its own: a conversation of its own,

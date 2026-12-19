@@ -180,7 +180,7 @@ struct DirectDraftPath {
 
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
     /// attempt (when enabled) and, unless it created the draft, the GUI path for a plain call
-    /// (a markdown or html call, #477, and a reply, #478, fail instead),
+    /// that is not a reply (a markdown or html call, #477, and a reply, #478, fail instead),
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
     static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain, isReply: Bool = false,
                             direct: () async -> Outcome,
@@ -396,7 +396,9 @@ struct DirectDraftPath {
         guard let ownBody = format == .plain ? DirectDraft.plainRendering(body) : richRendering else {
             return .notAttempted(.ineligible(.format))
         }
-        let rendered = original?.quote.map { DirectDraftReply.addQuote($0, to: ownBody, format: format) } ?? ownBody
+        let rendered: DirectDraft.RenderedBody
+        do { rendered = try original?.quote.map { try DirectDraftReply.addQuote($0, to: ownBody, format: format) } ?? ownBody }
+        catch { return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription)) }
         let message = DirectDraft.buildMessage(
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
             subject: subject, rendered: rendered, replyChain: original?.chain ?? [], date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),

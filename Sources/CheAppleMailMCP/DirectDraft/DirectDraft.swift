@@ -63,7 +63,7 @@ enum DirectDraft {
         guard bodyRenders else { return .format }
         guard attachments.isEmpty else { return .attachments }
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc is not written directly:
-        // a plain call goes to the GUI path, a rich one (#477) or a reply (#478) fails.
+        // a plain call that is not a reply goes to the GUI path, a rich one (#477) or a reply (#478) fails.
         guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
         // Condition 5 across every entry, then condition 6: the first condition that holds is reported.

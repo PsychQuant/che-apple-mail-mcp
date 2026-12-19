@@ -285,6 +285,21 @@ public final class DraftStoreWriter {
         }
     }
 
+    /// The other rows a reply stores differently from a plain draft, and the conversation it must have
+    /// of its own. `subject` is compared as the column itself compares, because an existing row is reused.
+    private func verifyReplyRow(message mid: Int64, conversation: Int64, messageIdHash: Int64, prefix: String?, subject: String) throws {
+        let matches = try scalarInt("""
+            SELECT count(*) FROM messages m
+            JOIN subjects s ON s.ROWID = m.subject
+            JOIN conversations c ON c.conversation_id = m.conversation_id
+            JOIN conversation_id_message_id l ON l.conversation_id = m.conversation_id
+            WHERE m.ROWID = ? AND typeof(m.root_status) = 'integer' AND m.root_status = 0
+              AND m.subject_prefix IS ? AND s.subject = ? AND m.conversation_id = ? AND l.message_id = ?
+              AND (SELECT count(*) FROM conversation_id_message_id WHERE conversation_id = m.conversation_id) = 1
+            """, [.int(mid), prefix.map(Value.text) ?? .null, .text(subject), .int(conversation), .int(messageIdHash)])
+        guard matches == 1 else { throw WriteError.sql("reply rows differ from the expected rows") }
+    }
+
     /// Mail keeps the `Re: ` of a reply apart from the bare subject it shares with the original (#478).
     static func splitReplyPrefix(_ subject: String) -> (prefix: String?, subject: String) {
         let prefix = "Re: "
@@ -357,7 +372,8 @@ public final class DraftStoreWriter {
             }
             // One row per reference, the first as the originator, as Mail writes a reply (#478).
             for (index, reference) in d.references.enumerated() {
-                try run("INSERT INTO message_references(message, reference, is_originator) VALUES (?, ?, ?)",
+                // OR ABORT: no reference row may replace one of another message (#478).
+                try run("INSERT OR ABORT INTO message_references(message, reference, is_originator) VALUES (?, ?, ?)",
                         [.int(mid), .int(reference), .int(index == 0 ? 1 : 0)])
             }
             try run("INSERT INTO searchable_messages(message_id, message, transaction_id, message_body_indexed, reindex_type) VALUES (?, ?, 1, 1, 0)",
@@ -371,8 +387,11 @@ public final class DraftStoreWriter {
                 throw WriteError.sql("no WriteTransactionGeneration")
             }
             try run("UPDATE properties SET value = ? WHERE key = 'WriteTransactionGeneration'", [.int(wtg + 1)])
-            try verifyRecipients(message: mid, expected: recipientIds)
-            if isReply { try verifyReferences(message: mid, expected: d.references) }
+            if isReply {
+                try verifyReferences(message: mid, expected: d.references)
+                try verifyReplyRow(message: mid, conversation: cid, messageIdHash: d.messageIdHash, prefix: prefix, subject: subject)
+            }
+            try verifyRecipients(message: mid, expected: recipientIds)   // the last statement before COMMIT (#476)
             try exec("COMMIT")
             return Inserted(messageRowId: mid, conversationId: cid, globalDataRowId: gid, actionRowId: aid,
                             messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created,
@@ -405,6 +424,9 @@ public final class DraftStoreWriter {
             }
             try run("DELETE FROM messages WHERE ROWID = ?", [.int(ins.messageRowId)])
             try run("DELETE FROM conversations WHERE conversation_id = ?", [.int(ins.conversationId)])
+            if ins.isReply, try scalarInt("SELECT count(*) FROM message_references WHERE message = ?", [.int(ins.messageRowId)]) != 0 {
+                throw WriteError.sql("a reference row of the draft was not deleted")
+            }
             try exec("COMMIT")
         } catch {
             _ = try? exec("ROLLBACK")

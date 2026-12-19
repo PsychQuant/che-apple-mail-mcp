@@ -156,6 +156,59 @@ enum IMAPMIMEDraftBody {
         return (decoded ?? raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Where text added to the body shows (#478): before the last `</body` end tag, or the end of the input
+    /// when there is none. Nil when the input then ends inside a comment, a tag, a `template`, or an element
+    /// whose content is not markup. Tags are read as `plainAlternative` reads them, so a `</body>` in a
+    /// comment, an attribute value or a script is not taken for one.
+    static func endOfBody(_ html: String) -> String.Index? {
+        let bytes = Array(html.utf8)
+        let notMarkup: Set<String> = ["script", "style", "title", "textarea", "xmp", "iframe", "noembed", "noframes"]
+        let comment = Array("<!--".utf8)
+        var templates = 0
+        var bodyEnd: Int?
+        var endsOpen = false
+        var i = 0
+        while i < bytes.count {
+            guard bytes[i] == 60, i + 1 < bytes.count,
+                  [33, 47, 63].contains(bytes[i + 1]) || (65...90).contains(bytes[i + 1]) || (97...122).contains(bytes[i + 1]) else {
+                i += 1
+                continue
+            }
+            if bytes[i...].starts(with: comment) {
+                guard let end = index(after: Array("-->".utf8), in: bytes, from: i + 2) else { endsOpen = true; break }
+                i = end
+                continue
+            }
+            let open = i
+            let closing = bytes[i + 1] == 47
+            i += bytes[i + 1] == 33 || bytes[i + 1] == 63 || closing ? 2 : 1
+            let start = i
+            while i < bytes.count, !nameEnd.contains(bytes[i]) { i += 1 }
+            let tag = String(decoding: bytes[start..<i].prefix(16).map { (65...90).contains($0) ? $0 | 0x20 : $0 }, as: UTF8.self)
+            // `</` at the very end is text, as a browser shows it.
+            if closing, start == bytes.count { break }
+            let end = endOfTagFound(in: bytes, from: i)
+            guard end.found else { endsOpen = true; break }
+            i = end.end
+            if bytes[open + 1] == 33 || bytes[open + 1] == 63 { continue }
+            if closing {
+                if tag == "body", templates == 0 { bodyEnd = open }
+                if tag == "template", templates > 0 { templates -= 1 }
+            } else if tag == "template" {
+                templates += 1
+            } else if tag == "plaintext" {
+                endsOpen = true
+                break
+            } else if notMarkup.contains(tag) {
+                let bounds = rawTextBounds(tag, in: bytes, from: i)
+                guard bounds.after > bounds.content else { endsOpen = true; break }
+                i = bounds.after
+            }
+        }
+        if let bodyEnd { return html.utf8.index(html.startIndex, offsetBy: bodyEnd) }
+        return endsOpen || templates > 0 ? nil : html.endIndex
+    }
+
     /// What ends a tag's name: an HTML space character, `/` or `>`.
     private static let nameEnd: Set<UInt8> = [9, 10, 12, 13, 32, 47, 62]
 
