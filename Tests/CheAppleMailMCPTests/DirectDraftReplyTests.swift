@@ -194,7 +194,7 @@ final class DirectDraftReplyTests: XCTestCase {
             "<body>Yes</body><div>More</body>", "<body>Yes</body>More", "<body>a</body></body>", "</html></body>", "<body><body>", "<div><body></div>",
             "<html>a</html><p>b</p>", "<body>Yes</body><!-- open", "<body>Yes</body> <",
             // read differently by different readers
-            "<!-- note --!><div hidden>Yes<!-- tail -->", "<!--><div hidden>-->", "<!---><div hidden>-->", "<!-- <!-- -->", "<?x>", "<!x>", "<![CDATA[x]]>",
+            "<!-- note --!><div hidden>Yes<!-- tail -->", "<!-- note --!><div hidden> -->", "<!--><div hidden>-->", "<!---><div hidden>-->", "<!-- <!-- -->", "<?x>", "<!x>", "<![CDATA[x]]>",
             "a</3> b", "1 < 2 </", "<div =\"><div hidden>\">Yes</div>", "<p a=b\"c>x</p>", "<p a= b>x</p>", "<p \"a\">x</p>", "<p a=\"b\"c>x</p>", "<p / a>x</p>",
             "<p a=>x</p>", "<p\u{B}>x</p>", "</p a>", "<style>a</style a>b</style>", "<title>a</titles></title>",
             // not listed
