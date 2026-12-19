@@ -70,9 +70,12 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertEqual(lines([id(984), "p@x"]), [998, 6])
         XCTAssertEqual(lines([id(985), "p@x"]), [11, 988, 6], "folded right after the name")
         XCTAssertEqual(lines([id(995), "p@x"]), [11, 998, 6])
-        XCTAssertEqual(try DirectDraftReply.parse(["reply_to_message_id": .string(id(983))], directEnabled: true)?.parentID, id(983))
-        XCTAssertEqual(DirectDraftReply.headers(chain: [id(983)])[0].utf8.count, 998)
-        XCTAssertThrowsError(try DirectDraftReply.parse(["reply_to_message_id": .string(id(984))], directEnabled: true))
+        XCTAssertEqual(try DirectDraftReply.parse(["reply_to_message_id": .string(id(995))], directEnabled: true)?.parentID, id(995))
+        XCTAssertThrowsError(try DirectDraftReply.parse(["reply_to_message_id": .string(id(996))], directEnabled: true))
+        func parentLines(_ octets: Int) -> [Int] { DirectDraftReply.headers(chain: [id(octets)])[0].components(separatedBy: "\n").map(\.utf8.count) }
+        XCTAssertEqual(parentLines(983), [998])
+        XCTAssertEqual(parentLines(984), [12, 987])
+        XCTAssertEqual(parentLines(995), [12, 998])
     }
 
     // spec-example: message-composition / an id too long for a line is dropped alone
@@ -129,6 +132,12 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertEqual(line("Ann Lee <ann@x>", nil, false), "Ann Lee wrote:")
         XCTAssertEqual(line("ann@x", sent, false), "On 2026-12-19 14:27, ann@x wrote:")
         XCTAssertEqual(line("Ann\r\nLee <ann@x>", nil, false), "Ann Lee wrote:", "one line, whatever the sender header holds")
+    }
+
+    // spec-example: message-composition / the first preferred languages that are Traditional Chinese
+    func testTheFirstPreferredLanguagesThatAreTraditionalChinese() {
+        for id in ["zh-Hant-TW", "zh-TW", "zh-HK", "zh-MO", "zh-Hant"] { XCTAssertTrue(DirectDraftReply.isTraditionalChinese(id), id) }
+        for id in ["zh-Hans-MO", "zh-CN", "zh", "ja-JP", "en-TW", ""] { XCTAssertFalse(DirectDraftReply.isTraditionalChinese(id), id) }
     }
 
     // spec-example: message-composition / an HTML original is quoted without its markup
@@ -275,6 +284,8 @@ final class DirectDraftReplyTests: XCTestCase {
                     .string(String(repeating: "a", count: 1_200) + "@x")] {
             XCTAssertTrue(refusal(["reply_to_message_id": bad]).contains("reply_to_message_id"))
         }
+        XCTAssertTrue(refusal(["reply_to_message_id": .string("p@x"), "subject": .string("Re: Plan\u{0}B")]).contains("subject"))
+        XCTAssertNil(try parse(["subject": .string("a\u{0}b")]), "a draft that is no reply is not changed")
         XCTAssertTrue(refusal(["include_original": .bool(false)]).contains("include_original"))
         XCTAssertTrue(refusal(["include_original": .bool(false)], false).contains("include_original"))
         XCTAssertTrue(refusal(["reply_to_message_id": .string("p@x"), "include_original": .string("no")]).contains("include_original"))
