@@ -52,13 +52,17 @@ enum DirectDraftReply {
         guard let text = raw.stringValue, let id = messageID(text) else {
             throw MailError.invalidParameter("\(idKey) must be one Message-ID such as <parent@x.example>")
         }
+        // SQLite's text binding and the header both end at a NUL, so neither would hold this subject.
+        guard arguments["subject"]?.stringValue?.utf8.contains(0) != true else {
+            throw MailError.invalidParameter("subject must not contain a NUL character in a reply (\(idKey))")
+        }
         return Request(parentID: id, includeOriginal: try requireBool(arguments, key: includeKey, default: true))
     }
 
     /// One Message-ID, with or without angle brackets.
     private static func messageID(_ text: String) -> String? {
         let core = text.hasPrefix("<") && text.hasSuffix(">") ? String(text.dropFirst().dropLast()) : text
-        return isMessageID(core) && fits(core, after: "In-Reply-To: ") ? core : nil
+        return isMessageID(core) && fits(core, after: " ") ? core : nil
     }
 
     // MARK: - References
@@ -171,10 +175,15 @@ enum DirectDraftReply {
         let line = "References: " + ids.joined(separator: " ")
         let references = line.utf8.count <= DirectDraft.maxLineOctets ? line
             : "References:" + (fits(chain[0], after: "References: ") ? " " : "\n ") + ids.joined(separator: "\n ")
-        return ["In-Reply-To: <\(parent)>", references]
+        return ["In-Reply-To:" + (fits(parent, after: "In-Reply-To: ") ? " " : "\n ") + "<\(parent)>", references]
     }
 
     // MARK: - Quote
+
+    /// Whether a language identifier is Traditional Chinese: by its script, or by its region when it names none.
+    static func isTraditionalChinese(_ identifier: String) -> Bool {
+        Locale.Language(identifier: identifier).maximalIdentifier.hasPrefix("zh-Hant")
+    }
 
     /// One line naming who wrote the original and when. Mail localizes its own line; only the
     /// Traditional Chinese wording was observed, so every other language gets English.

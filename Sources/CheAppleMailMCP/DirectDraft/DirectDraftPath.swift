@@ -88,7 +88,7 @@ struct DirectDraftPath {
     var accountUUIDs: @Sendable (String) -> [String] = { AccountMapper.uuids(forEmail: $0) }
     /// #478: whether the attribution line of a quoted original is written in Traditional Chinese.
     var prefersTraditionalChinese: @Sendable () -> Bool = {
-        Locale.preferredLanguages.first.map { $0.hasPrefix("zh-Hant") || $0.hasPrefix("zh-TW") || $0.hasPrefix("zh-HK") } ?? false
+        Locale.preferredLanguages.first.map(DirectDraftReply.isTraditionalChinese) ?? false
     }
     var accountSignatureIDs: @Sendable (String) -> [String]? = { AccountMapper.localSignatureIDs(forAccount: $0) }
 

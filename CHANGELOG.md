@@ -20,9 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Recipients and subject stay explicit. The rows follow what Mail wrote for a
   reply draft of its own: a conversation of its own, one `message_references`
   row per reference, `root_status` 0 and, when the given subject starts with
-  `Re: `, that prefix in `subject_prefix`. A quote is added to a `format:
-  "html"` body only when that body is in a strict form listed in the spec. A
-  reply that cannot be written directly fails with the reason instead of
+  `Re: ` and text follows, that prefix in `subject_prefix`. A quote is added to
+  a `format: "html"` body only when that body is in a strict form listed in the
+  spec. A reply that cannot be written directly fails with the reason instead of
   becoming an unthreaded draft in Mail's editor. Not yet run against a real Mail
   store (#480); the rows for a reply inside a longer thread and the look of the
   draft in Mail's conversation view were not observed.
