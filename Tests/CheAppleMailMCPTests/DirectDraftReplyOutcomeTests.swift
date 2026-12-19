@@ -19,6 +19,10 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator);
             INSERT INTO mailboxes (ROWID, url) VALUES (2, 'imap://\(FixtureDraftStore.account)/INBOX');
             INSERT INTO mailboxes (ROWID, url) VALUES (3, 'imap://\(Self.other)/INBOX');
+            INSERT INTO mailboxes (ROWID, url) VALUES (5, 'imap://\(FixtureDraftStore.account)/Junk');
+            INSERT INTO mailboxes (ROWID, url) VALUES (6, 'imap://\(FixtureDraftStore.account)/Trash');
+            INSERT INTO mailboxes (ROWID, url) VALUES (7, 'imap://\(FixtureDraftStore.account)/Trash/Old');
+            INSERT INTO mailboxes (ROWID, url) VALUES (8, 'imap://\(FixtureDraftStore.account)/Archive');
             INSERT INTO subjects (ROWID, subject) VALUES (500, 'Plan');
             INSERT INTO conversations (conversation_id, flags) VALUES (700, 0);
             """)
@@ -34,7 +38,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     /// Puts a received message in the store: an index row and its file.
     private func addOriginal(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, deleted: Int = 0,
                              headers: String = "", body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8",
-                             partial: Bool = false, file: Bool = true, idHeader: String? = nil) throws {
+                             partial: Bool = false, file: Bool = true, idHeader: String? = nil, sender: String = "Ann Lee <ann@example.invalid>",
+                             date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false) throws {
         try store.exec("""
             INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent, conversation_id, root_status)
                 VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), 1797661620, 700, 1);
@@ -42,10 +47,12 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             """)
         guard file else { return }
         let account = mailbox == 3 ? Self.other : FixtureDraftStore.account
-        let dir = store.mailRoot.appendingPathComponent("\(account)/INBOX.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
+        let place = [5: "Junk.mbox", 6: "Trash.mbox", 7: "Trash.mbox/Old.mbox", 8: "Archive.mbox"][mailbox] ?? "INBOX.mbox"
+        let dir = store.mailRoot.appendingPathComponent("\(account)/\(place)/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let mime = "From: Ann Lee <ann@example.invalid>\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: \(idHeader ?? "<\(fileId ?? id)>")\n"
+        let lines = "From: \(sender)\nDate: \(date)\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: \(idHeader ?? "<\(fileId ?? id)>")\n"
             + headers + "Content-Type: \(contentType)\n\n" + body
+        let mime = crlf ? lines.replacingOccurrences(of: "\n", with: "\r\n") : lines
         try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date())
             .write(to: dir.appendingPathComponent("\(row)\(partial ? ".partial" : "").emlx"))
     }
@@ -192,9 +199,11 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     }
 
     /// Refused with no row, no file, no upload request and no GUI call.
-    private func refusal(_ name: String, includeOriginal: Bool = true, line: UInt = #line) async throws -> (String, [TimingRow]) {
+    private func refusal(_ name: String, includeOriginal: Bool = true, line: UInt = #line,
+                         mail configure: (FakeDirectDraftMail) -> Void = { _ in }) async throws -> (String, [TimingRow]) {
         let before = try counts(), files = store.emlxFiles(), csv = csvPath()
         let mail = FakeDirectDraftMail { _ in XCTFail("\(name): no upload may be requested") }
+        configure(mail)
         var message: String?
         do { _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) }
         catch MailError.invalidParameter(let text) { message = text }
@@ -212,12 +221,12 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("deleted", [notFound], { try self.addOriginal(10, deleted: 1) }),
             ("partial", ["only partly downloaded", "include_original: false"], { try self.addOriginal(10, partial: true) }),
             ("no file", ["missing or unreadable"], { try self.addOriginal(10, file: false) }),
-            ("another id in the file", ["does not hold exactly the requested Message-ID"], { try self.addOriginal(10, fileId: "q@x") }),
-            ("a second id in the file", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
-            ("a second id too long for our header", ["does not hold exactly"], {
+            ("another id in the file", ["no message file holds exactly the requested Message-ID"], { try self.addOriginal(10, fileId: "q@x") }),
+            ("a second id in the file", ["no message file holds exactly"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
+            ("a second id too long for our header", ["no message file holds exactly"], {
                 try self.addOriginal(10, idHeader: "<p@x>\n <\(String(repeating: "a", count: 994))@x>") }),
-            ("the id only in a comment", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<q@x> (was <p@x>)") }),
-            ("the id only in a comment of a broken token", ["does not hold exactly"], { try self.addOriginal(10, idHeader: "<broken (see <p@x>)") }),
+            ("the id only in a comment", ["no message file holds exactly"], { try self.addOriginal(10, idHeader: "<q@x> (was <p@x>)") }),
+            ("the id only in a comment of a broken token", ["no message file holds exactly"], { try self.addOriginal(10, idHeader: "<broken (see <p@x>)") }),
             ("no text", ["no text to quote", "include_original: false"], {
                 try self.addOriginal(10, body: "<img src=\"x\">", contentType: "text/html") }),
             ("too long", ["5000000", "include_original: false"], {
@@ -240,24 +249,87 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"])
     }
 
-    // spec-example: message-composition / the account of from_address is preferred
-    func testTheAccountOfFromAddressIsPreferred() async throws {
-        try addOriginal(10, mailbox: 3, body: "other account\n")
-        try addOriginal(20, partial: true)
-        try addOriginal(30, body: "this account\n")
-        let before = store.emlxFiles()
-        let (text, _) = try await run(uploading())
-        XCTAssertTrue(text.contains("message 30"), text)
-        let source = try savedDraft(since: before)
-        XCTAssertTrue(source.contains("this account") && !source.contains("other account"), source)
+    /// Forgets every original and its files, for the next case.
+    private func clearOriginals() throws {
+        try store.exec("DELETE FROM messages WHERE ROWID BETWEEN 10 AND 99; DELETE FROM conversation_id_message_id;")
+        for account in [FixtureDraftStore.account, Self.other] {
+            for place in ["INBOX.mbox", "Junk.mbox", "Trash.mbox", "Archive.mbox"] {
+                try? FileManager.default.removeItem(at: store.mailRoot.appendingPathComponent("\(account)/\(place)"))
+            }
+        }
     }
 
-    // spec-example: message-composition / an original in another account can be answered
-    func testAnOriginalInAnotherAccountCanBeAnswered() async throws {
-        try addOriginal(10, mailbox: 3)
+    // spec-example: message-composition / copies of one message
+    func testCopiesOfOneMessage() async throws {
+        try addOriginal(10, mailbox: 3, body: "other account\n")
+        try addOriginal(11, mailbox: 5, body: "in junk\n")
+        try addOriginal(12, mailbox: 7, body: "under trash\n")
+        try addOriginal(13, fileId: "q@x", body: "another message\n")
+        try addOriginal(20, body: "line 1\nline 2\n")
+        try addOriginal(30, mailbox: 8, body: "line 1\nline 2\n", crlf: true)
+        let before = store.emlxFiles()
         let (text, _) = try await run(uploading())
-        XCTAssertTrue(text.hasPrefix("Draft created successfully") && text.contains("message 10"), text)
-        XCTAssertEqual(try store.count("messages", where: "ROWID = (SELECT max(ROWID) FROM messages) AND mailbox = 1"), 1)
+        for part in ["message 20", "from Ann Lee <ann@example.invalid>", "2026-12-1", "quoted as plain text"] { XCTAssertTrue(text.contains(part), "\(part): \(text)") }
+        let source = try savedDraft(since: before)
+        XCTAssertTrue(source.contains("line 1<br>line 2"), source)
+        for other in ["other account", "in junk", "under trash", "another message"] { XCTAssertFalse(source.contains(other), other) }
+    }
+
+    // spec-example: message-composition / two messages with one Message-ID
+    func testTwoMessagesWithOneMessageID() async throws {
+        let html = "text/html; charset=utf-8"
+        let cases: [(name: String, includeOriginal: Bool, first: (Int) throws -> Void, second: (Int) throws -> Void)] = [
+            ("sender", true, { try self.addOriginal($0) }, { try self.addOriginal($0, sender: "Eve <eve@example.invalid>") }),
+            ("date", true, { try self.addOriginal($0) }, { try self.addOriginal($0, date: "Sun, 20 Dec 2026 14:27:00 +0800") }),
+            ("text", true, { try self.addOriginal($0) }, { try self.addOriginal($0, mailbox: 8, body: "Their other question\n") }),
+            ("HTML", true, { try self.addOriginal($0, body: "<p>a</p>", contentType: html) }, { try self.addOriginal($0, body: "<p>b</p>", contentType: html) }),
+            ("References", true, { try self.addOriginal($0) }, { try self.addOriginal($0, headers: "References: <a@x>\n") }),
+            ("In-Reply-To", true, { try self.addOriginal($0) }, { try self.addOriginal($0, headers: "In-Reply-To: <a@x>\n") }),
+            ("sender", false, { try self.addOriginal($0, partial: true) }, { try self.addOriginal($0, sender: "Eve <eve@example.invalid>") }),
+        ]
+        for c in cases {
+            for (first, second) in [(10, 20), (20, 10)] {
+                try c.first(first); try c.second(second)
+                let (message, rows) = try await refusal(c.name, includeOriginal: c.includeOriginal)
+                XCTAssertTrue(message.contains("different messages") && message.contains(c.name), "\(c.name): \(message)")
+                XCTAssertFalse(message.contains("example.invalid"), "the reason holds nothing of either message: \(message)")
+                XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"], c.name)
+                try clearOriginals()
+            }
+        }
+    }
+
+    // spec-example: message-composition / an original that may not be used
+    func testAnOriginalThatMayNotBeUsed() async throws {
+        let url = "imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y"
+        try store.exec("INSERT INTO mailboxes (ROWID, url) VALUES (4, '\(url)')")
+        let cases: [(name: String, says: String, add: () throws -> Void, mail: (FakeDirectDraftMail) -> Void)] = [
+            ("another account", "from_address", { try self.addOriginal(10, mailbox: 3) }, { _ in }),
+            ("another account, our id in the path", "from_address", { try self.addOriginal(10, mailbox: 4, file: false) }, { _ in }),
+            ("junk", "only in Junk or Trash", { try self.addOriginal(10, mailbox: 5) }, { _ in }),
+            ("trash", "only in Junk or Trash", { try self.addOriginal(10, mailbox: 7) }, { _ in }),
+            ("no junk name", "could not be confirmed", { try self.addOriginal(10) }, { $0.names["junk"] = "" }),
+            ("trash not confirmed", "could not be confirmed", { try self.addOriginal(10) }, { $0.unconfirmed = ["trash"] }),
+            ("51 copies", "more than 50", { for row in 10...60 { try self.addOriginal(row) } }, { _ in }),
+            ("partial next to complete", "only partly downloaded", { try self.addOriginal(10); try self.addOriginal(20, mailbox: 8, partial: true) }, { _ in }),
+            ("no file next to complete", "missing or unreadable", { try self.addOriginal(10); try self.addOriginal(20, mailbox: 8, file: false) }, { _ in }),
+        ]
+        for c in cases {
+            try c.add()
+            let (message, rows) = try await refusal(c.name, mail: c.mail)
+            XCTAssertTrue(message.contains(c.says) && message.contains("reply_to_message_id"), "\(c.name): \(message)")
+            XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"], c.name)
+            try clearOriginals()
+        }
+        XCTAssertTrue(DirectDraftReply.isIn(account: FixtureDraftStore.account.lowercased(), mailboxURL: "imap://\(FixtureDraftStore.account)/INBOX"))
+    }
+
+    /// The sender in the tool result is received text.
+    func testTheSenderInTheResultIsOneShortLine() async throws {
+        try addOriginal(10, sender: "\"\(String(repeating: "n", count: 500))\" <ann@example.invalid>")
+        let (text, _) = try await run(uploading())
+        XCTAssertTrue(text.contains("nnn") && !text.contains(String(repeating: "n", count: 201)), text)
+        XCTAssertFalse(text.contains("\n"), text)
     }
 
     func testAReplyNeedsTheReferencesTable() async throws {
@@ -301,26 +373,6 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         XCTAssertEqual(try contents(), before)
         XCTAssertEqual(store.emlxFiles(), files)
         XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:reply_original"])
-    }
-
-    // spec-example: message-composition / the account is read from the mailbox URL's authority
-    func testTheAccountIsReadFromTheMailboxURLsAuthority() async throws {
-        let url = "imap://\(Self.other)/INBOX/x://\(FixtureDraftStore.account)/y"
-        try store.exec("INSERT INTO mailboxes (ROWID, url) VALUES (4, '\(url)')")
-        try addOriginal(10, mailbox: 4, file: false)
-        // Its file is readable, so a lookup that took the path for the account would choose it.
-        let components = try XCTUnwrap(MailboxURL.decode(url)).pathComponents.filter { !$0.isEmpty }.map { "\($0).mbox" }.joined(separator: "/")
-        let dir = store.mailRoot.appendingPathComponent("\(Self.other)/\(components)/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let mime = "From: Ann Lee <ann@example.invalid>\nSubject: Plan\nMessage-Id: <p@x>\nContent-Type: text/plain\n\nother account\n"
-        try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date()).write(to: dir.appendingPathComponent("10.emlx"))
-        let alone = try await run(uploading()).text
-        XCTAssertTrue(alone.contains("message 10"), alone)
-
-        try addOriginal(20, body: "this account\n")
-        let both = try await run(uploading()).text
-        XCTAssertTrue(both.contains("message 20"), both)
-        XCTAssertTrue(DirectDraftReply.isIn(account: FixtureDraftStore.account.lowercased(), mailboxURL: "imap://\(FixtureDraftStore.account)/INBOX"))
     }
 
     // spec-example: message-composition / a store that refuses the write lock is not called rolled back

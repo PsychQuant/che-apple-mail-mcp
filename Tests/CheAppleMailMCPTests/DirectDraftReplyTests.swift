@@ -161,6 +161,40 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertEqual(rendered.html.components(separatedBy: "</blockquote>").count - 1, 1)
     }
 
+    // spec-example: message-composition / received markup next to combining scalars
+    func testReceivedMarkupNextToCombiningScalars() throws {
+        func scalars(_ text: String) -> [Unicode.Scalar] { Array(text.unicodeScalars) }
+        for mark in ["\u{301}", "\u{FE0F}"] {
+            XCTAssertEqual(scalars(DirectDraft.escapeHTML("<\(mark)>\(mark)&\(mark)\"\(mark)")),
+                           scalars("&lt;\(mark)&gt;\(mark)&amp;\(mark)\"\(mark)"))
+        }
+        XCTAssertEqual(scalars(DirectDraft.escapeHTML("\u{600}<b>\r\n")), scalars("\u{600}&lt;b&gt;\r\n"))
+        XCTAssertEqual(DirectDraft.escapeHTML("a < b & c > \"d\""), "a &lt; b &amp; c &gt; \"d\"", "ordinary text as before")
+
+        let hostile = "<\u{301}/blockquote>\u{FE0F}&\u{301}lt;\u{600}<script>\"\u{301}"
+        let quote = DirectDraftReply.Quote(
+            attribution: DirectDraftReply.attribution(sender: "\"\(hostile.replacingOccurrences(of: "\"", with: ""))\" <ann@x>", date: nil,
+                                                      traditionalChinese: false, timeZone: taipei), text: hostile)
+        let own = DirectDraft.plainRendering("x")
+        let html = try DirectDraftReply.addQuote(quote, to: own, format: .plain).html
+        let empty = try DirectDraftReply.addQuote(.init(attribution: "", text: ""), to: own, format: .plain).html
+        for mark in ["<", ">"] as [Unicode.Scalar] {
+            XCTAssertEqual(html.unicodeScalars.filter { $0 == mark }.count, empty.unicodeScalars.filter { $0 == mark }.count, "\(mark)")
+        }
+        XCTAssertEqual(html.unicodeScalars.filter { $0 == "\u{600}" }.count, 1, "other scalars of the text stay; the attribution drops format characters (#847)")
+
+        // The plain-text alternative of HTML decodes character references; the quote escapes the result.
+        let decoded = DirectDraftReply.quotedText(textBody: nil, htmlBody: "<p>&lt;script&gt;&lt;&#x301;/blockquote&gt;</p>")
+        XCTAssertTrue(decoded.contains("<script>"), decoded)
+        let fromHTML = try DirectDraftReply.addQuote(.init(attribution: "", text: decoded), to: own, format: .plain).html
+        XCTAssertEqual(fromHTML.unicodeScalars.filter { $0 == "<" }.count, empty.unicodeScalars.filter { $0 == "<" }.count, fromHTML)
+
+        // A quotation mark after a link's address, with a combining scalar after it.
+        XCTAssertEqual(scalars(DirectDraft.escapeHTMLAttribute("https://x.example/\"\u{301}a")), scalars("https://x.example/&quot;\u{301}a"))
+        let link = try IMAPMIMEDraftBody.markdown("[a](<https://x.example/\"\u{301}onmouseover=1>)").html
+        XCTAssertEqual(link.unicodeScalars.filter { $0 == "\"" }.count, try IMAPMIMEDraftBody.markdown("[a](https://x.example/)").html.unicodeScalars.filter { $0 == "\"" }.count, link)
+    }
+
     // spec-example: message-composition / a Markdown reply quotes in both parts
     func testAMarkdownReplyQuotesInBothParts() throws {
         let rendered = try DirectDraftReply.addQuote(quote("a\n\nb"), to: try DirectDraft.renderBody("**Yes**", format: .markdown), format: .markdown)
