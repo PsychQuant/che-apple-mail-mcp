@@ -12,18 +12,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reply drafts on the opt-in direct write of `create_draft`
   (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`,
   [#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
-  `reply_to_message_id`, until now for `transport: "imap"` only, also works on the
-  Mail transport when the direct write is enabled: the draft carries `In-Reply-To`
-  and the `References` chain (at most 100 ids), and quotes the original's plain text unless the
-  new `include_original` is `false`. The original is found by its Message-ID in
-  the local index, in any account. Recipients and subject stay explicit. The rows
-  follow what Mail wrote for a reply draft of its own: a conversation of its own,
-  one `message_references` row per reference, `root_status` 0 and the `Re: ` in
-  `subject_prefix`. A quote is added to a `format: "html"` body only when that body
-  is in a strict form listed in the spec. A reply that cannot be written directly fails with the reason
-  instead of becoming an unthreaded draft in Mail's editor. Not yet run against a
-  real Mail store (#480); the rows for a reply inside a longer thread and the look
-  of the draft in Mail's conversation view were not observed.
+  `reply_to_message_id`, until now for `transport: "imap"` only, also works on
+  the Mail transport when the direct write is enabled: the draft carries
+  `In-Reply-To` and the `References` chain (at most 100 ids), and quotes the
+  original's plain text unless the new `include_original` is `false`. The
+  original is found by its Message-ID in the local index, in any account.
+  Recipients and subject stay explicit. The rows follow what Mail wrote for a
+  reply draft of its own: a conversation of its own, one `message_references`
+  row per reference, `root_status` 0 and, when the given subject starts with
+  `Re: `, that prefix in `subject_prefix`. A quote is added to a `format:
+  "html"` body only when that body is in a strict form listed in the spec. A
+  reply that cannot be written directly fails with the reason instead of
+  becoming an unthreaded draft in Mail's editor. Not yet run against a real Mail
+  store (#480); the rows for a reply inside a longer thread and the look of the
+  draft in Mail's conversation view were not observed.
 
 ### Fixed
 

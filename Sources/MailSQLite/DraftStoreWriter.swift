@@ -305,9 +305,10 @@ public final class DraftStoreWriter {
 
     /// Mail keeps the `Re: ` of a reply apart from the bare subject it shares with the original (#478).
     static func splitReplyPrefix(_ subject: String) -> (prefix: String?, subject: String) {
+        // By bytes: a combining mark after the space would join it into one Character.
         let prefix = "Re: "
-        guard subject.hasPrefix(prefix), subject.count > prefix.count else { return (nil, subject) }
-        return (prefix, String(subject.dropFirst(prefix.count)))
+        guard subject.utf8.starts(with: prefix.utf8), subject.utf8.count > prefix.utf8.count else { return (nil, subject) }
+        return (prefix, String(decoding: subject.utf8.dropFirst(prefix.utf8.count), as: UTF8.self))
     }
 
     public func insert(_ d: Draft, emlx: Data) throws -> Inserted {

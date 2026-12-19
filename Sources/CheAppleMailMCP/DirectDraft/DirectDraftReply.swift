@@ -58,7 +58,7 @@ enum DirectDraftReply {
     /// One Message-ID, with or without angle brackets.
     private static func messageID(_ text: String) -> String? {
         let core = text.hasPrefix("<") && text.hasSuffix(">") ? String(text.dropFirst().dropLast()) : text
-        return isMessageID(core, on: "In-Reply-To: <>") ? core : nil
+        return isMessageID(core) && fits(core, after: "In-Reply-To: ") ? core : nil
     }
 
     // MARK: - References
@@ -66,25 +66,27 @@ enum DirectDraftReply {
     /// The longest chain written: its first id and the last ones. A received header may hold any number.
     static let maxChain = 100
 
-    /// Printable ASCII without spaces or angle brackets, with an `@` that has text on both sides, short
-    /// enough to stand alone on a header line that begins with `label` (nil: of any length). Real mail holds ids outside the
-    /// RFC 5322 dot-atom form, so nothing more is asked of it.
-    private static func isMessageID(_ id: String, on label: String?) -> Bool {
-        id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 }
-            && id.utf8.dropFirst().dropLast().contains(64)
-            && (label.map { $0.utf8.count + id.utf8.count <= DirectDraft.maxLineOctets } ?? true)
+    /// Printable ASCII without spaces or angle brackets, with an `@` that has text on both sides. Real mail
+    /// holds ids outside the RFC 5322 dot-atom form, so nothing more is asked of it.
+    private static func isMessageID(_ id: String) -> Bool {
+        id.utf8.allSatisfy { (33...126).contains($0) && $0 != 60 && $0 != 62 } && id.utf8.dropFirst().dropLast().contains(64)
+    }
+
+    /// Whether `<id>` after `text` stays within a header line.
+    private static func fits(_ id: String, after text: String) -> Bool {
+        text.utf8.count + id.utf8.count + 2 <= DirectDraft.maxLineOctets
     }
 
     /// The usable `<id>` tokens of a header value, in order. Comments in parentheses and quoted strings
     /// are skipped (RFC 5322 section 3.2); anything else that is no id is ignored. A `<` that begins no id
     /// is read as junk: what follows it is read again, so that it cannot hide where a comment begins.
-    /// `anyLength` also returns ids too long for the headers of a draft.
+    /// An id too long for a continuation line of its own is left out, unless `anyLength`.
     static func ids(_ header: String, anyLength: Bool = false) -> [String] {
         let bytes = Array(header.utf8)
         var found: [String] = []
         var start: Int?
-        // Once an opener had no end, the rest of the header is not searched again: `commentEnds` then holds
-        // the comments that do close after it, and no later quote can close either. So the scan stays linear.
+        // An opener without an end is looked for once, so the scan stays linear. After an unclosed comment the
+        // rest is read as comment text: quotes mean nothing, and `commentEnds` holds the comments that close.
         var commentEnds: [Int: Int]?
         var quoteIsUnclosed = false
         var i = 0
@@ -94,8 +96,8 @@ enum DirectDraftReply {
                 guard c == 60 || c == 62 else { i += 1; continue }
                 start = nil
                 let id = c == 62 ? String(decoding: bytes[open..<i], as: UTF8.self) : ""
-                guard isMessageID(id, on: anyLength ? nil : "References: <>") else { i = open; continue }
-                found.append(id)
+                guard isMessageID(id) else { i = open; continue }
+                if anyLength || fits(id, after: " ") { found.append(id) }
             } else if c == 60 {
                 start = i + 1
             } else if c == 40 {
@@ -106,7 +108,9 @@ enum DirectDraftReply {
                     if let end { i = end; continue }
                     commentEnds = inner
                 }
-            } else if c == 34, !quoteIsUnclosed {
+            } else if c == 92, commentEnds != nil {
+                i += 1   // the next character is escaped, as `commentEnd` read it
+            } else if c == 34, !quoteIsUnclosed, commentEnds == nil {
                 if let end = quoteEnd(bytes, from: i) { i = end; continue }
                 quoteIsUnclosed = true
             }
@@ -165,7 +169,8 @@ enum DirectDraftReply {
         guard let parent = chain.last else { return [] }
         let ids = chain.map { "<\($0)>" }
         let line = "References: " + ids.joined(separator: " ")
-        let references = line.utf8.count <= DirectDraft.maxLineOctets ? line : "References: " + ids.joined(separator: "\n ")
+        let references = line.utf8.count <= DirectDraft.maxLineOctets ? line
+            : "References:" + (fits(chain[0], after: "References: ") ? " " : "\n ") + ids.joined(separator: "\n ")
         return ["In-Reply-To: <\(parent)>", references]
     }
 
