@@ -16,8 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the Mail transport when the direct write is enabled: the draft carries
   `In-Reply-To` and the `References` chain (at most 100 ids), and quotes the
   original's plain text unless the new `include_original` is `false`. The
-  original is found by its Message-ID in the local index, in any account.
-  Recipients and subject stay explicit. The rows follow what Mail wrote for a
+  original is found by its Message-ID in the local index, in the account of
+  `from_address` only and not in Junk or Trash. The sender of a message chooses
+  its Message-ID, so every copy is read, the call fails when they are different
+  messages, and the result names the sender and date of the one used. Recipients and subject stay explicit. The rows follow what Mail wrote for a
   reply draft of its own: a conversation of its own, one `message_references`
   row per reference, `root_status` 0 and, when the given subject starts with
   `Re: ` and text follows, that prefix in `subject_prefix`. A quote is added to
@@ -26,6 +28,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   becoming an unthreaded draft in Mail's editor. Not yet run against a real Mail
   store (#480); the rows for a reply inside a longer thread and the look of the
   draft in Mail's conversation view were not observed.
+
+### Changed
+
+- The HTML of plain and Markdown drafts escapes `<`, `>` and `&`, and a `"` in a
+  link's address, scalar by scalar. The output differs only where one of these
+  stands next to a combining scalar, which was left unescaped before
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
 
 ### Fixed
 

@@ -254,7 +254,7 @@ enum IMAPMIMEDraftBody {
                 if style.contains(.strikethrough) { part = "<s>\(part)</s>" }
             }
             if let link = run.link, ["http", "https", "mailto"].contains(link.scheme?.lowercased() ?? "") {
-                let url = DirectDraft.escapeHTML(link.absoluteString).replacingOccurrences(of: "\"", with: "&quot;")
+                let url = DirectDraft.escapeHTMLAttribute(link.absoluteString)
                 part = "<a href=\"\(url)\">\(part)</a>"
             }
             html.append(part)

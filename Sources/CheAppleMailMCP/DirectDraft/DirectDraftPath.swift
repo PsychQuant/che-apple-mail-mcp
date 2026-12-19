@@ -395,10 +395,13 @@ struct DirectDraftPath {
         guard let sender = writer.senderRow(address: from, accountUUID: account) else {
             return .notAttempted(.sender)
         }
-        // #478: a reply needs its original, read from the index and its message file only.
+        // #478: a reply needs its original, read from the index and its message files only. Mail is asked which
+        // mailboxes are Junk and Trash, because a message there is not used.
         if let reply {
             do {
-                original = try DirectDraftReply.original(reply, reader: reader, accountUUID: account,
+                let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
+                let excluded = try await DirectDraftReply.junkAndTrash(names: special, mailboxes: entries, accountUUID: account, controller: controller)
+                original = try DirectDraftReply.original(reply, rows: rows, excluding: excluded,
                                                          traditionalChinese: prefersTraditionalChinese())
             } catch {
                 return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription))
