@@ -22,6 +22,7 @@ final class DirectDraftReplyTests: XCTestCase {
             ("", "<a@x> <b@x>", ["p@x"]),
             ("<a@x> <p@x> <a@x> <b@x>", "", ["a@x", "b@x", "p@x"]),
             ("<a@x> junk <b x@x> <c@x", "", ["a@x", "p@x"]),
+            ("(see <c@x>) <a@x> \"<d@x>\" <not-an-id>", "", ["a@x", "p@x"]),
         ]
         for c in cases {
             let chain = DirectDraftReply.chain(parent: "p@x", references: c.references, inReplyTo: c.inReplyTo)
@@ -37,6 +38,28 @@ final class DirectDraftReplyTests: XCTestCase {
         let chain = DirectDraftReply.chain(parent: "p@x", references: "<a@x\r\nBcc: c@x> <\u{0}@x> <é@x> <<b@x>> <\(long)> <ok@x>",
                                            inReplyTo: "")
         XCTAssertEqual(chain, ["b@x", "ok@x", "p@x"])
+    }
+
+    func testCommentsAndQuotedStringsInAReceivedHeaderAreSkipped() {
+        let cases: [(header: String, ids: [String])] = [
+            ("(a (b <c@x>) \\) <d@x>) <e@x>", ["e@x"]),
+            ("\"a \\\" <c@x>\" <e@x>", ["e@x"]),
+            ("( <a@x>", ["a@x"]), ("\" <a@x>", ["a@x"]), ("( \" <a@x> \"b\" <c@x>", ["c@x"]),
+            ("<(a)@x> <\"q\"@x>", ["(a)@x", "\"q\"@x"]), ("<@x> <a@> <@>", []), ("<a@b@c>", ["a@b@c"]),
+        ]
+        for c in cases { XCTAssertEqual(DirectDraftReply.ids(c.header), c.ids, c.header) }
+        let many = String(repeating: "(\"", count: 200_000)
+        XCTAssertEqual(DirectDraftReply.ids(many + "<a@x>"), ["a@x"], "an unclosed opener is looked for once")
+    }
+
+    func testAnIdFitsItsOwnHeaderLineExactly() {
+        func id(_ octets: Int) -> String { String(repeating: "a", count: octets - 2) + "@x" }
+        XCTAssertEqual(DirectDraftReply.ids("<\(id(984))> <\(id(985))>"), [id(984)])
+        let headers = DirectDraftReply.headers(chain: [id(984), "p@x"])
+        XCTAssertEqual(headers[1].components(separatedBy: "\n").map(\.utf8.count), [998, 6])
+        XCTAssertEqual(try DirectDraftReply.parse(["reply_to_message_id": .string(id(983))], directEnabled: true)?.parentID, id(983))
+        XCTAssertEqual(DirectDraftReply.headers(chain: [id(983)])[0].utf8.count, 998)
+        XCTAssertThrowsError(try DirectDraftReply.parse(["reply_to_message_id": .string(id(984))], directEnabled: true))
     }
 
     // spec-example: message-composition / a long chain is cut and folded
@@ -67,7 +90,7 @@ final class DirectDraftReplyTests: XCTestCase {
 
     // spec-example: message-composition / the HTML of a plain reply
     func testTheHTMLOfAPlainReply() throws {
-        let rendered = DirectDraftReply.addQuote(quote("1 < 2\r\nbye"), to: DirectDraft.plainRendering("My answer"), format: .plain)
+        let rendered = try DirectDraftReply.addQuote(quote("1 < 2\r\nbye"), to: DirectDraft.plainRendering("My answer"), format: .plain)
         XCTAssertEqual(rendered.plain, "")
         let after = try XCTUnwrap(rendered.html.range(of: "My answer\n").map { String(rendered.html[$0.upperBound...]) })
         XCTAssertEqual(after, "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
@@ -87,29 +110,29 @@ final class DirectDraftReplyTests: XCTestCase {
     }
 
     // spec-example: message-composition / an HTML original is quoted without its markup
-    func testAnHTMLOriginalIsQuotedWithoutItsMarkup() {
+    func testAnHTMLOriginalIsQuotedWithoutItsMarkup() throws {
         let text = DirectDraftReply.quotedText(
             textBody: " \n", htmlBody: "<p>Hi <img src=\"https://x/t.gif\"><b>you</b></p></blockquote>")
         XCTAssertEqual(text, "Hi you")
-        let rendered = DirectDraftReply.addQuote(quote(text), to: DirectDraft.plainRendering("x"), format: .plain)
+        let rendered = try DirectDraftReply.addQuote(quote(text), to: DirectDraft.plainRendering("x"), format: .plain)
         XCTAssertFalse(rendered.html.contains("t.gif"))
         XCTAssertEqual(rendered.html.components(separatedBy: "</blockquote>").count - 1, 1)
         XCTAssertEqual(DirectDraftReply.quotedText(textBody: "plain wins", htmlBody: "<p>html</p>"), "plain wins")
         XCTAssertEqual(DirectDraftReply.quotedText(textBody: nil, htmlBody: "<img src=\"x\">"), "")
     }
 
-    func testMarkupInTheOriginalsTextAndSenderIsEscaped() {
+    func testMarkupInTheOriginalsTextAndSenderIsEscaped() throws {
         let hostile = DirectDraftReply.Quote(
             attribution: DirectDraftReply.attribution(sender: "\"</div><script>\" <ann@x>", date: nil, traditionalChinese: false, timeZone: taipei),
             text: "</blockquote><script>alert(1)</script>")
-        let rendered = DirectDraftReply.addQuote(hostile, to: DirectDraft.plainRendering("x"), format: .plain)
+        let rendered = try DirectDraftReply.addQuote(hostile, to: DirectDraft.plainRendering("x"), format: .plain)
         XCTAssertFalse(rendered.html.contains("<script>"), rendered.html)
         XCTAssertEqual(rendered.html.components(separatedBy: "</blockquote>").count - 1, 1)
     }
 
     // spec-example: message-composition / a Markdown reply quotes in both parts
     func testAMarkdownReplyQuotesInBothParts() throws {
-        let rendered = DirectDraftReply.addQuote(quote("a\n\nb"), to: try DirectDraft.renderBody("**Yes**", format: .markdown), format: .markdown)
+        let rendered = try DirectDraftReply.addQuote(quote("a\n\nb"), to: try DirectDraft.renderBody("**Yes**", format: .markdown), format: .markdown)
         XCTAssertEqual(rendered.plain, "Yes\n\nOn 2026-12-19 14:27, Ann Lee wrote:\n> a\n>\n> b")
         let strong = try XCTUnwrap(rendered.html.range(of: "<strong>Yes</strong>"))
         let cite = try XCTUnwrap(rendered.html.range(of: "<blockquote type=\"cite\">"))
@@ -118,12 +141,43 @@ final class DirectDraftReplyTests: XCTestCase {
 
     // spec-example: message-composition / the quote goes inside the body element of an HTML reply
     func testTheQuoteGoesInsideTheBodyElementOfAnHTMLReply() throws {
-        let whole = DirectDraftReply.addQuote(
+        let whole = try DirectDraftReply.addQuote(
             quote("a"), to: try DirectDraft.renderBody("<html><body><p>Yes</p></BODY></html>", format: .html), format: .html)
         XCTAssertTrue(whole.html.hasPrefix("<html><body><p>Yes</p><br id=\"lineBreakAtBeginningOfMessage\">"), whole.html)
         XCTAssertTrue(whole.html.hasSuffix("</blockquote></div><br>\n</BODY></html>"), whole.html)
-        let fragment = DirectDraftReply.addQuote(quote("a"), to: try DirectDraft.renderBody("<p>Yes</p>", format: .html), format: .html)
+        let fragment = try DirectDraftReply.addQuote(quote("a"), to: try DirectDraft.renderBody("<p>Yes</p>", format: .html), format: .html)
         XCTAssertTrue(fragment.html.hasPrefix("<p>Yes</p><br id="), fragment.html)
+    }
+
+    // spec-example: message-composition / the quote goes before the end tag of the body, not before its look-alikes
+    func testTheQuoteGoesBeforeTheEndTagOfTheBodyNotBeforeItsLookAlikes() throws {
+        func html(_ body: String) throws -> String {
+            try DirectDraftReply.addQuote(quote("a"), to: .init(plain: "", html: body), format: .html).html
+        }
+        let commented = try html("<body><p>Yes</p></body><!-- </body> -->")
+        XCTAssertTrue(commented.hasPrefix("<body><p>Yes</p><br id=") && commented.hasSuffix("</div><br>\n</body><!-- </body> -->"), commented)
+        for body in ["<p>Yes</p><!-- </body> -->", "<p title=\"</body>\">Yes</p>", "<script>\"</body>\"</script><p>Yes</p>",
+                     "<textarea></body></textarea><p>Yes</p>", "<template></body></template><p>Yes</p>", "<p>Yes</p></bodyx>", "1 < 2 </"] {
+            let quoted = try html(body)
+            XCTAssertTrue(quoted.hasPrefix(body + "<br id="), quoted)
+        }
+        let trailing = try html("<body>Yes</body><!-- open")
+        XCTAssertTrue(trailing.hasPrefix("<body>Yes<br id="), "what follows the end tag does not matter: \(trailing)")
+    }
+
+    // spec-example: message-composition / an HTML body that ends where a quote would not show
+    func testAnHTMLBodyThatEndsWhereAQuoteWouldNotShow() throws {
+        for body in ["<p>Yes</p><!-- open", "<p>Yes</p><style>p{}", "<template><p>Yes</p>", "<p>Yes</p><a href=\"x",
+                     "<p>Yes</p><!-- open </body>", "<textarea>Yes", "<plaintext>Yes</body>", "<p>Yes</p><iframe>"] {
+            XCTAssertThrowsError(try DirectDraftReply.addQuote(quote("a"), to: .init(plain: "", html: body), format: .html), body) {
+                XCTAssertTrue(($0 as? DirectDraftReply.Unusable)?.reason.contains("include_original: false") == true, "\($0)")
+            }
+        }
+    }
+
+    // spec-example: message-composition / the whitespace of a plain-text original
+    func testTheWhitespaceOfAPlainTextOriginal() {
+        XCTAssertEqual(DirectDraftReply.quotedText(textBody: "  code\r\nx\r\n\r\n", htmlBody: nil), "  code\nx")
     }
 
     // MARK: - Message
@@ -161,7 +215,7 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertEqual(try parse(["reply_to_message_id": .string("p@x")]), .init(parentID: "p@x", includeOriginal: true))
         XCTAssertEqual(try parse(["reply_to_message_id": .string("<p@x>"), "include_original": .bool(false)]),
                        .init(parentID: "p@x", includeOriginal: false))
-        for bad in [Value.string("<a@x> <b@x>"), .string("p@x\r\nBcc: c@x"), .string(""), .string("<>"), .int(1),
+        for bad in [Value.string("<a@x> <b@x>"), .string("p@x\r\nBcc: c@x"), .string(""), .string("<>"), .string("not-an-id"), .string("12345"), .string("@x"), .int(1),
                     .string(String(repeating: "a", count: 1_200) + "@x")] {
             XCTAssertTrue(refusal(["reply_to_message_id": bad]).contains("reply_to_message_id"))
         }
@@ -170,10 +224,32 @@ final class DirectDraftReplyTests: XCTestCase {
         XCTAssertTrue(refusal(["reply_to_message_id": .string("p@x"), "include_original": .string("no")]).contains("include_original"))
     }
 
+    // spec-example: message-composition / a rich reply without the variable is refused by its reply parameter
+    func testARichReplyWithoutTheVariableIsRefusedByItsReplyParameter() async throws {
+        try XCTSkipIf(DirectDraft.isEnabled, "the variable is set in this environment")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reply-dispatch-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let server = try await CheAppleMailMCPServer(databasePath: dir.appendingPathComponent("none").path, classificationDirectory: dir,
+                                                     accountMapping: [:], appAccess: .auto)
+        for format in ["markdown", "html", "plain"] {
+            do {
+                _ = try await server.executeToolCall(name: "create_draft", arguments: [
+                    "to": .array([.string("a@example.invalid")]), "subject": .string("Re: Plan"), "body": .string("x"),
+                    "format": .string(format), "reply_to_message_id": .string("<p@x>"),
+                ])
+                XCTFail("accepted: \(format)")
+            } catch MailError.invalidParameter(let message) {
+                for part in ["reply_to_message_id", "transport=imap", "CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT"] {
+                    XCTAssertTrue(message.contains(part), "\(format), missing \(part): \(message)")
+                }
+            }
+        }
+    }
+
     // MARK: - Refusal
 
-    // spec-example: message-composition / a plain reply with Bcc
-    func testAPlainReplyWithBcc() async throws {
+    func testTheErrorOfAPlainReplyWithBcc() async throws {
         do {
             _ = try await DirectDraftPath.createDraft(csvPath: nil, directEnabled: true, isReply: true,
                 direct: { .notAttempted(.ineligible(.bcc)) }, gui: { XCTFail("no GUI for a reply"); return "gui" })
@@ -205,9 +281,14 @@ final class DirectDraftReplyTests: XCTestCase {
     func testTheReplyCaveatOfCreateDraft() throws {
         let tool = try XCTUnwrap(CheAppleMailMCPServer.defineTools().first { $0.name == "create_draft" })
         let text = try XCTUnwrap(tool.description)
-        for part in ["reply_to_message_id", "longer thread", "conversation view", "#480", "NOT YET RUN AGAINST A REAL MAIL STORE"] {
-            XCTAssertTrue(text.contains(part), "missing \(part)")
+        // Only the passage about the reply counts: another caveat of this description also names #480.
+        let start = try XCTUnwrap(text.range(of: "With reply_to_message_id, a transport=mail call")).lowerBound
+        let end = try XCTUnwrap(text.range(of: "before sending.", range: start..<text.endIndex)).upperBound
+        let caveat = text[start..<end]
+        for part in ["longer thread", "conversation view", "#480", "NOT YET RUN AGAINST A REAL MAIL STORE"] {
+            XCTAssertTrue(caveat.contains(part), "missing \(part): \(caveat)")
         }
+        XCTAssertLessThan(caveat.utf8.count, 900, "the passage is the reply caveat only")
         XCTAssertFalse(text.contains("this tool sets no In-Reply-To/References"))
         guard case .object(let schema) = tool.inputSchema, case .object(let props)? = schema["properties"] else { return XCTFail("schema") }
         XCTAssertNotNil(props["include_original"])

@@ -142,4 +142,59 @@ final class DraftStoreWriterReplyTests: XCTestCase {
         try writer.rollback(inserted)
         XCTAssertEqual(rows("SELECT message, reference FROM message_references"), [["19999", "7"]], "only the draft's own rows go")
     }
+
+    private func emlxFiles() -> [String] {
+        (FileManager.default.enumerator(atPath: root.path)?.allObjects as? [String] ?? []).filter { $0.hasSuffix(".emlx") }
+    }
+
+    // spec-example: message-composition / a reference row that would replace another fails the write
+    func testAReferenceRowThatWouldReplaceAnotherFailsTheWrite() throws {
+        try exec("""
+            CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator, UNIQUE(reference) ON CONFLICT REPLACE);
+            INSERT INTO message_references VALUES (1, 19999, 11, 1);
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        XCTAssertThrowsError(try writer.insert(draft(subject: "Re: Plan", references: [11, 22]), emlx: Data("x".utf8)))
+        XCTAssertEqual(rows("SELECT ROWID, message, reference, is_originator FROM message_references"), [["1", "19999", "11", "1"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM messages"), [["1"]])
+        XCTAssertEqual(emlxFiles(), [])
+    }
+
+    // spec-example: message-composition / a reply row that a trigger changes fails the write
+    func testAReplyRowThatATriggerChangesFailsTheWrite() throws {
+        try exec(Self.referencesTable + "INSERT INTO subjects (ROWID, subject) VALUES (900, 'Other'); INSERT INTO conversations (conversation_id) VALUES (900);")
+        for (name, body) in [
+            ("root_status", "UPDATE messages SET root_status = 1 WHERE ROWID = NEW.message"),
+            ("root_status_text", "UPDATE messages SET root_status = '0x' WHERE ROWID = NEW.message"),
+            ("prefix", "UPDATE messages SET subject_prefix = NULL WHERE ROWID = NEW.message"),
+            ("subject", "UPDATE messages SET subject = 900 WHERE ROWID = NEW.message"),
+            ("conversation", "UPDATE messages SET conversation_id = 900 WHERE ROWID = NEW.message"),
+            ("conversation_row", "DELETE FROM conversations WHERE conversation_id <> 900"),
+            ("link", "DELETE FROM conversation_id_message_id"),
+            ("second_link", "INSERT INTO conversation_id_message_id SELECT conversation_id, 5, 0 FROM messages WHERE ROWID = NEW.message"),
+        ] {
+            try exec("CREATE TRIGGER changed AFTER INSERT ON message_references BEGIN \(body); END;")
+            let writer = try DraftStoreWriter(databasePath: databasePath)
+            XCTAssertThrowsError(try writer.insert(draft(subject: "Re: Plan", references: [11]), emlx: Data("x".utf8)), name) {
+                XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("reply rows differ from the expected rows"), name)
+            }
+            XCTAssertEqual(rows("SELECT count(*) FROM messages"), [["1"]], name)
+            XCTAssertEqual(rows("SELECT count(*) FROM message_references"), [["0"]], name)
+            XCTAssertEqual(rows("SELECT conversation_id FROM conversations"), [["900"]], name)
+            XCTAssertEqual(emlxFiles(), [], name)
+            try exec("DROP TRIGGER changed")
+        }
+    }
+
+    // spec-example: message-composition / a reversal that leaves a reference row fails
+    func testAReversalThatLeavesAReferenceRowFails() throws {
+        try exec("CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator);"
+            + "CREATE TRIGGER kept BEFORE DELETE ON message_references BEGIN SELECT RAISE(IGNORE); END;")
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let inserted = try writer.insert(draft(subject: "Re: Plan", references: [11]), emlx: Data("x".utf8))
+        XCTAssertThrowsError(try writer.rollback(inserted))
+        XCTAssertEqual(messageRow(inserted.messageRowId), [["0", "-2", "Re: ", "Plan"]])
+        XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["1"]])
+        XCTAssertEqual(emlxFiles().count, 1)
+    }
 }

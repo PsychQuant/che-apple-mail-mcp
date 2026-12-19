@@ -34,7 +34,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     /// Puts a received message in the store: an index row and its file.
     private func addOriginal(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, deleted: Int = 0,
                              headers: String = "", body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8",
-                             partial: Bool = false, file: Bool = true) throws {
+                             partial: Bool = false, file: Bool = true, idHeader: String? = nil) throws {
         try store.exec("""
             INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent, conversation_id, root_status)
                 VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), 1797661620, 700, 1);
@@ -44,23 +44,23 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         let account = mailbox == 3 ? Self.other : FixtureDraftStore.account
         let dir = store.mailRoot.appendingPathComponent("\(account)/INBOX.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let mime = "From: Ann Lee <ann@example.invalid>\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: <\(fileId ?? id)>\n"
+        let mime = "From: Ann Lee <ann@example.invalid>\nTo: me@example.invalid\nSubject: Plan\nMessage-Id: \(idHeader ?? "<\(fileId ?? id)>")\n"
             + headers + "Content-Type: \(contentType)\n\n" + body
         try DirectDraft.emlx(mime: Data(mime.utf8), flags: 0, date: Date())
             .write(to: dir.appendingPathComponent("\(row)\(partial ? ".partial" : "").emlx"))
     }
 
     private func run(_ mail: FakeDirectDraftMail, body: String = "My answer", format: BodyFormat = .plain, bcc: [String]? = nil,
-                     includeOriginal: Bool = true) async throws -> (text: String, rows: [TimingRow]) {
+                     includeOriginal: Bool = true, subject: String = "Re: Plan") async throws -> (text: String, rows: [TimingRow]) {
         let csv = csvPath()
-        let text = try await call(mail, csv: csv, body: body, format: format, bcc: bcc, includeOriginal: includeOriginal)
+        let text = try await call(mail, csv: csv, body: body, format: format, bcc: bcc, includeOriginal: includeOriginal, subject: subject)
         return (text, try TimingRow.read(csv))
     }
 
     private func csvPath() -> String { store.root.appendingPathComponent("timing-\(UUID().uuidString).csv").path }
 
     private func call(_ mail: FakeDirectDraftMail, csv: String, body: String = "My answer", format: BodyFormat = .plain,
-                      bcc: [String]? = nil, includeOriginal: Bool = true) async throws -> String {
+                      bcc: [String]? = nil, includeOriginal: Bool = true, subject: String = "Re: Plan") async throws -> String {
         var path = DirectDraftPath(
             controller: mail,
             reader: try EnvelopeIndexReader(databasePath: store.databasePath,
@@ -74,7 +74,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         return try await DirectDraftPath.createDraft(
             csvPath: csv, directEnabled: true, format: format, isReply: true,
             direct: {
-                await ready.attempt(to: ["ann@example.invalid"], subject: "Re: Plan", body: body, cc: nil, bcc: bcc, attachments: nil,
+                await ready.attempt(to: ["ann@example.invalid"], subject: subject, body: body, cc: nil, bcc: bcc, attachments: nil,
                                     format: format, fromAddress: FixtureDraftStore.sender,
                                     reply: .init(parentID: "p@x", includeOriginal: includeOriginal))
             },
@@ -94,6 +94,25 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         var counts = try store.rowCounts()
         counts["message_references"] = try store.count("message_references")
         return counts
+    }
+
+    /// Every row of every table the reversal restores; what it leaves is named in #628.
+    private func contents() throws -> [String: [String]] {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open_v2(store.databasePath, &db, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        var tables: [String: [String]] = [:]
+        for table in try counts().keys {
+            var st: OpaquePointer?
+            defer { sqlite3_finalize(st) }
+            XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT * FROM \(table) ORDER BY rowid", -1, &st, nil), SQLITE_OK, table)
+            var rows: [String] = []
+            while sqlite3_step(st) == SQLITE_ROW {
+                rows.append((0..<sqlite3_column_count(st)).map { sqlite3_column_text(st, $0).map { String(cString: $0) } ?? "NULL" }.joined(separator: "|"))
+            }
+            tables[table] = rows
+        }
+        return tables
     }
 
     // spec-example: message-composition / rows of a reply in a one-message thread
@@ -121,6 +140,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         let question = try XCTUnwrap(source.range(of: "Their question"))
         XCTAssertLessThan(answer.upperBound, cite.lowerBound)
         XCTAssertLessThan(cite.upperBound, question.lowerBound)
+        let end = try XCTUnwrap(source.range(of: "</blockquote>"))
+        XCTAssertLessThan(question.upperBound, end.lowerBound)
     }
 
     func testTheChainOfTheOriginalReachesTheHeadersAndTheRows() async throws {
@@ -136,9 +157,10 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     // spec-example: message-composition / reversing a reply removes its reference rows
     func testReversingAReplyRemovesItsReferenceRows() async throws {
         try addOriginal(10)
-        let before = try counts(), files = store.emlxFiles()
+        try store.exec("INSERT INTO message_references VALUES (1, 10, 77, 1)")
+        let before = try contents(), files = store.emlxFiles()
         let mail = FakeDirectDraftMail { _ in
-            XCTAssertEqual(try self.store.count("message_references"), 1, "written before the upload request")
+            XCTAssertEqual(try self.store.count("message_references"), 2, "written before the upload request")
             throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1)
         }
         do { _ = try await run(mail); XCTFail("expected the refusal") }
@@ -146,7 +168,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             XCTAssertTrue(message.contains("reply_to_message_id") && message.contains("check the Drafts mailbox"), message)
         }
         XCTAssertEqual(mail.triggers, 1)
-        XCTAssertEqual(try counts(), before)
+        XCTAssertEqual(try contents(), before)
         XCTAssertEqual(store.emlxFiles(), files)
         XCTAssertEqual(try store.count("conversation_id_message_id", where: "conversation_id = 700"), 1)
     }
@@ -184,6 +206,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("partial", ["only partly downloaded", "include_original: false"], { try self.addOriginal(10, partial: true) }),
             ("no file", ["missing or unreadable"], { try self.addOriginal(10, file: false) }),
             ("another id in the file", ["missing or unreadable"], { try self.addOriginal(10, fileId: "q@x") }),
+            ("a second id in the file", ["missing or unreadable"], { try self.addOriginal(10, idHeader: "<p@x> <q@x>") }),
             ("no text", ["no text to quote", "include_original: false"], {
                 try self.addOriginal(10, body: "<img src=\"x\">", contentType: "text/html") }),
             ("too long", ["5000000", "include_original: false"], {
@@ -233,5 +256,38 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv); XCTFail("expected the refusal") }
         catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("message_references"), message) }
         XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:schema_drift"])
+    }
+
+    // spec-example: message-composition / a subject without Re is stored whole
+    func testASubjectWithoutReStandsWholeInTheHeader() async throws {
+        try addOriginal(10)
+        let before = store.emlxFiles()
+        _ = try await run(uploading(), subject: "Plan B")
+        XCTAssertTrue(try savedDraft(since: before).contains("\nSubject: Plan B\n"))
+        XCTAssertEqual(try store.count("messages", where: "ROWID = (SELECT max(ROWID) FROM messages) AND subject_prefix IS NULL"
+            + " AND subject = (SELECT ROWID FROM subjects WHERE subject = 'Plan B')"), 1)
+    }
+
+    // spec-example: message-composition / a plain reply with Bcc
+    func testAPlainReplyWithBcc() async throws {
+        try addOriginal(10)
+        let before = try contents(), csv = csvPath()
+        do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv, bcc: ["b@example.invalid"]); XCTFail("expected the refusal") }
+        catch MailError.invalidParameter(let message) {
+            for part in ["reply_to_message_id", "bcc is not written directly", "transport: \"imap\"", "reply_email"] {
+                XCTAssertTrue(message.contains(part), "missing \(part): \(message)")
+            }
+        }
+        XCTAssertEqual(try contents(), before)
+        XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:bcc"])
+    }
+
+    func testAnHTMLReplyWhoseQuoteWouldNotShowWritesNothing() async throws {
+        try addOriginal(10)
+        let before = try contents(), csv = csvPath()
+        do { _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv, body: "<p>Yes</p><!-- open", format: .html); XCTFail("expected the refusal") }
+        catch MailError.invalidParameter(let message) { XCTAssertTrue(message.contains("include_original: false"), message) }
+        XCTAssertEqual(try contents(), before)
+        XCTAssertEqual(Set(try TimingRow.read(csv).direct.map { $0.outcome }), ["not_attempted:reply_original"])
     }
 }
