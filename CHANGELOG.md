@@ -7,8 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [6.1.0] - 2026-12-19
-
 ### Added
 
 - Reply drafts on the opt-in direct write of `create_draft`
@@ -25,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instead of becoming an unthreaded draft in Mail's editor. Not yet run against a
   real Mail store (#480); the rows for a reply inside a longer thread and the look
   of the draft in Mail's conversation view were not observed.
+
+## [6.1.0] - 2026-12-19
+
+### Added
 
 - `--print-tcc-path` prints, for the binary it runs as, its path, the Full Disk
   Access, Automation (Mail) and Accessibility states, and which compose paths
