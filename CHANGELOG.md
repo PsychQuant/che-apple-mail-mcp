@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.1.0] - 2026-12-19
+
 ### Added
 
 - `--print-tcc-path` prints, for the binary it runs as, its path, the Full Disk
