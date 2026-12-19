@@ -242,7 +242,9 @@ struct IMAPMIMEDraftAttachment {
         do {
             try Task.checkCancellation()
             return try Self.reach(path, refusing: refusedRoots, isLocal: localVolumesOnly ? isLocal : { _ in true }) { directory, leaf, passed in
-                // Opening is not free of effects (a file provider may fetch the file), so another file is not opened.
+                // Opening is not free of effects (a file provider may fetch the file), so a file that took the place
+                // of the checked one is refused first. One that takes it between this look and the open is opened,
+                // and refused below before any of it is read.
                 var info = stat()
                 guard fstatat(directory, leaf, &info, AT_SYMLINK_NOFOLLOW) == 0, matches(info) else { throw changed }
                 // O_NONBLOCK avoids hanging if the file was swapped for a FIFO after the check.
