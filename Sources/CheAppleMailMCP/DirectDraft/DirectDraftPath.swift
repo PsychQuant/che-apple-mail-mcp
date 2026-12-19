@@ -301,7 +301,7 @@ struct DirectDraftPath {
             case .reversedAfterUploadRequest(let why):
                 stage = "failed after the draft was written: \(why). The local write was reversed; an upload Mail may already have begun "
                     + "is not ruled out (#475), so check the Drafts mailbox before retrying in any way."
-                next = " Create the draft again only when it is not in Drafts."
+                next = ""   // absence from Drafts does not show that the upload stopped
             }
             return "create_draft \(stage) \(changed), so no other path was tried: the path may name another file by now.\(next)"
         }

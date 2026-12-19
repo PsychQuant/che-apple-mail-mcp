@@ -20,23 +20,29 @@ struct IMAPMIMEDraftAttachment {
 
     /// `alsoRefusing` adds directories to the shared list, and `localVolumesOnly` refuses network volumes,
     /// for this call (#479). Every path is followed from the root first, and what is said about a file comes
-    /// from a look inside the directory reached that way. A refused directory is reported before anything
-    /// else, so that a refusal does not describe a file in it. `isLocal` is a seam: no test mounts a volume.
+    /// from a look inside the directory reached that way. The direct write (`localVolumesOnly`) looks at every
+    /// path and then reports a refused directory first; IMAP stops at the first path. `isLocal` is a seam: no test mounts a volume.
     static func validate(_ paths: [String], alsoRefusing directories: [String] = [], localVolumesOnly: Bool = false,
                          isLocal: (Int32) -> Bool = Self.isOnLocalVolume) async throws -> [Self] {
         guard !paths.isEmpty else { return [] }
         guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
         let roots = MailController.attachmentDenyRoots + directories
         let allowed = MailController.attachmentAllowRoots
-        let looks = paths.enumerated().map { number, path in
-            look(at: path, number: number + 1, refusing: roots, allowed: allowed, isLocal: localVolumesOnly ? isLocal : { _ in true })
-        }
-        let findings = looks.compactMap { if case .failure(let finding) = $0 { finding } else { nil } }
-        if let first = findings.min(by: { $0.kind < $1.kind }) { throw refused(first.reason) }   // the first path of the first kind
         var budget = totalLimit
-        for look in looks {
-            budget -= Int(try look.get().info.st_size)
+        func accept(_ look: Result<(name: String, info: stat), Finding>) throws {
+            budget -= Int(try look.mapError { refused($0.reason) }.get().info.st_size)
             guard budget >= 0 else { throw refused("the attachments are larger than 15 MiB together, before encoding") }
+        }
+        var looks: [Result<(name: String, info: stat), Finding>] = []
+        for (number, path) in paths.enumerated() {
+            let found = look(at: path, number: number + 1, refusing: roots, allowed: allowed, isLocal: localVolumesOnly ? isLocal : { _ in true })
+            if !localVolumesOnly { try accept(found) }
+            looks.append(found)
+        }
+        if localVolumesOnly {
+            let findings = looks.compactMap { if case .failure(let finding) = $0 { finding } else { nil } }
+            if let first = findings.min(by: { $0.kind < $1.kind }) { throw refused(first.reason) }   // the first path of the first kind
+            try looks.forEach(accept)
         }
         // No Apple Events. The check every composing tool applies, in its own words, as the last one.
         try await MailController.shared.validateAttachmentPaths(paths)
@@ -46,8 +52,8 @@ struct IMAPMIMEDraftAttachment {
         }
     }
 
-    /// Why a path is refused. One is reported for a list: the first kind, and within it the first path. The
-    /// kinds before `file` say nothing about what stands at the path.
+    /// Why a path is refused. The direct write reports one for a list: the first kind, and within it the first
+    /// path. The kinds before `file` say nothing about what stands at the path.
     private struct Finding: Error {
         enum Kind: Int, Comparable {
             case directory, path, notAllowed, volume, file
@@ -76,7 +82,10 @@ struct IMAPMIMEDraftAttachment {
             return .success(try reach(path, number: number, refusing: roots, isLocal: isLocal) { directory, name, _ in
                 // Before anything is looked up by an unusable name. An allowed directory can be spelled in another
                 // way (letter case), as the shared check knows: ask the directory that was reached, not the path.
-                if let written, written.kind != .notAllowed || !isAllowed(name, in: directory, allowed ?? []) { throw written }
+                if let finding = written {
+                    guard finding.kind == .notAllowed, isAllowed(name, in: directory, allowed ?? []) else { throw finding }
+                    written = nil
+                }
                 var info = stat()
                 guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
                     let code = errno
