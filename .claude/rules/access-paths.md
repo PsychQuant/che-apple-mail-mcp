@@ -1,150 +1,243 @@
-# 存取路徑（Path 0–4）：討論與設計時用的共同名稱
+# 存取路徑：用四個維度描述（取代 Path 0–4）
 
 ## 規則
 
-這個 server 碰到郵件資料的方式只有下列五條路徑。討論、issue、spec、design 與 commit 訊息裡，
-用「Path N」指稱做法，不要每次重新描述。這是封閉列舉，**只有這五條（Path 2 再分 2a 與 2b），不得依性質相似類推第六條**；
-出現放不進任何一條的做法時，先改本檔再實作。
-「碰到什麼」這一欄同樣是封閉列舉：一條路徑用到表上沒列的來源（例如 Path 0 讀到一種新的本機檔案），
-也先補進本檔再實作。既有的做法若發現沒列在表上或下一節，在發現的那個改動裡就補上，不留到之後。
+碰到郵件資料的每一種做法，用四個維度的座標描述。討論、issue、spec、design 與 commit 訊息裡寫座標，
+不要每次重新描述，也不再用 Path 0–4 那組單一編號（對照表在本檔最後）。
 
-| Path | 做法 | 碰到什麼 | 需要的權限 |
-|---|---|---|---|
-| **0** | 直接讀寫本機底層 | Envelope Index（SQLite）、`.emlx`、Mail 的附件快取（`Attachments/<rowid>/<部分>/`）、Mail 的 plist | Full Disk Access |
-| **1** | Mail 的 AppleScript 字典 | 送 Apple Event 給 Mail，由 Mail 自己讀寫 | Automation |
-| **2a** | 操作 Mail 的介面，直接呼叫輔助使用 API | 用 Swift 的 `AXUIElement` 拿住控制項本身，讀值、設值、執行它提供的動作 | Accessibility |
-| **2b** | 操作 Mail 的介面，經 System Events | 用 AppleScript 請 System Events 按選單、填欄位、貼上、送按鍵 | Accessibility ＋ Automation |
-| **3** | 交給系統開啟 | `mailto:` 經 LaunchServices，開出 Mail 的撰寫視窗 | 無 |
-| **4** | 不經 Mail、直接對伺服器 | IMAP 與 SMTP 連線 | 伺服器自己的 keychain 項目、網路 |
+每個維度的值是封閉列舉，**只有表上這些，不得依性質相似類推新的值**。出現放不進去的做法時，
+先改本檔再實作。
 
-只寫「Path 2」時指 2a 與 2b 兩者。
+| 維度 | 值 | 說明 |
+|---|---|---|
+| **D 資料來源** | **D1** 本機副本 | 這台機器上的 Mail：它存的檔案，以及執行中的 Mail 本身 |
+| | **D2** 伺服器 | 郵件供應商的伺服器，不經過這台機器上的 Mail |
+| **I 介面** | **I1** 檔案與資料庫 | 直接讀寫 Envelope Index（SQLite）、`.emlx`、附件快取（`Attachments/<rowid>/<部分>/`）、Mail 的 plist |
+| | **I2** Mail 指令 | Mail 的 AppleScript 字典：送 Apple Event，由 Mail 自己讀寫 |
+| | **I3** Mail 畫面 | 透過輔助使用操作 Mail 的視窗：讀值、設值、按選單、貼上 |
+| | **I4** 交給系統開啟 | `mailto:` 經 LaunchServices，開出 Mail 的撰寫視窗 |
+| | **I5** 通用協定 | IMAP 與 SMTP 連線 |
+| | **I6** 供應商 API | Gmail API、Microsoft Graph、JMAP 這一類 |
+| **S 範圍** | **S1** 單一帳號 | 一次呼叫只碰一個帳號 |
+| | **S2** 全部帳號 | 一次查詢涵蓋 Mail 設定的每個帳號 |
+| **E 執行者** | **E1** 伺服器程式 | 這個 repo 發出去的 binary |
+| | **E2** 呼叫的 agent | 呼叫這個 MCP 的 agent，用它自己的工具（例如螢幕操作工具）去做 |
 
-編號由近到遠：Path 0 離本機資料最近，Path 4 完全不經過這台機器上的 Mail。編號不是優先順序，
-選哪一條看下面兩節。
+寫法：
 
-## 每條路徑現在用在哪裡
+- 座標寫成 `D1·I1`。第一次出現時連同文字一起寫，例如「D1·I3（本機副本、Mail 畫面）」。
+- **E 省略時是 E1**。S 只在範圍會影響結論時才寫（例如全帳號搜尋）。
+- **數字只是標籤，不是優先順序。** 新的值接在該維度的最後，既有的值不重編。
+- 「I1 碰到什麼」同樣是封閉列舉：用到上表沒列的本機檔案，也先補進本檔再實作。既有的做法若發現沒列
+  在本檔，在發現的那個改動裡就補上，不留到之後。
 
-- **Path 0**
-  - 讀：所有讀取工具的預設路徑（`r-must-direct-db.md` 的 R 清單），包括 `list_smart_mailboxes`
-    （plist）與 `list_smart_mailbox_messages`（Envelope Index）。
+## 實際存在的組合
+
+不是每一組座標都存在。下表是封閉列舉；表上沒有的組合，先補進本檔再實作。
+
+| 座標 | 是什麼 | 需要的權限 | 範圍 | 狀態 |
+|---|---|---|---|---|
+| `D1·I1` | 直接讀寫本機底層 | Full Disk Access | S1、S2 | 使用中 |
+| `D1·I2` | 請 Mail 自己讀寫 | Automation | S1、S2 | 使用中 |
+| `D1·I3` | 操作 Mail 的視窗，有兩種實作（見〈I3 的兩種實作〉） | Accessibility；經 System Events 的那一種另需 Automation | S1 | 使用中 |
+| `D1·I4` | 開出 Mail 的撰寫視窗 | 無 | S1 | 使用中 |
+| `D2·I5` | 不經 Mail，直接對伺服器 | 伺服器自己的 keychain 項目、網路 | S1 | 使用中，只限設定過的帳號 |
+| `D2·I6` | 供應商自己的 API | OAuth（怎麼存還沒決定） | S1 | **沒有實作**，#844 |
+| `D1·I3·E2` | agent 用自己的螢幕操作工具操作 Mail 的視窗 | 由那個工具自己取得 | S1 | **沒有對 Mail 實測過**，見〈E2〉 |
+
+不在任何組合內的：`get_mail_log_events` 讀的是 macOS unified log 裡 Mail 寫的**事件**，不是郵件狀態，
+不能當狀態來源（`r-must-direct-db.md`）。純 Swift 的地址解析、長度計算、本工具的設定與診斷也不算。
+
+## 每個組合現在用在哪裡
+
+- **`D1·I1`**
+  - 讀：所有讀取工具的預設（`r-must-direct-db.md` 的 R 清單），包括 `list_smart_mailboxes`（plist）與
+    `list_smart_mailbox_messages`（Envelope Index）。
   - 寫：只有一處，`create_draft` 的 opt-in 直接寫入（`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`）。
     這是 `r-must-direct-db.md` 記載的唯一例外，保證見 `direct-write-transaction-safety.md`。
   - 附件：`list_attachments`、`save_attachment`、`batch_export_emails_markdown` 的附件，讀 `.emlx`
     裡的 MIME 內容，內容不在 `.emlx` 時讀附件快取（#66；不靠名稱的部分資料夾探測是 #183）。
-    兩者都是 Path 0；這兩步在同一條路徑裡的先後見 #774。
-- **Path 1**
+    這兩步的先後見 #774。
+- **`D1·I2`**
   - 寫：標記、旗標、搬移、複製、刪除、信箱與規則的建立刪除、收信與同步。
-  - 讀：只在 Path 0 讀不到的地方，各自記在 `r-must-direct-db.md` 的例外段（特殊信箱的辨識、
+  - 讀：只在 `D1·I1` 讀不到的地方，各自記在 `r-must-direct-db.md` 的例外段（特殊信箱的辨識、
     `list_drafts` 的草稿匣辨識、`classify_emails` 的信件來源、EWS 帳號）。
-  - 直接寫入草稿之後，觸發 Mail 上傳的已讀切換也是 Path 1。
-  - 附件：Path 0 取不到時，`save_attachment` 退回 Mail 的 `save`；`download_if_missing` 請 Mail
+  - 直接寫入草稿之後，觸發 Mail 上傳的已讀切換。
+  - 附件：`D1·I1` 取不到時，`save_attachment` 退回 Mail 的 `save`；`download_if_missing` 請 Mail
     抓整封信再重試（#272）。
-- **Path 2a**
-  - 智慧型信箱：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯面板（#763）。
-- **Path 2b**
-  - 寫信：`compose_email`、`create_draft`、`update_draft`、`reply_email`、`forward_email` 的內文都由
-    Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
-- **Path 3**
+- **`D1·I3`**
+  - 直接呼叫輔助使用 API 的實作：`create_smart_mailbox`、`update_smart_mailbox` 填 Mail 的編輯面板（#763）。
+  - 經 System Events 的實作：`compose_email`、`create_draft`、`update_draft`、`reply_email`、
+    `forward_email` 的內文都由 Mail 自己的編輯器產生（`compose-wrapper-free.md`）。
+- **`D1·I4`**
   - `open_mailto`：只開出撰寫視窗，存檔與寄出由使用者自己做。
-  - `compose_email` 與 `create_draft` 的第一步也是 Path 3（開出視窗），之後的操作是 Path 2。
-- **Path 4**
-  - `send_draft`、`append_draft`，以及明確傳入 `transport: "imap"` 的 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email`、`delete_email`（`direct-transport.md`）。
+  - `compose_email` 與 `create_draft` 的第一步（開出視窗），之後的操作是 `D1·I3`。
+- **`D2·I5`**
+  - `send_draft`、`append_draft`，以及明確傳入 `transport: "imap"` 的 `create_draft`、`mark_read`、
+    `flag_email`、`move_email`、`copy_email`、`delete_email`（`direct-transport.md`）。
 
-一個工具可以依序用到不只一條路徑。描述時把每一步各自標出來，例如「Path 3 開視窗，Path 2 貼上內文」，
-不要只標其中一條。
+一個工具可以依序用到不只一個組合。描述時把每一步各自標出來，例如「`D1·I4` 開視窗，`D1·I3` 貼上內文」，
+不要只標其中一個。
 
-不屬於這五條的：`get_mail_log_events` 讀的是 macOS unified log 裡 Mail 寫的**事件**，不是郵件狀態，
-不能當狀態來源（`r-must-direct-db.md`），所以不編號。
+## 選哪一個、什麼時候換
 
-## 讀取選哪一條
+「最好的」與「備援」不是維度。每一種操作有一條有順序的鏈，下面三節分別是讀取、寫入與換路的條件。
 
-1. **先 Path 0。** 讀取一律先走 Path 0（`r-must-direct-db.md`）。
-2. **Path 0 沒有這份資料時才用 Path 1**，並把原因記進 `r-must-direct-db.md` 的例外段。
-3. **讀取不用 Path 2。** 目前沒有任何讀取走 Path 2，要加之前先改本檔與 `r-must-direct-db.md`。
-   #763 曾規劃用 Path 2 選中智慧型信箱、再用 Path 1 讀內容，實測 Path 1 讀不出來
-   （`visible messages` 回 -10000），所以改成只用 Path 0、翻不出的條件具名拒絕。
+### 讀取
 
-## 寫入選哪一條
+1. **先 `D1·I1`。** 讀取一律先走它（`r-must-direct-db.md`）。
+2. **`D1·I1` 沒有這份資料時才用 `D1·I2`**，並把原因記進 `r-must-direct-db.md` 的例外段。
+3. **讀取不用 `D1·I3`。** 目前沒有任何讀取走它，要加之前先改本檔與 `r-must-direct-db.md`。
+   #763 曾規劃用 `D1·I3` 選中智慧型信箱、再用 `D1·I2` 讀內容，實測讀不出來
+   （`visible messages` 回 -10000），所以改成只用 `D1·I1`、翻不出的條件具名拒絕。
+4. **D2 的讀取還沒有。** `D2·I5` 目前只寫不讀。全帳號（S2）的搜尋留在 D1：一次查詢就涵蓋每個帳號，
+   D2 要逐帳號查再合併。D1 的副本可能不完整或落後，怎麼回報涵蓋狀態、單一帳號要不要改問伺服器，
+   都還沒決定（#844）。
+
+### 寫入
 
 寫入沒有單一的預設，依「誰擁有這份資料」決定：
 
-- **Mail 擁有、而且字典裡有對應動作** → Path 1。
-- **Mail 擁有、但字典裡沒有對應物件或動作，或字典的動作會產生錯誤結果** → Path 2。
+- **Mail 擁有、而且字典裡有對應動作** → `D1·I2`。
+- **Mail 擁有、但字典裡沒有對應物件或動作，或字典的動作會產生錯誤結果** → `D1·I3`。
   智慧型信箱在字典裡沒有物件；信件內文經字典注入會被包成引文（`compose-wrapper-free.md`）。
-- **Path 0 的寫入不得新增。** 現有的一處是以實驗證據換來的例外；要加第二處，先拿出同等的證據、
+- **`D1·I1` 的寫入不得新增。** 現有的一處是以實驗證據換來的例外；要加第二處，先拿出同等的證據、
   寫進 `r-must-direct-db.md`，不得拿現有那一處當前例。
-- **Path 4 只限設定過的帳號**，而且沒有退回其他路徑的後路（`direct-transport.md`）。
+- **`D2·I5` 只限設定過的帳號**；已經走上它的呼叫不退回 D1 的任何組合（`direct-transport.md`）。
+- **建草稿以 `D1·I1` 為主要路徑**，寄送與其他寫入以 `D2·I5` 為首選（#729，2026-12-19）。
 
-## Path 2a 與 2b 的差別
+### 換路的條件
 
-兩者操作的都是 Mail 的介面，差在怎麼指到控制項、經過誰。**2a 取代的是 2b，不是 Path 1**：字典裡
-有對應動作的事仍走 Path 1，那是請 Mail 自己做，不依賴畫面長什麼樣子。
+一次呼叫換到鏈上的下一個組合，要三個條件都成立：
 
-| | 2a（`AXUIElement`） | 2b（System Events） |
+1. **前一個組合確定什麼都沒改到。** 讀取永遠符合。寫入有三種結果：做了、確定沒做、不明；
+   只有「確定沒做」符合。「不明」就停下來，告訴呼叫端去哪裡查，不換路重做。
+2. **下一個組合做得出同樣的結果。** 各組合做得出的東西不一樣：Mail 的編輯器只能寫純文字、不能串回覆；
+   經 IMAP 建的草稿不帶 Mail 的簽名。做不出同樣的結果時，呼叫失敗並說明原因。
+3. **呼叫端與存取策略沒有指定。** 明確的 `transport`，或 `CHE_MAIL_APP_ACCESS=never`，照它的。
+
+這三個條件是判斷一條鏈能不能成立的標準，**不是授權**：允許的換路只有下表這幾條，封閉列舉；
+要加一條，先補進本檔再實作。
+
+| 操作 | 從 | 到 | 什麼時候 | 狀態 |
+|---|---|---|---|---|
+| 讀取 | `D1·I1` | `D1·I2` | `D1·I1` 沒有這份資料，或讀取出錯（寫 stderr） | 使用中 |
+| 建草稿（純文字） | `D1·I1` | `D1·I4` 再 `D1·I3` | 直接寫入不適用，或觸發上傳前失敗並已精確還原 | 使用中 |
+| 建草稿（Markdown、HTML） | `D1·I1` | 不換，失敗 | Mail 的編輯器做不出同樣的結果（#477） | 使用中 |
+| 建草稿（回覆） | `D1·I1` | 不換，失敗 | Mail 的編輯器做不出串接的草稿（#478） | 實作中，尚未合併 |
+| 建草稿 | `D1·I1` | `D2·I5` | Mail 沒有在執行，而且該帳號設定了直接傳輸。要新增一道檢查，放在任何 AppleScript 之前：現在的程式沒有這道檢查，找草稿匣的 AppleScript 會把 Mail 開起來 | **已決定、沒有實作**（#729，2026-12-21） |
+| 取附件 | `D1·I1` | `D1·I2` | 內容不在本機 | 使用中 |
+
+不換路的：`D2·I5` 的任何呼叫、`D1·I3` 逾時之後、直接寫入送出上傳請求之後
+（`direct-transport.md`、`timeout-outcome-boundary.md`、`direct-write-transaction-safety.md`）。
+
+## I3 的兩種實作
+
+兩者操作的都是 Mail 的視窗，差在怎麼指到控制項、經過誰。**直接呼叫取代的是經 System Events 的那一種，
+不是 `D1·I2`**：字典裡有對應動作的事仍走 `D1·I2`，那是請 Mail 自己做，不依賴畫面長什麼樣子。
+
+| | 直接呼叫輔助使用 API（`AXUIElement`） | 經 System Events |
 |---|---|---|
 | 指到控制項 | 拿住控制項本身，可核對是不是同一個、屬於哪個程式 | 每次用「第幾個視窗的第幾個面板」重找 |
 | 視窗順序改變 | 參照不跟著變 | 可能指錯或找不到（#763，2026-11-27 與 12-17 實測） |
 | 經過的程式 | 直接問 Mail | 先問 System Events，再由它問 Mail |
 
-**新寫的 Path 2 流程先用 2a**；2a 做不到的步驟才用 2b，並在該處註明原因。既有的寫信流程不因此改寫。
+**新寫的 `D1·I3` 流程先用直接呼叫**；做不到的步驟才經 System Events，並在該處註明原因。
+既有的寫信流程不因此改寫。
 
 2026-12-17 以智慧型信箱的編輯面板實測（#763，macOS 27／Mail V10）：
 
 - **Mail 留在背景就能完成**：選單項目、面板、彈出選單、側邊欄選取與按「好」都有效，Mail 沒有變成前景。
-  2b 在背景按「新增智慧型信箱」不會開出面板。
-- **同樣的修改 2a 用 4.5–17 秒**，2b 用 20–53 秒。
+  經 System Events 在背景按「新增智慧型信箱」不會開出面板。
+- **同樣的修改，直接呼叫用 4.5–17 秒**，經 System Events 用 20–53 秒。
 - 彈出選單必須真的打開才選得到，畫面上會閃一下。
 
 這些只在這一個面板上量過。換到別的視窗（例如撰寫視窗）時要重新實測，不得照樣宣稱。
 
-## 每條路徑壞掉時的樣子
+## E2：由呼叫的 agent 執行
+
+E1 是發出去的 binary，有測試與寫明的保證。E2 不在 binary 裡：它是呼叫端的 agent 用自己機器上的工具做的事，
+裝了這個 MCP 的人不一定有那個工具。所以 **E2 不是伺服器的備援**，伺服器不會自己換到 E2，上面的換路表也沒有它。
+
+E2 能做的事是封閉列舉，只有這兩種：
+
+1. **代做失敗表留給使用者手動的步驟**（例如把附件拖進已建好的草稿）。不按寄出；做完讀回確認。
+2. **獨立檢查結果**：草稿在 Mail 裡實際長什麼樣，與寫入它的那個組合無關（#459、#834）。
+
+`D1·I3·E2` 沒有對 Mail 實測過（2026-12-21 只試過別的 App）。實測之前，不在工具說明或失敗表裡把它寫成可用的做法。
+給呼叫端看的指引屬於 `plugin/rules/`，本檔只定它在分類裡的位置。
+
+## 每個組合壞掉時的樣子
 
 選路徑時把失敗的方式一起算進去：
 
-| Path | 典型的失敗 | 看得見嗎 |
+| 座標 | 典型的失敗 | 看得見嗎 |
 |---|---|---|
-| 0（讀） | 沒有 Full Disk Access、資料還沒寫進索引 | 看得見：具名錯誤；索引落後時結果可能少幾筆 |
-| 0（寫） | 與 Mail 的狀態分岔 | **安靜**，所以只留一處、保證寫死 |
-| 1 | 沒有 Automation（-1743）、Mail 不回應、逾時 | 看得見；逾時後結果未知（`timeout-outcome-boundary.md`） |
-| 2 | 沒有 Accessibility、Mail 不在前景、介面改版後找不到元素、使用者同時在操作 | 看得見，但會打斷使用者；逾時後畫面可能停在半途 |
-| 3 | 網址過長、不能帶附件 | 看得見：事前拒絕 |
-| 4 | 連線中斷、伺服器拒絕 | 看得見；送出之後斷線的結果未知 |
+| `D1·I1`（讀） | 沒有 Full Disk Access、資料還沒寫進索引、本機副本不完整 | 看得見：具名錯誤；索引落後或副本不完整時結果可能少幾筆，而且看不出來 |
+| `D1·I1`（寫） | 與 Mail 的狀態分岔 | **安靜**，所以只留一處、保證寫死 |
+| `D1·I2` | 沒有 Automation（-1743）、Mail 不回應、逾時 | 看得見；逾時後結果未知（`timeout-outcome-boundary.md`） |
+| `D1·I3` | 沒有 Accessibility、Mail 不在前景、介面改版後找不到元素、使用者同時在操作 | 看得見，但會打斷使用者；逾時後畫面可能停在半途 |
+| `D1·I4` | 網址過長、不能帶附件 | 看得見：事前拒絕 |
+| `D2·I5` | 沒有網路、連線中斷、伺服器拒絕 | 看得見；送出之後斷線的結果未知 |
+| `D1·I3·E2` | 同 `D1·I3`，另外取決於 agent 的工具 | 沒有量過 |
 
-Path 2 的每一步都要讀回比對，失敗時取消並還原畫面；它的實測只能動測試用的資料，
-而且要先確認使用者沒有在操作 Mail。新寫的 Path 2 流程另守兩條（#763，2026-11-27 實測後訂）：
+`D1·I3` 的每一步都要讀回比對，失敗時取消並還原畫面；它的實測只能動測試用的資料，
+而且要先確認使用者沒有在操作 Mail。新寫的 `D1·I3` 流程另守兩條（#763，2026-11-27 實測後訂）：
 不送鍵盤事件（按鍵會送到有焦點的視窗，不一定是目標），以及 Mail 開著撰寫視窗或其他不相干的視窗時
 事前具名拒絕。既有的寫信流程靠貼上與按鍵運作，不在這兩條的範圍內。
 
-## 存取策略與 Path 4 的狀態變更（#777）
+## 存取策略與 D2·I5 的狀態變更（#777）
 
-純 Swift 地址解析、長度計算、本工具的設定與診斷不另編號。使用者提供的 `mailbox-roles.json` 只限定 Path 0 查詢，不能當作伺服器操作的授權，也不能當成 Mail 已核實的特殊匣證據。
+使用者提供的 `mailbox-roles.json` 只限定 `D1·I1` 的查詢，不能當作伺服器操作的授權，也不能當成 Mail 已核實的特殊匣證據。
 
-- `CHE_MAIL_APP_ACCESS=never` 禁止 Path 1、2、3。遇到缺少資料、角色衝突或條件無法判定的情況，應說明原因，避免把無法確認說成查無結果。
-- 在 Path 0 讀取身分、Path 4 更新狀態時，要核對帳號、完整信箱、UID、UIDVALIDITY 和唯一 Message-ID。只有兩種旗標工具可以藉由明確提供的完整伺服器草稿收據取代本機定位，仍須核實草稿匣及草稿旗標。禁止把本機列號當作 UID。
+- `CHE_MAIL_APP_ACCESS=never` 禁止 `D1·I2`、`D1·I3`、`D1·I4`。遇到缺少資料、角色衝突或條件無法判定的情況，應說明原因，避免把無法確認說成查無結果。
+- 在 `D1·I1` 讀取身分、`D2·I5` 更新狀態時，要核對帳號、完整信箱、UID、UIDVALIDITY 和唯一 Message-ID。只有兩種旗標工具可以藉由明確提供的完整伺服器草稿收據取代本機定位，仍須核實草稿匣及草稿旗標。禁止把本機列號當作 UID。
 - 已讀、旗標等現有郵件狀態不可直接修改 SQLite。證據見 [本機寫入實驗](../../docs/path0-write-evidence.md)。尚未證明能處理同步、衝突和還原的寫入不得由另一種操作的成功類推。
-- 每項工具在 `MailToolRoute` 中恰有一種分類。可選用兩個寫入路徑的工具要保留原預設，遇到未支援或拼錯的選擇時必須在執行前拒絕。結果不明時不重試，也不交給別的路徑重做。
+- 每項工具在 `MailToolRoute` 中恰有一種分類。可選用兩個寫入路徑的工具要保留原預設，遇到未支援或拼錯的選擇時必須在執行前拒絕。結果不明時不重試，也不交給別的組合重做。
+- 智慧型信箱：`list_smart_mailbox_messages` 先用 `mailbox-roles.json` 設定的垃圾郵件、垃圾桶與寄件備份信箱，缺的角色才以 `D1·I2` 問 Mail；`never` 下不問，缺角色就回 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`。`create_smart_mailbox`、`update_smart_mailbox` 只有 `D1·I3`（直接呼叫的實作），`never` 下回 `MAIL_APP_DISABLED`。
 
-- 智慧型信箱：`list_smart_mailbox_messages` 先用 `mailbox-roles.json` 設定的垃圾郵件、垃圾桶與寄件備份信箱，缺的角色才以 Path 1 問 Mail；`never` 下不問，缺角色就回 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`。`create_smart_mailbox`、`update_smart_mailbox` 只有 Path 2a，`never` 下回 `MAIL_APP_DISABLED`。
+## 舊編號對照
+
+2026-12-21 以前的 issue、commit 與尚未改寫的檔案用的是 Path 0–4。舊的 issue 與 commit 不改。
+
+| 舊編號 | 座標 |
+|---|---|
+| Path 0 | `D1·I1` |
+| Path 1 | `D1·I2` |
+| Path 2a | `D1·I3`，直接呼叫輔助使用 API 的實作 |
+| Path 2b | `D1·I3`，經 System Events 的實作 |
+| Path 3 | `D1·I4` |
+| Path 4 | `D2·I5` |
+
+還在用舊編號、等著改寫的：其他規則檔、`openspec/specs/`、README、`docs/`、程式註解與測試名稱，
+以及 `docs/live-checks.csv` 的路徑欄（`path0` 到 `path4`，由 `MailLiveChecks.paths` 定義）。
+改寫完成之前，兩種寫法並存，以本檔的對照表為準。
 
 ## 為什麼
 
 同一件事在這個專案常有兩三種做法，各自的權限、速度與壞掉的方式都不同。沒有共同的名稱時，
-每次討論都要重新描述一次，容易把「用 AppleScript」說成一件事，實際上 Path 1（問 Mail）與
-Path 2（操作介面）的代價差很多。維護者在 2026-11-24 討論 #763 的列信做法時提出要分成幾條路徑，
-並指定 Path 0 是直接修改底層；其餘四條的分法由實作者依現有做法擬定，維護者同意。
-2026-12-17 看過 LINE MCP 的做法後，維護者提出應該多一條比 AppleScript 更底層的路徑；因為編號已被 README、
-測試與 #777 的文件引用，實作者把它寫成 2a，不另編新號。
-2026-12-05 處理 #774 時發現 Path 0 的「碰到什麼」漏列附件快取，`save_attachment` 與 `list_attachments`
-也沒有列在上一節，討論時一度把讀快取說成一條新路徑。維護者要求從 Path 0 開始逐條對照、漏掉的補進來，
-並把「漏列要補」寫成規則。分法不變：附件快取的權限與失敗方式都和 Path 0 相同。
+每次討論都要重新描述一次，容易把「用 AppleScript」說成一件事，實際上 `D1·I2`（問 Mail）與
+`D1·I3`（操作畫面）的代價差很多。
+
+- 2026-11-24 討論 #763 的列信做法時，維護者提出要分成幾條路徑，並指定 Path 0 是直接修改底層；
+  其餘四條的分法由實作者依現有做法擬定，維護者同意。
+- 2026-12-05 處理 #774 時發現 Path 0 的「碰到什麼」漏列附件快取，討論時一度把讀快取說成一條新路徑。
+  維護者要求逐條對照、漏掉的補進來，並把「漏列要補」寫成規則。
+- 2026-12-17 看過 LINE MCP 的做法後，維護者提出應該多一條比 AppleScript 更底層的路徑。編號已被其他
+  文件引用，實作者只能把它寫成 2a。
+- 2026-12-19 維護者指出 Google 帳號連線上比讀本機副本好用得多，而五條路徑裡沒有供應商 API，也沒有
+  伺服器端的讀取（#844）；討論中提出資料來源、介面、範圍三個維度。
+- 2026-12-21 維護者提出其他路徑可以當備援，又多了由 agent 操作畫面的做法，認為整個架構要調整，
+  並決定：路徑改用維度描述、執行者是第四個維度、每個維度自己編號。單一編號的問題有三個：看起來像
+  優先順序；新做法塞不進去時只能拆成 2a、2b；每多一種做法就要爭論它是不是第六條。
 
 ## 相關
 
-- `r-must-direct-db.md`：讀取的預設與例外、Path 0 寫入的唯一例外
-- `direct-write-transaction-safety.md`：Path 0 寫入的保證
-- `compose-wrapper-free.md`：寫信為什麼走 Path 3 與 Path 2
-- `direct-transport.md`：Path 4 的保證
-- `timeout-outcome-boundary.md`：Path 1 與 Path 2 逾時之後能說什麼
+- `r-must-direct-db.md`：讀取的預設與例外、`D1·I1` 寫入的唯一例外
+- `direct-write-transaction-safety.md`：`D1·I1` 寫入的保證
+- `compose-wrapper-free.md`：寫信為什麼走 `D1·I4` 與 `D1·I3`
+- `direct-transport.md`：`D2·I5` 的保證
+- `timeout-outcome-boundary.md`：`D1·I2` 與 `D1·I3` 逾時之後能說什麼
 
 本規則只放在本 repo 的 `.claude/rules/`，不複製到 `plugin/rules/` 或全域鏡像：它約束的是維護者
 怎麼設計與討論，不是呼叫端怎麼使用這個 MCP。
