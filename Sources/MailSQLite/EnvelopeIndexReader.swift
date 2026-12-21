@@ -926,23 +926,30 @@ public final class EnvelopeIndexReader {
     /// The first `limit` rows, not marked deleted, whose `message_id` is the given Message-ID hash, by row id.
     public func messages(withMessageIdHash hash: Int64, limit: Int) throws -> [MessageLocation] {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
+        return try Self.messages(withMessageIdHash: hash, limit: limit, in: db)
+    }
+
+    /// Also for `DraftStoreWriter`, which reads the same rows under its write lock (#478).
+    static func messages(withMessageIdHash hash: Int64, limit: Int, in db: OpaquePointer) throws -> [MessageLocation] {
         let sql = """
             SELECT m.ROWID, mb.url, m.date_sent FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox
             WHERE m.message_id = ? AND m.deleted = 0 ORDER BY m.ROWID LIMIT ?
             """
         var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
         guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else {
             throw MailSQLiteError.queryFailed("Prepare failed: \(String(cString: sqlite3_errmsg(db)))")
         }
-        defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, hash)
         sqlite3_bind_int64(stmt, 2, Int64(limit))
         var rows: [MessageLocation] = []
         while true {
             switch sqlite3_step(stmt) {
             case SQLITE_ROW:
-                rows.append(MessageLocation(rowId: Int(sqlite3_column_int64(stmt, 0)), mailboxURL: columnText(stmt, 1),
-                                            dateSent: sqlite3_column_type(stmt, 2) == SQLITE_INTEGER ? sqlite3_column_int64(stmt, 2) : nil))
+                let isDate = [SQLITE_INTEGER, SQLITE_FLOAT].contains(sqlite3_column_type(stmt, 2))
+                rows.append(MessageLocation(rowId: Int(sqlite3_column_int64(stmt, 0)),
+                                            mailboxURL: sqlite3_column_text(stmt, 1).map { String(cString: $0) } ?? "",
+                                            dateSent: isDate ? sqlite3_column_int64(stmt, 2) : nil))
             case SQLITE_DONE: return rows
             default: throw MailSQLiteError.queryFailed("Message-ID lookup failed: \(String(cString: sqlite3_errmsg(db)))")
             }

@@ -20,15 +20,15 @@ enum DirectDraftReply {
     }
 
     /// The message a reply answers, ready to use.
-    struct Original: Equatable {
+    struct Original {
         let rowId: Int
         /// The draft's `References`, its own Message-ID last, without brackets.
         let chain: [String]
         let quote: Quote?
         /// Who sent it and when, for the tool result. Received text, on one line.
         let origin: String
-        /// Every row that had the Message-ID when the original was chosen, whatever its mailbox.
-        var allRows: [EnvelopeIndexReader.MessageLocation] = []
+        /// The files that were read to choose it, as they were before they were read.
+        let files: [EmlxParser.FileState]
     }
 
     /// Why no original could be used: the reason of gate (10).
@@ -299,10 +299,17 @@ enum DirectDraftReply {
 
         var first: (row: EnvelopeIndexReader.MessageLocation, content: EmailContent)?, complete: EmailContent?
         var partial = false
+        var files: [EmlxParser.FileState] = []
         for row in usable {
             let content: EmailContent
-            do { content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL) }
-            catch {
+            do {
+                // Looked at before it is read, so that a change in between is noticed under the write lock.
+                guard let file = EmlxParser.fileState(rowId: row.rowId, mailboxURL: row.mailboxURL) else {
+                    throw MailSQLiteError.emlxNotFound(messageId: row.rowId, path: "no message file")
+                }
+                files.append(file)
+                content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL)
+            } catch {
                 Diagnostics.emit("create_draft: the original of a reply could not be read for rowId=\(row.rowId): \(error.localizedDescription)\n")
                 throw Unusable(reason: usable.count == 1 ? "the original's message file is missing or unreadable"
                     : "the message file of one of \(usable.count) messages with this Message-ID is missing or unreadable, so they cannot be compared")
@@ -326,7 +333,48 @@ enum DirectDraftReply {
             rowId: row.rowId,
             chain: chain(parent: request.parentID, references: content.references, inReplyTo: content.inReplyTo),
             quote: request.includeOriginal ? try quote(content, sent: sent, traditionalChinese: traditionalChinese, timeZone: timeZone) : nil,
-            origin: String(String.UnicodeScalarView(oneLine(content.sender).unicodeScalars.prefix(200))) + (sent.map { ", sent \(timestamp($0, timeZone))" } ?? ", date unknown"))
+            origin: origin(sender: content.sender, rawSender: (try? EmlxParser.rawSender(rowId: row.rowId, mailboxURL: row.mailboxURL)) ?? "",
+                           sent: sent, timeZone: timeZone), files: files)
+    }
+
+    /// The most scalars of a received name that the tool result repeats.
+    static let maxNameScalars = 200
+
+    /// Who sent the original and when, for the tool result. All of it is received text. The address comes first
+    /// and whole, or the text says that none can be read; what else stands in `From` follows between quotation
+    /// marks that it cannot end, with its label and the note of a cut outside them. `rawSender` is the header
+    /// before its encoded words are decoded, because only there do quotes, commas and brackets mark an address.
+    static func origin(sender: String, rawSender: String, sent: Date?, timeZone: TimeZone) -> String {
+        let when = sent.map { ", sent \(timestamp($0, timeZone))" } ?? ", date unknown"
+        // A quotation mark or bracket that a combining scalar joins is one the address reader does not see.
+        let isHidden = rawSender.contains { $0.unicodeScalars.count > 1 && $0.unicodeScalars.contains { "\"\\<>(),;:@".unicodeScalars.contains($0) } }
+        let address = isHidden ? nil : EmailAddress.canonical(rawSender).flatMap { address in shownAddress(address).map { (address, $0) } }
+        let shown = address?.1 ?? "a sender whose address cannot be read"
+        let authors = EmailAddress.allCanonical(rawSender).count
+        let first = address != nil && authors > 1 ? ", the first of \(authors) senders" : ""
+        // The name alone when the two readings agree on the address; else the whole header.
+        let parsed = parseRecipient(oneLine(sender))
+        let agree = first.isEmpty && parsed.address.lowercased() == address?.0
+        let text = agree ? parsed.name ?? "" : oneLine(sender)
+        guard !text.isEmpty else { return shown + first + when }
+        let cut = text.unicodeScalars.count > maxNameScalars
+        let start = String(String.UnicodeScalarView(text.unicodeScalars.prefix(maxNameScalars)))
+        return "\(shown)\(first) (\(agree ? "display name" : "From header"), received text"
+            + (cut ? ", cut to its first \(maxNameScalars) characters" : "") + ": \(quoted(start)))\(when)"
+    }
+
+    /// An address as the tool result shows it: as it is when it is plain, else between quotation marks; nil for
+    /// one longer than any address in use (64 + 1 + 255 octets, RFC 5321 section 4.5.3.1) or with control characters.
+    private static func shownAddress(_ address: String) -> String? {
+        guard address.utf8.count <= 320, oneLine(address) == address else { return nil }
+        let marks = Set("\"\\<>()[],;:".utf8)
+        return address.utf8.allSatisfy({ (33...126).contains($0) && !marks.contains($0) }) ? address : quoted(address)
+    }
+
+    /// Between quotation marks, with a backslash before each quotation mark and backslash. By scalar: a
+    /// combining scalar after one does not hide it.
+    private static func quoted(_ text: String) -> String {
+        "\"" + text.unicodeScalars.map { $0 == "\"" || $0 == "\\" ? "\\\($0)" : String($0) }.joined() + "\""
     }
 
     /// In what two messages with one Message-ID differ; nil for two copies of one message. Compared octet by

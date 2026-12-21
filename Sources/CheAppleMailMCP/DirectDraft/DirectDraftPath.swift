@@ -79,6 +79,8 @@ struct DirectDraftPath {
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
     /// A test makes the writer fail here (#478).
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
+    /// A test changes the store here: the original of a reply was read, and nothing is written yet (#478).
+    var originalChosen: @Sendable () -> Void = {}
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
     /// #484: the rest of what the gates read from the host, so a test store does
@@ -397,6 +399,7 @@ struct DirectDraftPath {
         }
         // #478: a reply needs its original, read from the index and its message files only. Mail is asked which
         // mailboxes are Junk and Trash, because a message there is not used.
+        var chosenFrom: [EnvelopeIndexReader.MessageLocation] = []
         if let reply {
             do {
                 // Mail first: what arrives while it answers is then among the rows.
@@ -404,7 +407,8 @@ struct DirectDraftPath {
                 let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
                 original = try DirectDraftReply.original(reply, rows: rows.own, excluding: excluded,
                                                          traditionalChinese: prefersTraditionalChinese())
-                original?.allRows = rows.all
+                chosenFrom = rows.all
+                originalChosen()
             } catch {
                 return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription))
             }
@@ -428,7 +432,9 @@ struct DirectDraftPath {
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: DirectDraft.draftFlags, date: now)
-        if let reply, let original { draft.original = (DirectDraft.messageIdHash(reply.parentID), original.allRows) }
+        if let reply, let original {
+            draft.original = .init(messageIdHash: DirectDraft.messageIdHash(reply.parentID), rows: chosenFrom, files: original.files)
+        }
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }

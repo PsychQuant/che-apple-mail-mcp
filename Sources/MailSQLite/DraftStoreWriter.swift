@@ -27,6 +27,17 @@ public final class DraftStoreWriter {
         }
     }
 
+    /// Every row that had the Message-ID of a reply's original, and the files of the copies that were compared.
+    public struct Original {
+        public let messageIdHash: Int64
+        public let rows: [EnvelopeIndexReader.MessageLocation]
+        public let files: [EmlxParser.FileState]
+
+        public init(messageIdHash: Int64, rows: [EnvelopeIndexReader.MessageLocation], files: [EmlxParser.FileState]) {
+            self.messageIdHash = messageIdHash; self.rows = rows; self.files = files
+        }
+    }
+
     public struct Draft {
         public let mailboxRowId: Int64
         public let mailboxURL: String
@@ -37,9 +48,8 @@ public final class DraftStoreWriter {
         public let recipients: [Recipient]
         /// The Message-ID hashes of the draft's `References`, in order; empty for a draft that is no reply (#478).
         public let references: [Int64]
-        /// For a reply: the hash of the original's Message-ID and every row that had it when the original was
-        /// chosen. The write fails when they are not the rows that have it now (#478).
-        public var original: (messageIdHash: Int64, rows: [EnvelopeIndexReader.MessageLocation])?
+        /// For a reply: what its original was chosen from. The write fails when that is not so any more (#478).
+        public var original: Original?
         public var toAddresses: [String] { recipients.filter { $0.kind == .to }.map(\.address) }
         public let subject: String
         public let messageIdHash: Int64
@@ -315,13 +325,14 @@ public final class DraftStoreWriter {
         return (prefix, String(decoding: subject.utf8.dropFirst(prefix.utf8.count), as: UTF8.self))
     }
 
-    /// The write lock is held: what is read here stays true until the write is done.
-    private func requireUnchanged(_ rows: [EnvelopeIndexReader.MessageLocation], messageIdHash: Int64) throws {
-        let from = "FROM messages m JOIN mailboxes mb ON mb.ROWID = m.mailbox WHERE m.message_id = ? AND m.deleted = 0"
-        guard try scalarInt("SELECT count(*) \(from)", [.int(messageIdHash)]) == Int64(rows.count) else { throw WriteError.originalChanged }
-        for row in rows {
-            guard try scalarInt("SELECT count(*) \(from) AND m.ROWID = ? AND mb.url = ?",
-                                [.int(messageIdHash), .int(Int64(row.rowId)), .text(row.mailboxURL)]) == 1 else { throw WriteError.originalChanged }
+    /// The write lock is held, so the rows read here stay as they are until the write is done. The files do not:
+    /// Mail can change one after this look. Looking before the lock would miss what Mail changes while this call
+    /// waits for it; so the look is here and kept short: one query, and no file is opened (#478).
+    private func requireUnchanged(_ original: Original) throws {
+        guard let db else { throw WriteError.sql("the store is not open") }
+        guard try EnvelopeIndexReader.messages(withMessageIdHash: original.messageIdHash, limit: original.rows.count + 1, in: db) == original.rows,
+              original.files.allSatisfy(\.isCurrent) else {
+            throw WriteError.originalChanged
         }
     }
 
@@ -333,7 +344,7 @@ public final class DraftStoreWriter {
         do {
             guard let url = try scalarText("SELECT url FROM mailboxes WHERE ROWID = \(d.mailboxRowId)"),
                   url == d.mailboxURL, url.hasPrefix("imap://") else { throw WriteError.unexpectedMailbox }
-            if let original = d.original { try requireUnchanged(original.rows, messageIdHash: original.messageIdHash) }
+            if let original = d.original { try requireUnchanged(original) }
             // #476: Mail keys `addresses` on (address NOCASE, comment BINARY) and keeps the
             // decoded display name in `comment`; an existing row is reused, never changed.
             var recipientIds: [(id: Int64, type: Int64, address: String, name: String)] = []

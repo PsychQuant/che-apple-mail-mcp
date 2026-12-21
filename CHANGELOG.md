@@ -19,8 +19,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   original is found by its Message-ID in the local index, in the account of
   `from_address` only and not in Junk or Trash. The sender of a message chooses
   its Message-ID, so every copy there is read, the call fails when two differ in
-  sender, date, subject, thread headers or body, and the result names the sender
-  and, when known, the date of the one used. Recipients and subject stay explicit. The rows follow what Mail wrote for a
+  sender, date, subject, thread headers or body (a partly downloaded copy is
+  compared without its body) or when they change before the write, and the result
+  names the address and, marked as received text, the display name of the sender
+  and, when known, the date of the one used. Recipients and subject stay
+  explicit. The rows follow what Mail wrote for a
   reply draft of its own: a conversation of its own, one `message_references`
   row per reference, `root_status` 0 and, when the given subject starts with
   `Re: ` and text follows, that prefix in `subject_prefix`. A quote is added to

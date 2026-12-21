@@ -13,12 +13,17 @@ public enum RFC822Parser {
     /// - Parameter data: Raw RFC 822 message data.
     /// - Returns: Dictionary mapping lowercase header names to decoded values.
     public static func parseHeaders(from data: Data) -> [String: String] {
+        parseHeaders(from: data, decodingWords: true)
+    }
+
+    /// `decodingWords` false leaves RFC 2047 encoded words as they stand (#478).
+    static func parseHeaders(from data: Data, decodingWords: Bool) -> [String: String] {
         // headerBlockEnd returns absolute Data indexes (slice-safe per #72).
         if let end = headerBlockEnd(in: data) {
-            return parseHeaderBlock(data[data.startIndex..<end.headerEnd])
+            return parseHeaderBlock(data[data.startIndex..<end.headerEnd], decodingWords: decodingWords)
         }
         // No body separator found — treat entire data as headers.
-        return parseHeaderBlock(data)
+        return parseHeaderBlock(data, decodingWords: decodingWords)
     }
 
     /// The Message-ID value for a parsed header dictionary: `""` when the message has no such
@@ -74,7 +79,7 @@ public enum RFC822Parser {
     /// The characters that end a header line: CR and LF only (#555).
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n")
 
-    private static func parseHeaderBlock(_ data: Data) -> [String: String] {
+    private static func parseHeaderBlock(_ data: Data, decodingWords: Bool) -> [String: String] {
         let text = ByteDecoding.utf8OrLatin1(data)
 
         // Unfold continuation lines: replace \r\n + whitespace with single space
@@ -109,7 +114,7 @@ public enum RFC822Parser {
             // straddles the `"; filename*N="` boundary — leaving a
             // half-decoded value the per-parameter decoder can no longer
             // recognise, so the attachment is silently dropped (#115).
-            headers[name] = name.hasPrefix("content-") ? value : decodeRFC2047(value)
+            headers[name] = name.hasPrefix("content-") || !decodingWords ? value : decodeRFC2047(value)
         }
         return headers
     }
