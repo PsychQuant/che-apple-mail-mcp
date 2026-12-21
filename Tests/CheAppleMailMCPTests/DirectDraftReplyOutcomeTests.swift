@@ -39,13 +39,21 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     private func addOriginal(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, deleted: Int = 0,
                              headers: String = "", body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8",
                              partial: Bool = false, file: Bool = true, idHeader: String? = nil, sender: String = "Ann Lee <ann@example.invalid>",
-                             date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false, subject: String = "Plan", indexDate: Bool = true) throws {
+                             date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false, subject: String = "Plan", indexDate: String = "1797661620") throws {
         try store.exec("""
             INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent, conversation_id, root_status)
-                VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), \(indexDate ? "1797661620" : "NULL"), 700, 1);
+                VALUES (\(row), \(DirectDraft.messageIdHash(id)), 1, 500, \(mailbox), 1, \(deleted), \(indexDate), 700, 1);
             INSERT INTO conversation_id_message_id VALUES (700, \(DirectDraft.messageIdHash(id)), 1797661620);
             """)
         guard file else { return }
+        try addFile(row, id: id, fileId: fileId, mailbox: mailbox, headers: headers, body: body, contentType: contentType, partial: partial,
+                    idHeader: idHeader, sender: sender, date: date, crlf: crlf, subject: subject)
+    }
+
+    private func addFile(_ row: Int, id: String = "p@x", fileId: String? = nil, mailbox: Int = 2, headers: String = "",
+                         body: String = "Their question\n", contentType: String = "text/plain; charset=utf-8", partial: Bool = false,
+                         idHeader: String? = nil, sender: String = "Ann Lee <ann@example.invalid>",
+                         date: String = "Sat, 19 Dec 2026 14:27:00 +0800", crlf: Bool = false, subject: String = "Plan") throws {
         let account = mailbox == 3 ? Self.other : FixtureDraftStore.account
         let place = [5: "Junk.mbox", 6: "Trash.mbox", 7: "Trash.mbox/Old.mbox", 8: "Archive.mbox"][mailbox] ?? "INBOX.mbox"
         let dir = store.mailRoot.appendingPathComponent("\(account)/\(place)/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")
@@ -201,7 +209,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
     /// Refused with no row, no file, no upload request and no GUI call.
     private func refusal(_ name: String, includeOriginal: Bool = true, line: UInt = #line,
                          mail configure: (FakeDirectDraftMail) -> Void = { _ in },
-                         whenRead: (@Sendable () -> Void)? = nil) async throws -> (String, [TimingRow]) {
+                         whenRead: (@Sendable () -> Void)? = nil, whenChosen: (@Sendable () -> Void)? = nil) async throws -> (String, [TimingRow]) {
         let csv = csvPath()
         let mail = FakeDirectDraftMail { _ in XCTFail("\(name): no upload may be requested") }
         configure(mail)
@@ -211,7 +219,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         do {
             _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) { path in
                 let record: @Sendable () -> Void = { state.counts = (try? self.counts()) ?? [:]; state.files = self.store.emlxFiles() }
-                if let whenRead { path.prefersTraditionalChinese = { whenRead(); record(); return false } }
+                if let whenChosen { path.originalChosen = { whenChosen(); record() } }
+                else if let whenRead { path.prefersTraditionalChinese = { whenRead(); record(); return false } }
                 else if let arrives = mail.onConfirm { mail.onConfirm = { try arrives($0); record() } }
                 else { record() }
             }
@@ -264,7 +273,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     /// Forgets every original and its files, for the next case.
     private func clearOriginals() throws {
-        try store.exec("DELETE FROM messages WHERE ROWID BETWEEN 10 AND 99; DELETE FROM conversation_id_message_id;")
+        // A draft of an earlier case may stand here too; its other rows stay, as no test counts them.
+        try store.exec("DELETE FROM messages WHERE ROWID BETWEEN 10 AND 1999; DELETE FROM conversation_id_message_id;")
         for account in [FixtureDraftStore.account, Self.other] {
             for place in ["INBOX.mbox", "Junk.mbox", "Trash.mbox", "Archive.mbox"] {
                 try? FileManager.default.removeItem(at: store.mailRoot.appendingPathComponent("\(account)/\(place)"))
@@ -282,7 +292,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         try addOriginal(30, mailbox: 8, body: "line 1\nline 2\n", crlf: true)
         let before = store.emlxFiles()
         let (text, _) = try await run(uploading())
-        for part in ["message 20", "from Ann Lee <ann@example.invalid>", "2026-12-1", "quoted as plain text"] { XCTAssertTrue(text.contains(part), "\(part): \(text)") }
+        for part in ["message 20", "from ann@example.invalid (display name, received text: \"Ann Lee\"), sent 2026-12-1", "quoted as plain text"] { XCTAssertTrue(text.contains(part), "\(part): \(text)") }
         let source = try savedDraft(since: before)
         XCTAssertTrue(source.contains("line 1<br>line 2"), source)
         for other in ["other account", "in junk", "under trash", "another message"] { XCTAssertFalse(source.contains(other), other) }
@@ -311,6 +321,11 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
                 try clearOriginals()
             }
         }
+        try addOriginal(10, partial: true)
+        try addOriginal(20)
+        try addOriginal(30, mailbox: 8, body: "Their other question\n")
+        let (message, _) = try await refusal("complete copies after a partial one", includeOriginal: false)
+        XCTAssertTrue(message.contains("differ in text"), message)
     }
 
     // spec-example: message-composition / an original that may not be used
@@ -325,6 +340,14 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("no junk name", "could not be confirmed", { try self.addOriginal(10) }, { $0.names["junk"] = "" }),
             ("trash not confirmed", "could not be confirmed", { try self.addOriginal(10) }, { $0.unconfirmed = ["trash"] }),
             ("51 copies", "more than 50", { for row in 10...60 { try self.addOriginal(row) } }, { _ in }),
+            ("1000 in others", "more than 1000", {
+                try self.addOriginal(10)
+                try self.store.exec("""
+                    WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
+                    INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted)
+                        SELECT i, \(DirectDraft.messageIdHash("p@x")), 1, 500, 3, 1, 0 FROM n;
+                    """)
+            }, { _ in }),
             ("partial next to complete", "only partly downloaded", { try self.addOriginal(10); try self.addOriginal(20, mailbox: 8, partial: true) }, { _ in }),
             ("no file next to complete", "missing or unreadable", { try self.addOriginal(10); try self.addOriginal(20, mailbox: 8, file: false) }, { _ in }),
         ]
@@ -350,10 +373,19 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("added", { try? self.addOriginal(20, body: "Another question\n") }),
             ("moved", { try? self.store.exec("UPDATE messages SET mailbox = 8 WHERE ROWID = 10") }),
             ("deleted", { try? self.store.exec("UPDATE messages SET deleted = 1 WHERE ROWID = 10") }),
+            ("another date", { try? self.store.exec("UPDATE messages SET date_sent = 1 WHERE ROWID = 10") }),
+            ("file rewritten", { try? self.addFile(10, body: "Other question\n") }),
+            ("file replaced", {
+                try? FileManager.default.removeItem(at: self.store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox"))
+                try? self.addFile(10)
+            }),
+            ("file removed", { try? FileManager.default.removeItem(at: self.store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox")) }),
+            ("download completes", { try? self.addFile(10) }),
         ]
         for (name, change) in changes {
-            try addOriginal(10)
-            let (message, rows) = try await refusal(name, whenRead: change)
+            let partial = name == "download completes"
+            try addOriginal(10, partial: partial)
+            let (message, rows) = try await refusal(name, includeOriginal: !partial, whenChosen: change)
             XCTAssertTrue(message.contains("changed while the reply was prepared") && message.contains("call again"), "\(name): \(message)")
             XCTAssertFalse(message.contains("rolled back"), message)
             XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"], name)
@@ -363,21 +395,54 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
 
     // spec-example: message-composition / the date of the original in the result
     func testTheDateOfTheOriginalInTheResult() async throws {
-        try addOriginal(10, date: "Wed, 02 Dec 2026 12:00:00 +0000", indexDate: false)
+        try addOriginal(10, date: "Wed, 02 Dec 2026 12:00:00 +0000", indexDate: "NULL")
         let known = try await run(uploading()).text
         XCTAssertTrue(known.contains("sent 2026-12-0"), known)
         try clearOriginals()
-        try addOriginal(10, date: "some day", indexDate: false)
+        try addOriginal(10, date: "some day", indexDate: "NULL")
         let unknown = try await run(uploading()).text
         XCTAssertTrue(unknown.contains("date unknown"), unknown)
+        try clearOriginals()
+        try addOriginal(10, date: "Wed, 02 Dec 2026 12:00:00 +0000", indexDate: "1797661620.5")
+        let fraction = try await run(uploading()).text
+        XCTAssertTrue(fraction.contains("sent 2026-12-1"), fraction)
     }
 
-    /// The sender in the tool result is received text.
-    func testTheSenderInTheResultIsOneShortLine() async throws {
-        try addOriginal(10, sender: "\"\(String(repeating: "n", count: 500))\" <ann@example.invalid>")
-        let (text, _) = try await run(uploading())
-        XCTAssertTrue(text.contains("nnn") && !text.contains(String(repeating: "n", count: 201)), text)
-        XCTAssertFalse(text.contains("\n"), text)
+    // spec-example: message-composition / the sender in the result
+    func testTheSenderInTheResult() async throws {
+        let n200 = String(repeating: "n", count: 200), cut = "display name, received text, cut to its first 200 characters: "
+        let unreadable = "a sender whose address cannot be read"
+        let cases: [(from: String, says: String)] = [
+            ("Ann Lee <Ann@x.example>", "ann@x.example (display name, received text: \"Ann Lee\")"),
+            ("<ann@x.example>", "ann@x.example"),
+            (n200 + n200 + " <ann@x.example>", "ann@x.example (\(cut)\"\(n200)\")"),
+            ("\"x <real@bank.example>\" <evil@x.example>", "evil@x.example (display name, received text: \"x <real@bank.example>\")"),
+            ("=?utf-8?Q?x_=3Creal=40bank.example=3E=2C?= <evil@x.example>",
+             "evil@x.example (From header, received text: \"x <real@bank.example>, <evil@x.example>\")"),
+            ("=?utf-8?Q?5=22?= <ann@x.example>", "ann@x.example (From header, received text: \"5\\\" <ann@x.example>\")"),
+            ("A <a@x.example>, B <b@x.example>",
+             "a@x.example, the first of 2 senders (From header, received text: \"A <a@x.example>, B <b@x.example>\")"),
+            ("\"Ann \\\"] ok\\\" \\\\\" <ann@x.example>", "ann@x.example (display name, received text: \"Ann \\\"] ok\\\" \\\\\")"),
+            ("Ann <\"a ] b\"@x.example>", "\"\\\"a ] b\\\"@x.example\" (display name, received text: \"Ann\")"),
+            ("Ann <\(n200)\(n200)@x.example>", "\(unreadable) (From header, received text, cut to its first 200 characters: \"Ann <\(n200.dropLast(5))\")"),
+            ("Ann", "\(unreadable) (From header, received text: \"Ann\")"),
+            ("\"\u{301}x <real@bank.example>\"\u{301} <evil@x.example>",
+             "\(unreadable) (From header, received text: \"\\\"\u{301}x <real@bank.example>\\\"\u{301} <evil@x.example>\")"),
+            ("", unreadable),
+        ]
+        for c in cases {
+            try addOriginal(10, sender: c.from)
+            let text = try await run(uploading(), includeOriginal: false).text
+            XCTAssertTrue(text.contains("[reply to message 10 from \(c.says), sent 2026-12-1"), "\(c.from): \(text)")
+            try clearOriginals()
+        }
+        // One line, and a cut between the scalars of one character.
+        let name = "a\u{2028}b\r\nc\u{202E}" + String(repeating: "e\u{301}", count: 200)
+        let origin = DirectDraftReply.origin(sender: "\(name) <ann@x.example>", rawSender: "<ann@x.example>", sent: nil, timeZone: .gmt)
+        let kept = "a b c " + String(repeating: "e\u{301}", count: 97)
+        XCTAssertEqual(Array(origin.unicodeScalars), Array("ann@x.example (\(cut)\"\(kept)\"), date unknown".unicodeScalars))
+        let odd = DirectDraftReply.origin(sender: "x\(name) <ann@x.example>", rawSender: "<ann@x.example>", sent: nil, timeZone: .gmt)
+        XCTAssertEqual(Array(odd.unicodeScalars), Array("ann@x.example (\(cut)\"x\(String(String.UnicodeScalarView(kept.unicodeScalars.dropLast())))\"), date unknown".unicodeScalars))
     }
 
     func testAReplyNeedsTheReferencesTable() async throws {
