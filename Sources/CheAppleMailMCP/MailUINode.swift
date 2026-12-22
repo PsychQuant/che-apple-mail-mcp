@@ -2,7 +2,7 @@ import ApplicationServices
 import Foundation
 
 /// One element of Mail's interface, read and operated directly through the Accessibility
-/// API (Path 2a, `.claude/rules/access-paths.md`). Tests replace it with a synthetic tree.
+/// API (D1·I3, `.claude/rules/access-routes.md`). Tests replace it with a synthetic tree.
 ///
 /// A node is the element itself, not a position such as "sheet 1 of window 1", so it keeps
 /// meaning the same control when windows are opened, closed or reordered. A read answers nil

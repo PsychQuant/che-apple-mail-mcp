@@ -88,6 +88,8 @@ struct DirectDraftPath {
     var beforeInsert: @Sendable () -> Void = {}
     /// A test makes the writer fail here (#478).
     var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
+    /// A test changes the store here: the original of a reply was read, and nothing is written yet (#478).
+    var originalChosen: @Sendable () -> Void = {}
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
     /// #484: the rest of what the gates read from the host, so a test store does
@@ -490,11 +492,18 @@ struct DirectDraftPath {
         guard let sender = writer.senderRow(address: from, accountUUID: account) else {
             return .notAttempted(.sender)
         }
-        // #478: a reply needs its original, read from the index and its message file only.
+        // #478: a reply needs its original, read from the index and its message files only. Mail is asked which
+        // mailboxes are Junk and Trash, because a message there is not used.
+        var chosenFrom: [EnvelopeIndexReader.MessageLocation] = []
         if let reply {
             do {
-                original = try DirectDraftReply.original(reply, reader: reader, accountUUID: account,
+                // Mail first: what arrives while it answers is then among the rows.
+                let excluded = try await DirectDraftReply.junkAndTrash(names: special, mailboxes: entries, accountUUID: account, controller: controller)
+                let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
+                original = try DirectDraftReply.original(reply, rows: rows.own, excluding: excluded,
                                                          traditionalChinese: prefersTraditionalChinese())
+                chosenFrom = rows.all
+                originalChosen()
             } catch {
                 return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription))
             }
@@ -520,12 +529,15 @@ struct DirectDraftPath {
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
             subject: subject, rendered: rendered, replyChain: original?.chain ?? [], attachments: parts, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
-        let draft = DraftStoreWriter.Draft(
+        var draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
             recipients: Self.storeRecipients(to: to, cc: cc ?? []),
             references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: flags, date: now)
+        if let reply, let original {
+            draft.original = .init(messageIdHash: DirectDraft.messageIdHash(reply.parentID), rows: chosenFrom, files: original.files)
+        }
         // Put together before the last look at a cancellation, so that nothing but the write follows it.
         let emlx = DirectDraft.emlx(mime: message.mime, flags: flags, date: now)
         beforeInsert()
@@ -534,6 +546,9 @@ struct DirectDraftPath {
         do { inserted = try writer.insert(draft, emlx: emlx) }
         catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
         catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
+        catch DraftStoreWriter.WriteError.originalChanged {
+            return .notAttempted(.replyOriginal("the messages with this Message-ID changed while the reply was prepared; call again"))
+        }
         catch { return .notAttempted(.insert("\(error)")) }
         timer.mark("inserted")
 

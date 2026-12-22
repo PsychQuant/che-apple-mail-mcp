@@ -456,10 +456,23 @@ enum DirectDraft {
         return f.string(from: date)
     }
 
+    /// By scalar, as an HTML reader sees the text: `replacingOccurrences` leaves a `<` that a combining
+    /// scalar follows as it is (#478).
     static func escapeHTML(_ line: String) -> String {
-        line.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        escape(line, ["&": "&amp;", "<": "&lt;", ">": "&gt;"])
+    }
+
+    /// For a value between double quotes.
+    static func escapeHTMLAttribute(_ value: String) -> String {
+        escape(value, ["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"])
+    }
+
+    private static func escape(_ text: String, _ references: [Unicode.Scalar: String]) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if let reference = references[scalar] { result.append(contentsOf: reference.unicodeScalars) } else { result.append(scalar) }
+        }
+        return String(result)
     }
 
     /// Quoted-printable (RFC 2045) over LF-separated lines: soft breaks keep

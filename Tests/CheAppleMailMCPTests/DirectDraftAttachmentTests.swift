@@ -781,6 +781,8 @@ final class DirectDraftAttachmentTests: XCTestCase {
         try store.exec("""
             CREATE TABLE message_references (ROWID INTEGER PRIMARY KEY, message, reference, is_originator);
             INSERT INTO mailboxes (ROWID, url) VALUES (2, 'imap://\(FixtureDraftStore.account)/INBOX');
+            INSERT INTO mailboxes (ROWID, url) VALUES (5, 'imap://\(FixtureDraftStore.account)/Junk');
+            INSERT INTO mailboxes (ROWID, url) VALUES (6, 'imap://\(FixtureDraftStore.account)/Trash');
             INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted, date_sent) VALUES (10, \(DirectDraft.messageIdHash("p@x")), 1, 0, 2, 1, 0, 1797661620);
             """)
         let dir = store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox/6FCC6F13-2CE3-48B1-907D-686244C0229A/Data/Messages")

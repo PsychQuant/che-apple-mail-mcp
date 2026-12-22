@@ -21,6 +21,8 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+- `rules/compose-wrapper-free.md` names reply drafts on the opt-in direct write of `create_draft` ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)): what such a draft carries, that only the direct write creates it, and that a write which could not be fully undone takes no other path. It describes a server newer than 6.1.0.
+
 ## [6.1.0] - 2026-12-19
 
 - `binary_version` 6.0.0 → 6.1.0, so the plugin ships the binary that has `--check-installs` (used by `/check-tcc`) and the direct write of Cc, display names, Markdown and HTML. The full list is the server CHANGELOG's [6.1.0].

@@ -7,7 +7,7 @@ import MailSQLite
 //
 // Mail owns the smart mailbox plist and syncs it through iCloud, so these tools never write
 // it. They fill Mail's own editor through the Accessibility API (`SmartMailboxEditorDriver`,
-// Path 2a), then read the plist back and report whether it holds what was asked for. The
+// D1·I3), then read the plist back and report whether it holds what was asked for. The
 // editor is confirmed at most once per call; nothing is deleted or reverted in any branch.
 
 /// Tool arguments → the plain values `SmartMailboxDefinition.parse` validates.

@@ -20,11 +20,15 @@ enum DirectDraftReply {
     }
 
     /// The message a reply answers, ready to use.
-    struct Original: Equatable {
+    struct Original {
         let rowId: Int
         /// The draft's `References`, its own Message-ID last, without brackets.
         let chain: [String]
         let quote: Quote?
+        /// Who sent it and when, for the tool result. Received text, on one line.
+        let origin: String
+        /// The files that were read to choose it, as they were before they were read.
+        let files: [EmlxParser.FileState]
     }
 
     /// Why no original could be used: the reason of gate (10).
@@ -188,19 +192,23 @@ enum DirectDraftReply {
     /// One line naming who wrote the original and when. Mail localizes its own line; only the
     /// Traditional Chinese wording was observed, so every other language gets English.
     static func attribution(sender: String, date: Date?, traditionalChinese: Bool, timeZone: TimeZone) -> String {
-        let oneLine = sender.components(separatedBy: CharacterSet.controlCharacters.union(.newlines))
-            .filter { !$0.isEmpty }.joined(separator: " ")
-        let parsed = parseRecipient(oneLine)
+        let parsed = parseRecipient(oneLine(sender))
         let name = parsed.name ?? parsed.address
-        let when = date.map { date -> String in
-            let formatter = DateFormatter()
-            formatter.locale = Locale(identifier: "en_US_POSIX")
-            formatter.timeZone = timeZone
-            formatter.dateFormat = "yyyy-MM-dd HH:mm"
-            return formatter.string(from: date)
-        }
+        let when = date.map { timestamp($0, timeZone) }
         if traditionalChinese { return when.map { "\(name) 於 \($0) 寫道：" } ?? "\(name) 寫道：" }
         return when.map { "On \($0), \(name) wrote:" } ?? "\(name) wrote:"
+    }
+
+    private static func oneLine(_ text: String) -> String {
+        text.components(separatedBy: CharacterSet.controlCharacters.union(.newlines)).filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    private static func timestamp(_ date: Date, _ timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: date)
     }
 
     /// The original's plain text without the line breaks at its end, or the plain-text alternative of its HTML; "" when it has none.
@@ -237,37 +245,147 @@ enum DirectDraftReply {
 
     // MARK: - The original
 
-    /// The local message with the requested Message-ID, read from the index and its `.emlx` only.
-    /// Rows of `accountUUID` come first, then the others, each by row id; the first usable one wins.
-    static func original(_ request: Request, reader: EnvelopeIndexReader, accountUUID: String,
-                         traditionalChinese: Bool, timeZone: TimeZone = .current) throws -> Original {
-        let rows: [EnvelopeIndexReader.MessageLocation]
-        do { rows = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID)) }
-        catch { throw Unusable(reason: "the index could not be searched for the original: \(error.localizedDescription)") }
-        guard !rows.isEmpty else { throw Unusable(reason: "no local message has this Message-ID") }
-        let isOwn = { (row: EnvelopeIndexReader.MessageLocation) in isIn(account: accountUUID, mailboxURL: row.mailboxURL) }
+    /// A row for each copy is read before one is used, so their number has a limit.
+    static let maxCopies = 50
+    static let maxRows = 1000
 
-        var partial = false, otherID = false
-        for row in rows.filter(isOwn) + rows.filter({ !isOwn($0) }) {
+    /// Every row that carries the requested Message-ID, and those of the account. Its sender chose that id, so
+    /// it names no message by itself, and a message in another account is never used.
+    static func rows(_ request: Request, reader: EnvelopeIndexReader, accountUUID: String) throws
+        -> (all: [EnvelopeIndexReader.MessageLocation], own: [EnvelopeIndexReader.MessageLocation]) {
+        let all: [EnvelopeIndexReader.MessageLocation]
+        do { all = try reader.messages(withMessageIdHash: DirectDraft.messageIdHash(request.parentID), limit: maxRows + 1) }
+        catch { throw Unusable(reason: "the index could not be searched for the original: \(error.localizedDescription)") }
+        guard !all.isEmpty else { throw Unusable(reason: "no local message has this Message-ID") }
+        guard all.count <= maxRows else { throw Unusable(reason: "more than \(maxRows) messages have this Message-ID") }
+        let own = all.filter { isIn(account: accountUUID, mailboxURL: $0.mailboxURL) }
+        guard !own.isEmpty else {
+            throw Unusable(reason: "only another account has a message with this Message-ID; reply with the from_address of that account")
+        }
+        return (all, own)
+    }
+
+    /// The paths of the account's Junk and Trash mailboxes, as Mail's own objects confirm them (#376). A name
+    /// alone proves neither, so without the proof no copy can be told from one in Junk.
+    static func junkAndTrash(names: [String: Any], mailboxes: [(path: String, components: [String])], accountUUID: String,
+                             controller: any DirectDraftMailControl) async throws -> [[String]] {
+        func unconfirmed(_ why: String) -> Unusable { Unusable(reason: "the Junk and Trash mailboxes of the account could not be confirmed: \(why)") }
+        let roles = ["junk", "trash"]
+        var leaves: [(key: String, leaf: String)] = []
+        for role in roles {
+            guard let leaf = names[role] as? String, !leaf.isEmpty else { throw unconfirmed("Mail named no \(role) mailbox") }
+            leaves.append((role, leaf))
+        }
+        let candidates = specialMailboxPathCandidates(leaves: leaves, mailboxes: mailboxes)
+        let proof: SpecialMailboxPathProof
+        do { proof = try await controller.confirmSpecialMailboxPaths(accountId: accountUUID, candidates: candidates) }
+        catch { throw unconfirmed(error.localizedDescription) }
+        switch SmartMailboxMessages.confirmedRowComponents(roles: roles, candidates: candidates, proof: proof) {
+        case .success(let paths): return Array(paths.values)
+        case .failure(let why): throw unconfirmed(why.text)
+        }
+    }
+
+    /// The one message the rows outside `excluded` hold copies of, read from the index and the `.emlx` files only.
+    static func original(_ request: Request, rows: [EnvelopeIndexReader.MessageLocation], excluding excluded: [[String]],
+                         traditionalChinese: Bool, timeZone: TimeZone = .current) throws -> Original {
+        let usable = rows.filter { row in
+            let path = MailboxURL.decode(row.mailboxURL)?.pathComponents ?? []
+            return !excluded.contains { $0.count <= path.count && SmartMailboxMessages.sameComponents($0, Array(path.prefix($0.count))) }
+        }
+        guard !usable.isEmpty else { throw Unusable(reason: "the message stands only in Junk or Trash; move it to another mailbox first") }
+        guard usable.count <= maxCopies else { throw Unusable(reason: "more than \(maxCopies) messages have this Message-ID") }
+
+        var first: (row: EnvelopeIndexReader.MessageLocation, content: EmailContent)?, complete: EmailContent?
+        var partial = false
+        var files: [EmlxParser.FileState] = []
+        for row in usable {
             let content: EmailContent
-            do { content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL) }
-            catch {
+            do {
+                // Looked at before it is read, so that a change in between is noticed under the write lock.
+                guard let file = EmlxParser.fileState(rowId: row.rowId, mailboxURL: row.mailboxURL) else {
+                    throw MailSQLiteError.emlxNotFound(messageId: row.rowId, path: "no message file")
+                }
+                files.append(file)
+                content = try EmlxParser.readEmail(rowId: row.rowId, mailboxURL: row.mailboxURL)
+            } catch {
                 Diagnostics.emit("create_draft: the original of a reply could not be read for rowId=\(row.rowId): \(error.localizedDescription)\n")
-                continue
+                throw Unusable(reason: usable.count == 1 ? "the original's message file is missing or unreadable"
+                    : "the message file of one of \(usable.count) messages with this Message-ID is missing or unreadable, so they cannot be compared")
             }
             // The index row and the file must name the same message.
-            guard ids(content.messageId, anyLength: true) == [request.parentID] else { otherID = true; continue }
-            if request.includeOriginal, content.fromPartialEmlx { partial = true; continue }
-            return Original(
-                rowId: row.rowId,
-                chain: chain(parent: request.parentID, references: content.references, inReplyTo: content.inReplyTo),
-                quote: request.includeOriginal
-                    ? try quote(content, sent: row.dateSent, traditionalChinese: traditionalChinese, timeZone: timeZone) : nil)
+            guard ids(content.messageId, anyLength: true) == [request.parentID] else { continue }
+            if let first, let what = difference(first.content, content) ?? complete.flatMap({ difference($0, content) }) {
+                throw Unusable(reason: "different messages have this Message-ID (they differ in \(what)), so it does not say which one is meant; "
+                    + "delete the one that is not meant, or write the draft without \(idKey)")
+            }
+            if first == nil { first = (row, content) }
+            if content.fromPartialEmlx { partial = true } else if complete == nil { complete = content }
         }
-        throw Unusable(reason: partial
-            ? "the original is only partly downloaded; open it in Mail first, or pass include_original: false"
-            : otherID ? "the original's message file does not hold exactly the requested Message-ID"
-            : "the original's message file is missing or unreadable")
+        guard let (row, content) = first else { throw Unusable(reason: "no message file holds exactly the requested Message-ID") }
+        guard !request.includeOriginal || !partial else {
+            throw Unusable(reason: "the original, or a copy of it, is only partly downloaded; open it in Mail first, or pass include_original: false")
+        }
+        let sent = row.dateSent.map { Date(timeIntervalSince1970: TimeInterval($0)) }
+            ?? ISO8601DateFormatter().date(from: EmailMarkdownRenderer.rfc822ToISO8601(content.date))
+        return Original(
+            rowId: row.rowId,
+            chain: chain(parent: request.parentID, references: content.references, inReplyTo: content.inReplyTo),
+            quote: request.includeOriginal ? try quote(content, sent: sent, traditionalChinese: traditionalChinese, timeZone: timeZone) : nil,
+            origin: origin(sender: content.sender, rawSender: (try? EmlxParser.rawSender(rowId: row.rowId, mailboxURL: row.mailboxURL)) ?? "",
+                           sent: sent, timeZone: timeZone), files: files)
+    }
+
+    /// The most scalars of a received name that the tool result repeats.
+    static let maxNameScalars = 200
+
+    /// Who sent the original and when, for the tool result. All of it is received text. The address comes first
+    /// and whole, or the text says that none can be read; what else stands in `From` follows between quotation
+    /// marks that it cannot end, with its label and the note of a cut outside them. `rawSender` is the header
+    /// before its encoded words are decoded, because only there do quotes, commas and brackets mark an address.
+    static func origin(sender: String, rawSender: String, sent: Date?, timeZone: TimeZone) -> String {
+        let when = sent.map { ", sent \(timestamp($0, timeZone))" } ?? ", date unknown"
+        let address = EmailAddress.canonical(rawSender).flatMap { address in shownAddress(address).map { (address, $0) } }
+        let shown = address?.1 ?? "a sender whose address cannot be read"
+        let authors = EmailAddress.entryCount(rawSender)
+        let first = address != nil && authors > 1 ? ", the first of \(authors) senders" : ""
+        // The name alone when the two readings agree on the address; else the whole header.
+        let parsed = parseRecipient(oneLine(sender))
+        let agree = first.isEmpty && parsed.address.lowercased() == address?.0
+        let text = agree ? parsed.name ?? "" : oneLine(sender)
+        guard !text.isEmpty else { return shown + first + when }
+        let cut = text.unicodeScalars.count > maxNameScalars
+        let start = String(String.UnicodeScalarView(text.unicodeScalars.prefix(maxNameScalars)))
+        return "\(shown)\(first) (\(agree ? "display name" : "From header"), received text"
+            + (cut ? ", cut to its first \(maxNameScalars) characters" : "") + ": \(quoted(start)))\(when)"
+    }
+
+    /// An address as the tool result shows it: as it is when it is plain, else between quotation marks; nil for
+    /// one longer than any address in use (64 + 1 + 255 octets, RFC 5321 section 4.5.3.1) or with control characters.
+    private static func shownAddress(_ address: String) -> String? {
+        guard address.utf8.count <= 320, oneLine(address) == address else { return nil }
+        let marks = Set("\"\\<>()[],;:".utf8)
+        return address.utf8.allSatisfy({ (33...126).contains($0) && !marks.contains($0) }) ? address : quoted(address)
+    }
+
+    /// Between quotation marks, with a backslash before each quotation mark and backslash. By scalar: a
+    /// combining scalar after one does not hide it.
+    private static func quoted(_ text: String) -> String {
+        "\"" + text.unicodeScalars.map { $0 == "\"" || $0 == "\\" ? "\\\($0)" : String($0) }.joined() + "\""
+    }
+
+    /// In what two messages with one Message-ID differ; nil for two copies of one message. Compared octet by
+    /// octet but for line endings, which a server may change. The body of a partial download says nothing.
+    private static func difference(_ a: EmailContent, _ b: EmailContent) -> String? {
+        func same(_ a: String?, _ b: String?) -> Bool { lineEnds(a ?? "").utf8.elementsEqual(lineEnds(b ?? "").utf8) }
+        if !same(a.sender, b.sender) { return "sender" }
+        if !same(a.date, b.date) { return "date" }
+        if !same(a.subject, b.subject) { return "subject" }
+        if !same(a.references, b.references) { return "References" }
+        if !same(a.inReplyTo, b.inReplyTo) { return "In-Reply-To" }
+        guard !a.fromPartialEmlx, !b.fromPartialEmlx else { return nil }
+        if !same(a.textBody, b.textBody) { return "text" }
+        return same(a.htmlBody, b.htmlBody) ? nil : "HTML"
     }
 
     /// Whether a mailbox URL belongs to the account: its authority, not a match anywhere in the URL.
@@ -275,19 +393,19 @@ enum DirectDraftReply {
         MailboxURL.decode(mailboxURL)?.accountUUID.caseInsensitiveCompare(account) == .orderedSame
     }
 
-    private static func quote(_ content: EmailContent, sent: Int64?, traditionalChinese: Bool, timeZone: TimeZone) throws -> Quote {
+    private static func quote(_ content: EmailContent, sent: Date?, traditionalChinese: Bool, timeZone: TimeZone) throws -> Quote {
         let text = quotedText(textBody: content.textBody, htmlBody: content.htmlBody)
         guard !text.isEmpty else { throw Unusable(reason: "the original has no text to quote; pass include_original: false") }
         guard text.utf8.count <= AppendDraftTool.maxBodyOctets else {
             throw Unusable(reason: "the original's text exceeds the draft body limit of \(AppendDraftTool.maxBodyOctets) octets; pass include_original: false")
         }
-        return Quote(attribution: attribution(sender: content.sender, date: sent.map { Date(timeIntervalSince1970: TimeInterval($0)) },
+        return Quote(attribution: attribution(sender: content.sender, date: sent,
                                               traditionalChinese: traditionalChinese, timeZone: timeZone), text: text)
     }
 
     /// What the tool result says about the reply.
     static func disclosure(_ original: Original) -> String {
-        " [reply to message \(original.rowId): In-Reply-To and References set; the original is "
+        " [reply to message \(original.rowId) from \(original.origin): In-Reply-To and References set; the original is "
             + (original.quote == nil ? "not quoted]" : "quoted as plain text]")
     }
 }
