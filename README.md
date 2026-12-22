@@ -13,7 +13,7 @@ An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mai
 |---|---|---|
 | Mail's local store (SQLite and `.emlx`), read directly | reading, searching, exporting | Full Disk Access; data is as fresh as Mail's last sync |
 | The Mail app (AppleScript, its compose window) | most writes: compose, reply, forward, move, flag, delete | Mail running; Automation and, for compose, Accessibility |
-| Path 4 over IMAP or SMTP | `append_draft`, `send_draft`, plus explicit IMAP changes and draft creation | A configured direct account and separate credential. Mail sees changes after its next sync. |
+| Direct to the mail server over IMAP or SMTP | `append_draft`, `send_draft`, plus explicit IMAP changes and draft creation | A configured direct account and separate credential. Mail sees changes after its next sync. |
 
 [English](README.md) | [繁體中文](README_zh-TW.md)
 
@@ -21,7 +21,7 @@ An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mai
 
 ## Local mail access
 
-The server starts without checking for new mail. Searches, message reads, attachments and exports prefer the Mac's local data (Path 0), which reflects Mail's last sync. In `auto`, call `check_for_new_mail` or `synchronize_account` to ask Mail for an update.
+The server starts without checking for new mail. Searches, message reads, attachments and exports prefer the Mac's local data, which reflects Mail's last sync. In `auto`, call `check_for_new_mail` or `synchronize_account` to ask Mail for an update.
 
 To prevent the MCP server from controlling Mail, merge this setting into your MCP client's server entry and restart the server.
 
@@ -44,7 +44,7 @@ These operations remain available in `never`, subject to local data, permissions
 - **Export** — `batch_export_emails_markdown` and its alias `export_emails_markdown`
 - **Local metadata and addresses** — `extract_address`, `extract_name_from_address`, `list_rules`, `get_rule_details`, `list_signatures`, `get_signature`, `list_smtp_servers`, `get_mail_app_info`
 - **Roles and smart mailboxes** — `list_drafts`, `get_special_mailboxes`, `list_smart_mailboxes`, `list_smart_mailbox_messages`
-- **Direct transport** — `append_draft`, `send_draft` (Path 4)
+- **Direct transport** — `append_draft`, `send_draft` (IMAP and SMTP, without Mail)
 - **With explicit IMAP transport** — `mark_read`, `flag_email`, `copy_email`, `move_email`, `delete_email`, `create_draft`
 - **Diagnostics and local settings** — `check_fda`, `check_automation`, `check_accessibility`, `get_mail_log_events`, `check_compose_length`, `get_email_classification_policy`, `configure_email_classification`
 
@@ -656,7 +656,7 @@ claude
 
 ### SQLite + .emlx fast path
 
-Path 0 reads Apple Mail's local Envelope Index (SQLite) and on-disk `.emlx` files first. This table describes Mail fallbacks in `auto`. In `never` the server returns the available local result or reports the missing data.
+Reads use Apple Mail's local Envelope Index (SQLite) and on-disk `.emlx` files first. This table describes Mail fallbacks in `auto`. In `never` the server returns the available local result or reports the missing data.
 
 | Tool | SQLite/.emlx path | AppleScript fallback |
 |------|------------------|----------------------|

@@ -2,7 +2,7 @@
 
 ## 規則
 
-啟動時固定讀取一次 `CHE_MAIL_APP_ACCESS`，每個伺服器各自保存。未設定或 `auto` 先用 Path 0，缺少資料時才依各工具原有條件使用 Path 1。`never` 禁止 Path 1（AppleScript）、Path 2（操作視窗）和 Path 3（開啟 `mailto:`）。空字串與未知值都要拒絕啟動。啟動不自動收信，`auto` 可明確呼叫 `check_for_new_mail` 或 `synchronize_account`。
+啟動時固定讀取一次 `CHE_MAIL_APP_ACCESS`，每個伺服器各自保存。未設定或 `auto` 先用 `D1·I1`（本機檔案），缺少資料時才依各工具原有條件使用 `D1·I2`（Mail 指令）。`never` 禁止 `D1·I2`（AppleScript）、`D1·I3`（操作視窗）和 `D1·I4`（開啟 `mailto:`）。座標的意思見 `access-routes.md`。空字串與未知值都要拒絕啟動。啟動不自動收信，`auto` 可明確呼叫 `check_for_new_mail` 或 `synchronize_account`。
 
 每個註冊工具（包含別名）必須在 `MailToolRoute` 分類。只能由 Mail 處理的操作在 `never` 下回 `MAIL_APP_DISABLED`，不得先寫入草稿、選取視窗或建立分類計畫。混合讀取必須在每個備援點遵守策略，包含批次單項、部分內文和附件下載。若無可用資料，回 `LOCAL_DATA_UNAVAILABLE` 和原因。保留已取得的部分內容與批次中其他成功項目。不得記錄未發生的 AppleScript 備援。
 
@@ -34,7 +34,7 @@
 - `list_attachments` / `list_attachments_batch` / `save_attachment` (read 部分)
 - `get_unread_count`
 - `list_vip_senders`
-- `list_signatures`、`get_signature`、`list_smtp_servers`、`list_rules`、`get_rule_details` 先讀已知且可核實的本機檔案，缺少資料時只有 `auto` 才可以改用 Path 1。`get_mail_app_info` 的即時欄位需要 Mail，只有本機版本資料時標為 `null`。
+- `list_signatures`、`get_signature`、`list_smtp_servers`、`list_rules`、`get_rule_details` 先讀已知且可核實的本機檔案，缺少資料時只有 `auto` 才可以改用 `D1·I2`。`get_mail_app_info` 的即時欄位需要 Mail，只有本機版本資料時標為 `null`。
 - `list_smart_mailboxes` 直接讀取 plist。`list_smart_mailbox_messages` 在 SQLite 查詢，遇到未知條件或角色無法確認時拒絕整份結果。只在 `auto` 下允許透過 Mail 辨識尚未指定的角色。
 - `list_drafts` 與 `get_special_mailboxes` 可使用 `mailbox-roles.json` 的精確設定，回傳 `source: configured`。本檔下述原生辨識規則適用於未指定角色時。
 
@@ -49,11 +49,11 @@
 
 ### 不經 Mail 寫到伺服器的 send_draft(#742)與 append_draft(#744)不是這裡的例外
 
-Path 4 限已設定的帳號。可明確使用 `send_draft`、`append_draft` 或傳入 `transport: "imap"` 的 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email` 和 `delete_email`。傳入本機編號時需要 Path 0 協助核對身分。這些方法都不寫入本機郵件資料。Mail 會在下次同步反映變更。路徑與安全限制見 `access-paths.md` 及 `direct-transport.md`。
+`D2·I5`（直接對伺服器）限已設定的帳號。可明確使用 `send_draft`、`append_draft` 或傳入 `transport: "imap"` 的 `create_draft`、`mark_read`、`flag_email`、`move_email`、`copy_email` 和 `delete_email`。傳入本機編號時需要 `D1·I1` 協助核對身分。這些方法都不寫入本機郵件資料。Mail 會在下次同步反映變更。路線與安全限制見 `access-routes.md` 及 `direct-transport.md`。
 
 ### C/U/D 的唯一例外:實驗性直接寫入草稿(#472,opt-in)
 
-此例外只適用於 `auto`。直寫仍需 Path 1 辨識草稿匣並觸發上傳，因此 `never` 在寫入前直接拒絕。
+此例外只適用於 `auto`。直寫仍需 `D1·I2` 辨識草稿匣並觸發上傳，因此 `never` 在寫入前直接拒絕。
 
 > 任何改動(包括加速)都不得削弱它的交易保證,見 `direct-write-transaction-safety.md`。
 
@@ -109,7 +109,7 @@ return try await mailController.fallback(...)
 ## 例外
 
 - **EWS / Exchange accounts**:`.emlx` 不存在於 Exchange storage(server-side),AppleScript fallback 是**設計上正確**的路徑,不算違反規則。Init / per-call log 仍應產生,讓使用者能 distinguish 「EWS legitimate fallback」vs「Gmail silent failure」(見 #9, #69)。
-- **`get_email_metadata`** 和其他單封讀取共用 `readLocalMessage`。本機讀取錯誤在 `auto` 下有 Path 1 備援（#71），在 `never` 下直接回報。
+- **`get_email_metadata`** 和其他單封讀取共用 `readLocalMessage`。本機讀取錯誤在 `auto` 下有 `D1·I2` 備援（#71），在 `never` 下直接回報。
 - **`get_special_mailboxes`(特殊匣實名解析)**:特殊匣的**名稱**(unified `get name of drafts mailbox`,以及 #179 的 per-account 實名 via unified-children 反查)是 Mail AppleScript object model 的 metadata,**不存在於 Envelope Index**(SQLite 只有 message/mailbox row,沒有「drafts mailbox 的本地化顯示名」這種 app-level 語意)。因此 `get_special_mailboxes` 的名稱解析走 **AppleScript-primary 是設計上正確**,不算違反規則 — 這也修正了一個 pre-existing 描述/實作落差(unified 模式在 #179 之前就一直是 AppleScript)。對比之下,*mailbox 清單*(`list_mailboxes`)仍可由 Envelope Index 推導,維持 SQLite-first。#179 的 per-account 路徑無 SQLite 嘗試是預期的;EWS caveat 同上。
 - **`get_mail_log_events`(unified log 觀察通道,#465)**:它讀的是 Mail 自己寫進 macOS unified log 的**事件**(`/usr/bin/log show`),不是郵件**狀態**,所以不在本規則的 R 清單內,也不是 SQLite 路徑的替代品。它回答「發生了什麼、何時」(例如草稿是否被排入上傳、IMAP 回條是否出現),**不得**被當成狀態來源:要知道一封草稿現在是否存在、其 `remote_id` 是什麼,仍走 Envelope Index。日誌只保留有限時間、格式是 Apple 的私有格式,而且「沒有日誌行」不代表「沒發生」——這三點都是它不能當 truth 的理由。
 - **`classify_emails`(分類讀取,#356)**:用 Envelope Index 定位信件,但信件來源**刻意**以 AppleScript 讀 Mail 的 `source`。預覽、套用前的重新讀取與最後的原生比對(`apply_email_classification` 在 move 前比對來源 bytes)必須用同一份表示;`.emlx` 與 Mail 的 `source` 不保證逐 byte 相同,用前者會讓最後的比對失敗或比對到不同的內容。這是 sanctioned exception,不算違反規則。一次最多 200 封的 AppleScript 讀取沒有量測過,工具說明請呼叫端遇到慢的來源時分小批。

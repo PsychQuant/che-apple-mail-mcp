@@ -4,7 +4,7 @@ import XCTest
 @testable import CheAppleMailMCP
 @testable import MailSQLite
 
-/// Properties of Path 0, Path 4 and the access policy that were only checked
+/// Properties of the local reads, the IMAP route and the access policy that were only checked
 /// by reading the code (#798). No Mail process, no mail store, no network.
 final class Path0AccessCoverageTests: XCTestCase {
     private var repository: URL {

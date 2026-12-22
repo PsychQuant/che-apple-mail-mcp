@@ -15,7 +15,7 @@ public enum MailLiveChecks {
         buildComponent: "che-apple-mail-mcp",
         osNames: ["macOS"],
         tiers: tiers,
-        // The access paths of .claude/rules/access-paths.md, and no-path for a run that touches no mail data.
+        // The old path numbers (their routes are in .claude/rules/access-routes.md), and no-path for a run that touches no mail data.
         paths: ["path0", "path1", "path2a", "path2b", "path3", "path4", "no-path"])
 
     /// This project's own closed tier list (#816 verify r1): the shared default tiers have no tier for a run with no
