@@ -13,7 +13,7 @@
 |---|---|---|
 | 直接讀 Mail 的本機資料（SQLite 與 `.emlx`） | 讀信、搜尋、匯出 | 完全磁碟取用權限；資料新舊取決於 Mail 上次同步 |
 | Mail App（AppleScript、撰寫視窗） | 大部分寫入：撰寫、回覆、轉寄、搬移、標記、刪除 | Mail 開著；自動化權限，撰寫另需輔助使用 |
-| Path 4 直接連郵件伺服器 | `append_draft`、`send_draft`，以及明確選擇 IMAP 的已讀、旗標、移動、複製、移到垃圾桶、建立草稿 | `direct-transport.json` 與獨立憑證。Mail 要等下次同步才會顯示變更。 |
+| 直接連郵件伺服器（IMAP／SMTP） | `append_draft`、`send_draft`，以及明確選擇 IMAP 的已讀、旗標、移動、複製、移到垃圾桶、建立草稿 | `direct-transport.json` 與獨立憑證。Mail 要等下次同步才會顯示變更。 |
 
 [English](README.md) | [繁體中文](README_zh-TW.md)
 
@@ -21,7 +21,7 @@
 
 ## 優先讀取本機郵件
 
-MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先使用 Path 0。資料只反映 Mail 上次同步的狀態。在 `auto` 模式下，可呼叫 `check_for_new_mail` 或 `synchronize_account` 請 Mail 更新。
+MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先使用這台 Mac 上的本機資料。資料只反映 Mail 上次同步的狀態。在 `auto` 模式下，可呼叫 `check_for_new_mail` 或 `synchronize_account` 請 Mail 更新。
 
 在 MCP 用戶端的伺服器設定裡指定環境變數，重新啟動 MCP 後生效。若要完全禁止工具操作 Mail，可將以下設定併入原本的伺服器項目。
 
@@ -44,7 +44,7 @@ MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先�
 - **匯出**　`batch_export_emails_markdown` 與舊名稱 `export_emails_markdown`
 - **本機設定與地址**　`extract_address`、`extract_name_from_address`、`list_rules`、`get_rule_details`、`list_signatures`、`get_signature`、`list_smtp_servers`、`get_mail_app_info`
 - **信箱角色與智慧型信箱**　`list_drafts`、`get_special_mailboxes`、`list_smart_mailboxes`、`list_smart_mailbox_messages`
-- **直接傳送**　`append_draft`、`send_draft`（Path 4）
+- **直接傳送**　`append_draft`、`send_draft`（IMAP／SMTP，不經 Mail）
 - **須明確選用 IMAP**　`mark_read`、`flag_email`、`copy_email`、`move_email`、`delete_email`、`create_draft`
 - **診斷與本機設定**　`check_fda`、`check_automation`、`check_accessibility`、`get_mail_log_events`、`check_compose_length`、`get_email_classification_policy`、`configure_email_classification`
 
@@ -56,7 +56,7 @@ MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先�
 
 批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，兩個要求 Mail 補齊資料的選項都會被拒絕。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
 
-Path 4 仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文字草稿，確認後再以回傳的 `message_id` 呼叫 `send_draft`。不會因本機讀取失敗而自動連線。若結果為 `unknown`，先查伺服器上的草稿匣或寄件備份，切勿僅因本機尚未同步就重試。
+直接連伺服器仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文字草稿，確認後再以回傳的 `message_id` 呼叫 `send_draft`。不會因本機讀取失敗而自動連線。若結果為 `unknown`，先查伺服器上的草稿匣或寄件備份，切勿僅因本機尚未同步就重試。
 
 ---
 
@@ -519,7 +519,7 @@ claude
 
 ### 直接修改伺服器上的郵件
 
-先從執行中伺服器的 `tools/list` 確認該工具支援 `transport`，舊版可能忽略這個參數。未指定或指定 `"mail"` 時，沿用既有 Mail 操作。要選用 Path 4，先完成下方的直接傳送設定，再明確傳入 `"transport": "imap"`。以下是 `mark_read` 的參數範例。
+先從執行中伺服器的 `tools/list` 確認該工具支援 `transport`，舊版可能忽略這個參數。未指定或指定 `"mail"` 時，沿用既有 Mail 操作。要改成直接連伺服器，先完成下方的直接傳送設定，再明確傳入 `"transport": "imap"`。以下是 `mark_read` 的參數範例。
 
 ```json
 {
