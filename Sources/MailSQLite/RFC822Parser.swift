@@ -82,12 +82,11 @@ public enum RFC822Parser {
     private static func parseHeaderBlock(_ data: Data, decodingWords: Bool) -> [String: String] {
         let text = ByteDecoding.utf8OrLatin1(data)
 
-        // Unfold continuation lines: replace \r\n + whitespace with single space
-        var unfolded = text
-            .replacingOccurrences(of: "\r\n ", with: " ")
-            .replacingOccurrences(of: "\r\n\t", with: " ")
-            .replacingOccurrences(of: "\n ", with: " ")
-            .replacingOccurrences(of: "\n\t", with: " ")
+        // Unfold continuation lines: replace \r\n + whitespace with single space. `.literal`, because the default
+        // compares by character: white space before a combining scalar did not match, and the line was lost (#478).
+        let unfolded = ["\r\n ", "\r\n\t", "\n ", "\n\t"].reduce(text) {
+            $0.replacingOccurrences(of: $1, with: " ", options: .literal)
+        }
 
         var headers: [String: String] = [:]
         // Only CR and LF end a header line (RFC 5322 §2.2; a bare CR is kept
@@ -97,12 +96,12 @@ public enum RFC822Parser {
         // The split is scalar based on purpose — `"\r\n"` is one Swift
         // `Character`, so a Character-based split would stop splitting CRLF.
         let lines = unfolded
-            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
             .components(separatedBy: RFC822Parser.lineBreaks)
         for line in lines {
-            guard let colonIdx = line.firstIndex(of: ":") else { continue }
-            let name = String(line[line.startIndex..<colonIdx]).lowercased().trimmingCharacters(in: .whitespaces)
-            let value = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            guard let colonIdx = line.unicodeScalars.firstIndex(of: ":") else { continue }
+            let name = String(line.unicodeScalars[..<colonIdx]).lowercased().trimmingCharacters(in: .whitespaces)
+            let value = String(line.unicodeScalars[line.unicodeScalars.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
             // Structured MIME headers (Content-Type, Content-Disposition, …)
             // are NOT RFC 2047-decoded at the raw-header level. Per RFC 2047
             // §5 an encoded-word may not appear in a structured field body;

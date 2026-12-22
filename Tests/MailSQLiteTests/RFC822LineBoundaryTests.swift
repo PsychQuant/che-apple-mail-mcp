@@ -99,4 +99,13 @@ final class RFC822LineBoundaryTests: XCTestCase {
         XCTAssertEqual(result.textBody?.trimmingCharacters(in: .whitespacesAndNewlines), "hello")
         XCTAssertNil(result.htmlBody)
     }
+
+    /// #478: folding white space and the colon are found by scalar, also before a scalar that joins them.
+    func testAJoiningScalarAtAFoldOrColonLosesNothing() {
+        for fold in ["\r\n ", "\r\n\t", "\n ", "\n\t"] {
+            let headers = RFC822Parser.parseHeaders(from: Data("From: Ann <ann@x.example>,\(fold)\u{301}B <b@x.example>\nSubject:\u{301}s: t\n\n".utf8))
+            XCTAssertEqual(headers["from"], "Ann <ann@x.example>, \u{301}B <b@x.example>")
+            XCTAssertEqual(headers["subject"], "\u{301}s: t")
+        }
+    }
 }

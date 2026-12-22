@@ -1601,7 +1601,7 @@ The original SHALL be looked up by its Message-ID in the local index, among mess
 - `include_original` is `true` and a copy is only partly downloaded (naming `include_original: false`);
 - the copies are different messages (naming in what they differ).
 
-The tool result SHALL name the row id, the sender and the date of the message the draft replies to and say whether it is quoted. The date is the one of the index, else the one of the `Date` header, else the result says that it is unknown. The sender is received text. Its address SHALL come first and whole, in lower case, read from the `From` header before the encoded words there are decoded: as it stands when it is printable ASCII without spaces, quotation marks, backslashes, brackets, commas, semicolons and colons, else between double quotes. Of a header with several senders it is the first, and the result SHALL say of how many: the entries of the header, readable or not. A quotation mark, comma or bracket in a comment or a domain literal (`@[…]`) of the header is text and separates or joins no senders. When no address can be read, or it is longer than 320 octets or holds a control character, the result SHALL say that the address cannot be read. After it SHALL stand the display name, when there is one, or the whole header, when no address can be read, when there are several senders, or when the decoded header gives another address: labelled as received text, on one line, between double quotes, with a backslash before each double quote and each backslash in it. This text SHALL be cut to 200 Unicode scalars, and the label SHALL then say so.
+The tool result SHALL name the row id, the sender and the date of the message the draft replies to and say whether it is quoted. The date is the one of the index, else the one of the `Date` header, else the result says that it is unknown. The sender is received text. Its address SHALL come first and whole, in lower case, read from the `From` header before the encoded words there are decoded: as it stands when it is printable ASCII without spaces, quotation marks, backslashes, brackets, commas, semicolons and colons, else between double quotes. Of a header with several senders it is the first, and the result SHALL say of how many: the entries of the header, readable or not. A quotation mark, comma or bracket in a comment or a domain literal (`@[…]`) of the header is text and separates or joins no senders. The header SHALL be read by Unicode scalar, so that a combining scalar next to a delimiter or at the start of a folded line hides nothing. When no address can be read, or it is longer than 320 octets or holds a control character, the result SHALL say that the address cannot be read. After it SHALL stand the display name, when there is one, or the whole header, when no address can be read, when there are several senders, or when the decoded header gives another address: labelled as received text, on one line, between double quotes, with a backslash before each double quote and each backslash in it. This text SHALL be cut to 200 Unicode scalars, and the label SHALL then say so.
 
 The draft SHALL carry `In-Reply-To` with the original's Message-ID, and `References` with the original's reference chain followed by its Message-ID (RFC 5322 section 3.6.4): the ids of the original's `References` header, or, when it has none, the id of its `In-Reply-To` header when that holds exactly one id, of whatever length. An id taken from received mail SHALL be used only when it is such a Message-ID in angle brackets and stands outside a comment in parentheses and outside a quoted string; anything else in those headers SHALL be ignored, and a `<` that begins no such id SHALL NOT change how the comments and quoted strings after it are read. After a comment that is never closed, the rest of the header SHALL be read as the text of a comment is: quotes have no meaning there, a backslash escapes the next character, and a comment that is closed is still skipped. A repeated id SHALL be kept once, at its first place, and the original's own Message-ID SHALL stand last only. A chain longer than 100 ids SHALL be cut to its first id and its last 99. No line of these headers SHALL exceed 998 octets: an id in those headers that does not fit on a continuation line of its own (longer than 995 octets without its brackets) SHALL be ignored, without changing how what follows it is read, and a `reply_to_message_id` that does not SHALL be refused as an invalid parameter.
 
@@ -1805,6 +1805,7 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 | `evil@["], "\"" <real@bank.example>` | `"evil@[\"]", the first of 2 senders (From header, received text: "evil@[\"], \"\\\"\" <real@bank.example>")` |
 | `A <a@x.example>, B <b@x.example>, broken` | `a@x.example, the first of 3 senders (From header, received text: "A <a@x.example>, B <b@x.example>, broken")` |
 | `Ann <"a ] b"@x.example>` | `"\"a ] b\"@x.example" (display name, received text: "Ann")` |
+| `evil@[Z"], "\"" <real@bank.example>`, where `Z` stands for U+0308 | `"evil@[Z\"]", the first of 2 senders (From header, received text: "evil@[Z\"], \"\\\"\" <real@bank.example>")` |
 | `Ann` | `a sender whose address cannot be read (From header, received text: "Ann")` |
 | none | `a sender whose address cannot be read` |
 
@@ -1847,11 +1848,14 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **THEN** it contains `reply_to_message_id`, `longer thread`, `conversation view` and `#480`, and no longer says `this tool sets no In-Reply-To/References`
 
 <!-- @trace
-source: idd-478-fix12
+source: idd-478-fix13
 updated: 2026-12-23
 code:
   - Tests/MailSQLiteTests/EmailAddressCanonicalTests.swift
-  - Tests/CheAppleMailMCPTests/DirectDraftReplyOutcomeTests.swift
+  - Sources/MailSQLite/RFC822Parser.swift
   - Sources/MailSQLite/EmailAddress.swift
+  - Tests/MailSQLiteTests/RFC822LineBoundaryTests.swift
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftReply.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftReplyOutcomeTests.swift
   - CHANGELOG.md
 -->

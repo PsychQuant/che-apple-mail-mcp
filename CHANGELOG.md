@@ -51,10 +51,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   quotation mark, comma or bracket inside a comment or a domain literal
   (`a@[…]`) is text: in `a@x.example ("), (") <b@x.example>` the first sender is
   `a@x.example`, where only the second was read before. A backslash outside
-  quotes, comments and literals, which is not legal there, escapes nothing: an
-  entry with one before a quotation mark, parenthesis or angle bracket is now
-  unreadable, and a comma after one ends the entry. The `direction` of exported
-  messages reads `From` through the same code
+  quotes, comments and literals, which is not legal there, escapes nothing; the
+  character after it counts as syntax, so that an entry such as
+  `Ann \(Sales\) <a@x.example>` is now unreadable. An entry with an unquoted
+  colon or semicolon in its address (group syntax) is unreadable too. The fields
+  are read by Unicode scalar: a combining scalar next to a delimiter no longer
+  hides it. The `direction` of exported messages reads `From` through the same
+  code ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+- A folded header line that begins with a combining scalar is no longer lost, and
+  neither is a header whose value begins with one
   ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
 
 ## [6.1.0] - 2026-12-19

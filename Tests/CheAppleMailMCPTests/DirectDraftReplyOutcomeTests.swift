@@ -434,7 +434,11 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("Ann <\(n200)\(n200)@x.example>", "\(unreadable) (From header, received text, cut to its first 200 characters: \"Ann <\(n200.dropLast(5))\")"),
             ("Ann", "\(unreadable) (From header, received text: \"Ann\")"),
             ("\"\u{301}x <real@bank.example>\"\u{301} <evil@x.example>",
-             "\(unreadable) (From header, received text: \"\\\"\u{301}x <real@bank.example>\\\"\u{301} <evil@x.example>\")"),
+             "evil@x.example (From header, received text: \"\\\"\u{301}x <real@bank.example>\\\"\u{301} <evil@x.example>\")"),
+            ("evil@[\u{308}\"], \"\\\"\" <real@bank.example>",
+             "\"evil@[\u{308}\\\"]\", the first of 2 senders (From header, received text: \"evil@[\u{308}\\\"], \\\"\\\\\\\"\\\" <real@bank.example>\")"),
+            ("Ann <ann@x.example>,\n \u{301}B <b@x.example>",
+             "ann@x.example, the first of 2 senders (From header, received text: \"Ann <ann@x.example>, \u{301}B <b@x.example>\")"),
             ("", unreadable),
         ]
         for c in cases {

@@ -346,9 +346,7 @@ enum DirectDraftReply {
     /// before its encoded words are decoded, because only there do quotes, commas and brackets mark an address.
     static func origin(sender: String, rawSender: String, sent: Date?, timeZone: TimeZone) -> String {
         let when = sent.map { ", sent \(timestamp($0, timeZone))" } ?? ", date unknown"
-        // A quotation mark or bracket that a combining scalar joins is one the address reader does not see.
-        let isHidden = rawSender.contains { $0.unicodeScalars.count > 1 && $0.unicodeScalars.contains { "\"\\<>(),;:@".unicodeScalars.contains($0) } }
-        let address = isHidden ? nil : EmailAddress.canonical(rawSender).flatMap { address in shownAddress(address).map { (address, $0) } }
+        let address = EmailAddress.canonical(rawSender).flatMap { address in shownAddress(address).map { (address, $0) } }
         let shown = address?.1 ?? "a sender whose address cannot be read"
         let authors = EmailAddress.entryCount(rawSender)
         let first = address != nil && authors > 1 ? ", the first of \(authors) senders" : ""

@@ -218,13 +218,16 @@ public enum EmailAddress {
 
     // MARK: - Scanning
 
-    /// What one character of an address field is. Every scan below reads the field through this one type, so that
+    /// What one scalar of an address field is. Every scan below reads the field through this one type, so that
     /// they agree on where a quoted string, a comment or a domain literal ends (#478): scans that disagreed took the comma between
     /// `(")` and `(")` for quoted text, and the second of two mailboxes for the only one.
     ///
     /// In a comment and in a domain literal (`@[…]`), quotation marks, commas and angle brackets are text. A
     /// backslash escapes the next character in each of the three, and nothing outside them. A square bracket that
     /// does not follow an `@` is no literal: names such as `[List] Ann` are common.
+    ///
+    /// By scalar, as RFC 5322 and RFC 6532 define the field: a combining scalar after a delimiter makes one
+    /// `Character` with it, which equals no delimiter, so that the sender of a message could hide one.
     private struct Lexer {
         enum Kind { case syntax, quoted, comment, literal }
 
@@ -233,7 +236,7 @@ public enum EmailAddress {
         /// False after an open quoted string, comment or literal, and after a `)` that closes nothing.
         var isBalanced: Bool { !inQuotes && !inLiteral && depth == 0 && !unopened }
 
-        mutating func kind(of c: Character) -> Kind {
+        mutating func kind(of c: Unicode.Scalar) -> Kind {
             if inQuotes || inLiteral || depth > 0 {
                 let kind: Kind = inQuotes ? .quoted : inLiteral ? .literal : .comment
                 if escaped { escaped = false }
@@ -247,7 +250,7 @@ public enum EmailAddress {
             if c == "(" { depth = 1; return .comment }
             // White space and comments may stand between the `@` and its literal.
             let opensLiteral = afterAt && c == "["
-            if !c.isWhitespace { afterAt = c == "@" }
+            if ![" ", "\t", "\r", "\n"].contains(c) { afterAt = c == "@" }
             if opensLiteral { inLiteral = true; return .literal }
             switch c {
             case "\"": inQuotes = true; return .quoted
@@ -261,7 +264,7 @@ public enum EmailAddress {
     /// Quoted content is exempt: `"a)b"@host` is legal.
     private static func hasUnbalancedDelimiters(_ s: String) -> Bool {
         var lexer = Lexer(), angle = 0
-        for c in s where lexer.kind(of: c) == .syntax {
+        for c in s.unicodeScalars where lexer.kind(of: c) == .syntax {
             if c == "<" { angle += 1 }
             if c == ">" { angle -= 1; if angle < 0 { return true } }
         }
@@ -275,24 +278,26 @@ public enum EmailAddress {
     /// its quoted local part contains an `@`, so a naive count sees two and a
     /// naive split takes the wrong half.
     private static func isAddressShaped(_ s: String) -> Bool {
-        guard !s.isEmpty else { return false }
         var lexer = Lexer()
-        var atIndex: String.Index?
-        for i in s.indices where lexer.kind(of: s[i]) == .syntax {
-            switch s[i] {
-            case "@":
-                if atIndex != nil { return false }   // two top-level @ — not one mailbox
-                atIndex = i
-            case " ", "\t", "\n", "\r", "\r\n":
+        let scalars = s.unicodeScalars
+        var at: String.Index?
+        for i in scalars.indices {
+            let kind = lexer.kind(of: scalars[i])
+            guard kind == .syntax || kind == .literal else { continue }
+            switch scalars[i] {
+            case " ", "\t", "\n", "\r":
                 return false                         // whitespace outside quotes
-            case "<", ">", ")":
-                return false                         // stray delimiter — not an addr-spec
+            case "@" where kind == .syntax:
+                if at != nil { return false }        // two top-level @ — not one mailbox
+                at = i
+            case "<", ">", ")", ":", ";":
+                if kind == .syntax { return false }  // stray delimiter, or a group — not an addr-spec
             default: break
             }
         }
-        guard let at = atIndex else { return false }
-        let local = s[s.startIndex..<at]
-        let domain = s[s.index(after: at)...]
+        guard lexer.isBalanced, let at else { return false }
+        let local = scalars[..<at]
+        let domain = scalars[scalars.index(after: at)...]
         // A domain must contain a dot or be a bare host; require non-empty both
         // sides. `<>` (the null return-path) correctly falls out here.
         return !local.isEmpty && !domain.isEmpty
@@ -300,23 +305,23 @@ public enum EmailAddress {
 
     /// Split on a separator that appears outside quotes, angle brackets, and
     /// comments — so a comma inside `"Cheng, Che"` is not a list separator.
-    private static func splitTopLevel(_ s: String, separator: Character) -> [String] {
+    private static func splitTopLevel(_ s: String, separator: Unicode.Scalar) -> [String] {
         var parts: [String] = []
-        var current = ""
+        var current = String.UnicodeScalarView()
         var lexer = Lexer(), angleDepth = 0
-        for c in s {
+        for c in s.unicodeScalars {
             if lexer.kind(of: c) == .syntax {
                 if c == "<" { angleDepth += 1 }
                 if c == ">" { angleDepth = max(0, angleDepth - 1) }
                 if c == separator && angleDepth == 0 {
-                    parts.append(current)
-                    current = ""
+                    parts.append(String(current))
+                    current = String.UnicodeScalarView()
                     continue
                 }
             }
             current.append(c)
         }
-        parts.append(current)
+        parts.append(String(current))
         return parts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
@@ -325,16 +330,17 @@ public enum EmailAddress {
     /// that looks like an address; that is exactly the false-`sent` vector.
     private static func strippingComments(_ s: String) -> String {
         var lexer = Lexer()
-        return String(s.filter { lexer.kind(of: $0) != .comment })
+        return String(String.UnicodeScalarView(s.unicodeScalars.filter { lexer.kind(of: $0) != .comment }))
     }
 
     /// Contents of the FIRST top-level `<…>`, or nil when there is none.
     private static func firstTopLevelAngleAddr(_ s: String) -> String? {
         var lexer = Lexer()
         var start: String.Index?
-        for i in s.indices where lexer.kind(of: s[i]) == .syntax {
-            if s[i] == "<", start == nil { start = s.index(after: i) }
-            else if s[i] == ">", let start { return String(s[start..<i]) }
+        let scalars = s.unicodeScalars
+        for i in scalars.indices where lexer.kind(of: scalars[i]) == .syntax {
+            if scalars[i] == "<", start == nil { start = scalars.index(after: i) }
+            else if scalars[i] == ">", let start { return String(scalars[start..<i]) }
         }
         return nil
     }
