@@ -22,7 +22,8 @@ struct IMAPMIMEDraftAttachment {
 
     /// `alsoRefusing` adds directories to the shared list, and `localVolumesOnly` refuses network volumes,
     /// for this call (#479). Every path is followed from the root first, and what is said about a file comes
-    /// from a look inside the directory reached that way. The direct write (`localVolumesOnly`) looks at every
+    /// from a look inside the directory reached that way. A file of the closed part of the home directory is thrown
+    /// as `AttachmentHomeRule.Refusal`. The direct write (`localVolumesOnly`) looks at every
     /// path and then reports a refused directory first; IMAP stops at the first path. `isLocal` is a seam: no test mounts a volume.
     static func validate(_ paths: [String], alsoRefusing directories: [String] = [], localVolumesOnly: Bool = false,
                          isLocal: (Int32) -> Bool = Self.isOnLocalVolume) async throws -> [Self] {
@@ -30,10 +31,10 @@ struct IMAPMIMEDraftAttachment {
         guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
         let roots = MailController.attachmentDenyRoots + directories
         let allowed = MailController.attachmentAllowRoots
-        if let why = AttachmentHomeRule.refusal(paths, allowed: allowed) { throw refused(why) }
+        if let why = AttachmentHomeRule.refusal(paths, allowed: allowed) { throw AttachmentHomeRule.Refusal(reason: why) }
         var budget = totalLimit
         func accept(_ look: Result<(name: String, info: stat), Finding>) throws {
-            budget -= Int(try look.mapError { refused($0.reason) }.get().info.st_size)
+            budget -= Int(try look.mapError(\.error).get().info.st_size)
             guard budget >= 0 else { throw refused("the attachments are larger than 15 MiB together, before encoding") }
         }
         var looks: [Result<(name: String, info: stat), Finding>] = []
@@ -44,7 +45,7 @@ struct IMAPMIMEDraftAttachment {
         }
         if localVolumesOnly {
             let findings = looks.compactMap { if case .failure(let finding) = $0 { finding } else { nil } }
-            if let first = findings.min(by: { $0.kind < $1.kind }) { throw refused(first.reason) }   // the first path of the first kind
+            if let first = findings.min(by: { $0.kind < $1.kind }) { throw first.error }   // the first path of the first kind
             try looks.forEach(accept)
         }
         // No Apple Events. The check every composing tool applies, in its own words, as the last one.
@@ -59,11 +60,12 @@ struct IMAPMIMEDraftAttachment {
     /// path. The kinds before `file` say nothing about what stands at the path.
     private struct Finding: Error {
         enum Kind: Int, Comparable {
-            case directory, path, notAllowed, volume, file
+            case home, directory, path, notAllowed, volume, file
             static func < (a: Kind, b: Kind) -> Bool { a.rawValue < b.rawValue }
         }
         let kind: Kind
         let reason: String
+        var error: Error { kind == .home ? AttachmentHomeRule.Refusal(reason: reason) : refused(reason) }
     }
 
     private static func look(at path: String, number: Int, refusing roots: [String], allowed: [String]?,
@@ -213,8 +215,11 @@ struct IMAPMIMEDraftAttachment {
         }
         guard isLocal(directory) else { throw foreign }
         // By the place that was reached: the path may lead elsewhere than it did for the first look (#479).
-        guard AttachmentHomeRule.permits(name, in: directory, allowed: allowed) else {
-            throw Finding(kind: .directory, reason: "attachment \(number) stands in a protected part of the home directory")
+        // A link there is refused as a link, by where it leads.
+        var info = stat()
+        let isLink = fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == 0 && info.st_mode & S_IFMT == S_IFLNK
+        guard isLink || AttachmentHomeRule.permits(name, in: directory, allowed: allowed) else {
+            throw Finding(kind: .home, reason: AttachmentHomeRule.closedReason(number))
         }
         return try body(directory, name, passed)
     }

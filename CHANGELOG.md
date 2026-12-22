@@ -52,7 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `create_draft` attaches no file from `~/Library` or from a hidden file or
   folder of the home directory, on the direct write and with
   `transport: "imap"`, which accepted most of them before. `Library/CloudStorage`
-  and iCloud Drive stay open, and `MAIL_MCP_ATTACHMENT_ROOTS` can open a folder
+  and the iCloud Drive folder stay open, and `MAIL_MCP_ATTACHMENT_ROOTS` can open a folder
   there by naming it, except those of Mail, Messages, Safari, Contacts and
   Calendar. Links are followed to where they lead. Such a call ends with an
   error; it does not go on to Mail's editor. Without the direct write, the Mail

@@ -19,14 +19,22 @@ enum AttachmentHomeRule {
         ["library"] + directory.split(separator: "/").map { AllowedRootsValidator.fold($0) }
     }
 
+    /// Its own type, so that no caller takes it for a reason to try another path.
+    struct Refusal: LocalizedError {
+        let reason: String
+        var errorDescription: String? { reason }
+    }
+
+    static func closedReason(_ number: Int) -> String {
+        "attachment \(number) stands in the Library folder or in a hidden folder of the home directory, "
+            + "or is a hidden file there, and such files are not attached (the iCloud Drive folder and Library/CloudStorage are open)"
+    }
+
     /// Why the first such path of the list is refused, by its number; nil when there is none.
     static func refusal(_ paths: [String], allowed: [String]?) -> String? {
         for (index, path) in paths.enumerated() where path.utf8.count < PATH_MAX {   // nothing opens a longer one
-            guard let place = place(of: path) else { return "the directories of attachment \(index + 1) could not be examined" }
-            if !permits(place, allowed: allowed) {
-                return "attachment \(index + 1) stands in the Library folder or in a hidden folder of the home directory, "
-                    + "or is a hidden file there, and such files are not attached (iCloud Drive and Library/CloudStorage are open)"
-            }
+            guard let place = place(of: path) else { return "the place of attachment \(index + 1) could not be examined" }
+            if !permits(place, allowed: allowed) { return closedReason(index + 1) }
         }
         return nil
     }
@@ -54,24 +62,43 @@ enum AttachmentHomeRule {
 
     private static func sameOctets(_ a: String, _ b: String) -> Bool { a.utf8.elementsEqual(b.utf8) }
 
-    /// The names from the root to where the path leads. What does not exist yet keeps the names it was given.
-    /// Nil when a directory on the way cannot be examined.
+    /// The names from the root to where the path leads, as the kernel names that place: `/.vol/<device>/<inode>`
+    /// has names too. Where nothing stands, a link still leads to its target, and the names that are left are those
+    /// that were given. Nil when a place cannot be examined, or has no name in the file system (`/dev/fd/3`).
     private static func place(of path: String) -> [String]? {
-        var target = path
-        if let real = realpath(path, nil) {
-            target = String(cString: real)
-            free(real)
-        } else if ![ENOENT, ENOTDIR, ELOOP].contains(errno) { return nil }
-        if target.utf8.first != 47 { target = FileManager.default.currentDirectoryPath + "/" + target }
-        var directory = components(target), rest: [String] = []
+        var names = components(path.utf8.first == 47 ? path : FileManager.default.currentDirectoryPath + "/" + path)
+        var links = 32   // MAXSYMLINKS
+        var exists = names.count   // how many names, from the root, are known not to be missing
         while true {
-            let descriptor = Darwin.open("/" + directory.joined(separator: "/"), Int32(0x4000_0000) | O_DIRECTORY | O_CLOEXEC)   // O_SEARCH
-            if descriptor >= 0 {
-                defer { close(descriptor) }
-                return kernelPath(descriptor).map { components($0) + rest }
+            let prefix = "/" + names.prefix(exists).joined(separator: "/")
+            if let real = kernelPath(prefix) {
+                let place = components(real) + names.dropFirst(exists)
+                return place.first.map { $0 == "dev" || $0.utf8.first == 46 } == true ? nil : place
             }
-            guard [ENOENT, ENOTDIR, ELOOP].contains(errno), let last = directory.popLast() else { return nil }
-            rest.insert(last, at: 0)
+            guard [ENOENT, ENOTDIR, ELOOP, ENAMETOOLONG].contains(errno), exists > 0 else { return nil }
+            if let target = try? FileManager.default.destinationOfSymbolicLink(atPath: prefix) {
+                guard links > 0 else { return nil }
+                links -= 1
+                names = (target.utf8.first == 47 ? [] : Array(names.prefix(exists - 1))) + components(target) + names.dropFirst(exists)
+                exists = names.count
+            } else {
+                exists -= 1
+            }
+        }
+    }
+
+    /// Of what stands at the path, a link followed; `errno` says why there is none. Nothing is opened.
+    private static func kernelPath(_ path: String) -> String? {
+        var list = attrlist()
+        list.bitmapcount = UInt16(ATTR_BIT_MAP_COUNT)
+        list.commonattr = attrgroup_t(bitPattern: Int32(ATTR_CMN_FULLPATH))
+        let start = MemoryLayout<UInt32>.size   // the length of the answer stands first
+        var answer = [UInt8](repeating: 0, count: start + MemoryLayout<attrreference_t>.size + 3 * Int(PATH_MAX))
+        guard answer.withUnsafeMutableBytes({ getattrlist(path, &list, $0.baseAddress!, $0.count, 0) }) == 0 else { return nil }
+        return answer.withUnsafeBytes { raw in
+            let reference = raw.loadUnaligned(fromByteOffset: start, as: attrreference_t.self)
+            let name = raw[(start + Int(reference.attr_dataoffset))...].prefix { $0 != 0 }
+            return String(decoding: name, as: UTF8.self)
         }
     }
 

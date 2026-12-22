@@ -471,9 +471,11 @@ final class DirectDraftAttachmentTests: XCTestCase {
             _ = try file(name + "/f.txt", Data("x".utf8), in: URL(fileURLWithPath: home))
         }
         _ = try file(".netrc", Data("x".utf8), in: URL(fileURLWithPath: home))
-        for (link, target) in [("Documents/dir", ".config"), ("Documents/file.txt", "Library/Preferences/f.txt"), ("Documents/gone", ".none/f.txt")] {
+        for (link, target) in [("Documents/dir", ".config"), ("Documents/file.txt", "Library/Preferences/f.txt"), ("Documents/gone", ".none/f.txt"),
+                               ("Documents/missing", ".config/none"), ("Documents/chain", "Documents/missing"), (".config/open.txt", "Documents/f.txt")] {
             try FileManager.default.createSymbolicLink(atPath: home + "/" + link, withDestinationPath: home + "/" + target)
         }
+        try FileManager.default.createSymbolicLink(atPath: home + "/Documents/relative", withDestinationPath: "../.none/f.txt")
         AttachmentHomeRule.homeOverride = home
         return home
     }
@@ -490,20 +492,61 @@ final class DirectDraftAttachmentTests: XCTestCase {
         }
         let before = try snapshot()
         var closed = ["Library/f.txt", "Library/Preferences/f.txt", "Library/Messages/f.txt", "Library/Mobile Documents/iCloud~x/Documents/f.txt", ".config/x/f.txt",
-                      ".netrc", ".none/f.txt", "Library/none.txt", "Documents/dir/x/f.txt", "Documents/file.txt", "Documents/../.netrc"]
+                      ".netrc", ".none/f.txt", "Library/none.txt", "Documents/dir/x/f.txt", "Documents/file.txt", "Documents/../.netrc",
+                      "Documents/gone", "Documents/missing", "Documents/chain", "Documents/relative", ".netrc/none", "Library/" + String(repeating: "a", count: 300)]
+        // By number: the file system has another name for each file and directory.
+        for name in [".netrc", "Library/Messages/f.txt", ".config"] {
+            var info = stat()
+            XCTAssertEqual(stat(home + "/" + name, &info), 0)
+            closed.append("/.vol/\(info.st_dev)/\(info.st_ino)" + (name == ".config" ? "/x/f.txt" : ""))
+        }
         if FileManager.default.fileExists(atPath: home + "/LIBRARY") { closed += ["LIBRARY/Preferences/f.txt", ".CONFIG/x/f.txt"] }
-        for path in closed {
+        for path in closed.map({ $0.hasPrefix("/") ? $0 : home + "/" + $0 }) {
             for (format, bcc) in [(BodyFormat.plain, nil), (.plain, ["b@example.invalid"]), (.markdown, nil)] as [(BodyFormat, [String]?)] {
-                let (_, refused, outcomes) = try await create([home + "/Documents/f.txt", home + "/" + path], format: format, mail: FakeDirectDraftMail { _ in XCTFail("no upload") },
+                let (_, refused, outcomes) = try await create([home + "/Documents/f.txt", path], format: format, mail: FakeDirectDraftMail { _ in XCTFail("no upload") },
                                                               bcc: bcc, gui: { XCTFail("the GUI path would attach \(path)"); return "GUI" })
                 XCTAssertTrue(refused?.contains("attachment 2 \(why)") == true, "\(path): \(refused ?? "accepted")")
                 for told in ["imap", "GUI", "f.txt", "netrc", home] { XCTAssertFalse(refused?.contains(told) == true, "\(path): \(refused ?? "")") }
                 XCTAssertEqual(outcomes, ["not_attempted:attachments"], path)
             }
-            let imap = await refusal([home + "/Documents/f.txt", home + "/" + path])
+            let imap = await refusal([home + "/Documents/f.txt", path])
             XCTAssertTrue(imap?.contains("attachment 2 \(why)") == true, "\(path): \(imap ?? "accepted")")
         }
+        // No name leads there: refused, whatever stands behind it.
+        for path in ["/dev/fd/0", "/.nofollow" + home + "/.netrc", "/.nofollow" + home + "/Documents/f.txt"] {
+            let (_, refused, _) = try await create([path], gui: { XCTFail("no GUI path for \(path)"); return "GUI" })
+            XCTAssertTrue(refused?.contains("the place of attachment 1 could not be examined") == true, "\(path): \(refused ?? "accepted")")
+        }
         XCTAssertEqual(try snapshot(), before)
+        // Refused for what they are, and a plain call goes on: nothing closed is behind them.
+        for (path, says) in [(".config/open.txt", "'open.txt' is reached through a symbolic link"), ("Documents/none.txt", "'none.txt' not found"),
+                             ("Documents/" + String(repeating: "a", count: 300), "must have 1 to 255 octets")] {
+            let (text, _, _) = try await create([home + "/" + path], gui: { "GUI" })
+            XCTAssertTrue(text?.hasPrefix("GUI") == true && text?.contains(says) == true, "\(path): \(text ?? "refused")")
+        }
+    }
+
+    // spec-example: message-composition / a directory that becomes a link into a closed one
+    func testADirectoryThatBecomesALinkIntoAClosedOne() async throws {
+        for gate in ["during the check", "during the check, markdown", "after it", "after the write"] {
+            let home = try home(), moved = home + "/Documents/mv"
+            try FileManager.default.createDirectory(atPath: moved, withIntermediateDirectories: false)
+            _ = try file("Documents/mv/f.txt", Data("x".utf8), in: URL(fileURLWithPath: home))
+            let move: @Sendable () -> Void = {
+                guard rename(moved, home + "/.config/mv") == 0 else { return }
+                XCTAssertEqual(symlink(home + "/.config/mv", moved), 0)
+            }
+            let before = try snapshot()
+            let mail = FakeDirectDraftMail { _ in move(); throw MailError.scriptFailed(message: "fixture", code: -1) }
+            let (_, refused, _) = try await create([moved + "/f.txt"], format: gate.hasSuffix("markdown") ? .markdown : .plain, mail: mail, gui: { XCTFail("\(gate): the GUI path would attach it"); return "GUI" }) {
+                if gate.hasPrefix("during the check") { $0.isOnLocalVolume = { move(); return IMAPMIMEDraftAttachment.isOnLocalVolume($0) } }
+                if gate == "after it" { $0.attachmentsAccepted = move; $0.macOSMajorVersion = 26 }
+            }
+            XCTAssertTrue(refused?.contains("stands in the Library folder or in a hidden folder") == true, "\(gate): \(refused ?? "accepted")")
+            XCTAssertFalse(refused?.contains("transport") == true, "no other way is named: \(refused ?? "")")
+            XCTAssertEqual(refused?.contains("an upload Mail may already have begun"), gate == "after the write", refused ?? "")
+            XCTAssertEqual(try snapshot(), before, gate)
+        }
     }
 
     // spec-example: message-composition / an allowed directory inside a closed one

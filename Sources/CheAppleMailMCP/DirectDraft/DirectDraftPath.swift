@@ -379,8 +379,15 @@ struct DirectDraftPath {
                                          signature: signature, reply: reply, original: &original, written: &written, accepted: &accepted, timer: timer)
         timer.finish(outcome)
         // #479: one more look before a call goes on to the GUI path, which opens the paths again.
-        if format == .plain, reply == nil, outcome.leadsToTheGUIPath, let file = accepted.first(where: { !$0.isUnchanged }) {
-            return .stopped(outcome, changed: "'\(file.filename)' changed after it was checked")
+        if enabled, format == .plain, reply == nil, outcome.leadsToTheGUIPath {
+            // A list that was refused for another reason was not accepted, and may lead into the closed part by now.
+            if let paths = attachments, let why = AttachmentHomeRule.refusal(paths, allowed: MailController.attachmentAllowRoots) {
+                if case .notAttempted(.unusableAttachment?) = outcome { return .notAttempted(.protectedAttachment(why)) }   // its reason names the file
+                return .stopped(outcome, changed: why)
+            }
+            if let file = accepted.first(where: { !$0.isUnchanged }) {
+                return .stopped(outcome, changed: "'\(file.filename)' changed after it was checked")
+            }
         }
         // The direct write inserted no signature; say so, as the GUI path's
         // receipt does (#322 verify).
@@ -416,6 +423,7 @@ struct DirectDraftPath {
         var attachmentFailure: String?
         if enabled, let paths = attachments, !paths.isEmpty, renderFailure == nil {
             do { files = try await IMAPMIMEDraftAttachment.validate(paths, alsoRefusing: refusedAttachmentDirectories, localVolumesOnly: true, isLocal: isOnLocalVolume); accepted = files; attachmentsAccepted() }
+            catch let refusal as AttachmentHomeRule.Refusal { return .notAttempted(.protectedAttachment(refusal.reason)) }
             catch MailError.invalidParameter(let why) { attachmentFailure = why }
             catch { attachmentFailure = error.localizedDescription }
             if attachmentFailure == nil, let richRendering {
