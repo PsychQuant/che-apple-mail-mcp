@@ -7,6 +7,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Reply drafts on the opt-in direct write of `create_draft`
+  (`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`,
+  [#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+  `reply_to_message_id`, until now for `transport: "imap"` only, also works on
+  the Mail transport when the direct write is enabled: the draft carries
+  `In-Reply-To` and the `References` chain (at most 100 ids), and quotes the
+  original's plain text unless the new `include_original` is `false`. The
+  original is found by its Message-ID in the local index, in the account of
+  `from_address` only and not in Junk or Trash. The sender of a message chooses
+  its Message-ID, so every copy there is read, the call fails when two differ in
+  sender, date, subject, thread headers or body (a partly downloaded copy is
+  compared without its body) or when they change before the write, and the result
+  names the address and, marked as received text, the display name of the sender
+  and, when known, the date of the one used. Recipients and subject stay
+  explicit. The rows follow what Mail wrote for a
+  reply draft of its own: a conversation of its own, one `message_references`
+  row per reference, `root_status` 0 and, when the given subject starts with
+  `Re: ` and text follows, that prefix in `subject_prefix`. A quote is added to
+  a `format: "html"` body only when that body is in a strict form listed in the
+  spec. A reply that cannot be written directly fails with the reason instead of
+  becoming an unthreaded draft in Mail's editor. Not yet run against a real Mail
+  store (#480); the rows for a reply inside a longer thread and the look of the
+  draft in Mail's conversation view were not observed.
+
+### Changed
+
+- The HTML of plain and Markdown drafts escapes `<`, `>` and `&`, and a `"` in a
+  link's address, scalar by scalar. The output differs only where one of these
+  stands next to a combining scalar, which was left unescaped before
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+
+### Fixed
+
+- A direct write that fails and cannot be fully undone (its message file is still
+  there, or the rollback failed) is no longer reported as rolled back. No other
+  path is tried, and the error says to check the Drafts mailbox
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+
+- Address headers with several senders are split where RFC 5322 splits them. A
+  quotation mark, comma or bracket inside a comment or a domain literal
+  (`a@[…]`) is text: in `a@x.example ("), (") <b@x.example>` the first sender is
+  `a@x.example`, where only the second was read before. A backslash outside
+  quotes, comments and literals, which is not legal there, escapes nothing; the
+  character after it counts as syntax, so that an entry such as
+  `Ann \(Sales\) <a@x.example>` is now unreadable. An entry with an unquoted
+  colon or semicolon in its address (group syntax) is unreadable too. The fields
+  are read by Unicode scalar: a combining scalar next to a delimiter no longer
+  hides it. The `direction` of exported messages reads `From` through the same
+  code ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+- A folded header line that begins with a combining scalar is no longer lost, and
+  neither is a header whose value begins with one
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+
 ## [6.1.0] - 2026-12-19
 
 ### Added

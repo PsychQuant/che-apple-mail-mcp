@@ -13,12 +13,17 @@ public enum RFC822Parser {
     /// - Parameter data: Raw RFC 822 message data.
     /// - Returns: Dictionary mapping lowercase header names to decoded values.
     public static func parseHeaders(from data: Data) -> [String: String] {
+        parseHeaders(from: data, decodingWords: true)
+    }
+
+    /// `decodingWords` false leaves RFC 2047 encoded words as they stand (#478).
+    static func parseHeaders(from data: Data, decodingWords: Bool) -> [String: String] {
         // headerBlockEnd returns absolute Data indexes (slice-safe per #72).
         if let end = headerBlockEnd(in: data) {
-            return parseHeaderBlock(data[data.startIndex..<end.headerEnd])
+            return parseHeaderBlock(data[data.startIndex..<end.headerEnd], decodingWords: decodingWords)
         }
         // No body separator found — treat entire data as headers.
-        return parseHeaderBlock(data)
+        return parseHeaderBlock(data, decodingWords: decodingWords)
     }
 
     /// The Message-ID value for a parsed header dictionary: `""` when the message has no such
@@ -74,15 +79,14 @@ public enum RFC822Parser {
     /// The characters that end a header line: CR and LF only (#555).
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n")
 
-    private static func parseHeaderBlock(_ data: Data) -> [String: String] {
+    private static func parseHeaderBlock(_ data: Data, decodingWords: Bool) -> [String: String] {
         let text = ByteDecoding.utf8OrLatin1(data)
 
-        // Unfold continuation lines: replace \r\n + whitespace with single space
-        var unfolded = text
-            .replacingOccurrences(of: "\r\n ", with: " ")
-            .replacingOccurrences(of: "\r\n\t", with: " ")
-            .replacingOccurrences(of: "\n ", with: " ")
-            .replacingOccurrences(of: "\n\t", with: " ")
+        // Unfold continuation lines: replace \r\n + whitespace with single space. `.literal`, because the default
+        // compares by character: white space before a combining scalar did not match, and the line was lost (#478).
+        let unfolded = ["\r\n ", "\r\n\t", "\n ", "\n\t"].reduce(text) {
+            $0.replacingOccurrences(of: $1, with: " ", options: .literal)
+        }
 
         var headers: [String: String] = [:]
         // Only CR and LF end a header line (RFC 5322 §2.2; a bare CR is kept
@@ -92,12 +96,12 @@ public enum RFC822Parser {
         // The split is scalar based on purpose — `"\r\n"` is one Swift
         // `Character`, so a Character-based split would stop splitting CRLF.
         let lines = unfolded
-            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r\n", with: "\n", options: .literal)
             .components(separatedBy: RFC822Parser.lineBreaks)
         for line in lines {
-            guard let colonIdx = line.firstIndex(of: ":") else { continue }
-            let name = String(line[line.startIndex..<colonIdx]).lowercased().trimmingCharacters(in: .whitespaces)
-            let value = String(line[line.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
+            guard let colonIdx = line.unicodeScalars.firstIndex(of: ":") else { continue }
+            let name = String(line.unicodeScalars[..<colonIdx]).lowercased().trimmingCharacters(in: .whitespaces)
+            let value = String(line.unicodeScalars[line.unicodeScalars.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
             // Structured MIME headers (Content-Type, Content-Disposition, …)
             // are NOT RFC 2047-decoded at the raw-header level. Per RFC 2047
             // §5 an encoded-word may not appear in a structured field body;
@@ -109,7 +113,7 @@ public enum RFC822Parser {
             // straddles the `"; filename*N="` boundary — leaving a
             // half-decoded value the per-parameter decoder can no longer
             // recognise, so the attachment is silently dropped (#115).
-            headers[name] = name.hasPrefix("content-") ? value : decodeRFC2047(value)
+            headers[name] = name.hasPrefix("content-") || !decodingWords ? value : decodeRFC2047(value)
         }
         return headers
     }

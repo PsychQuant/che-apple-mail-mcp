@@ -93,7 +93,8 @@ The `outcome` of every direct-write row SHALL be one of the following values. Th
 - `created` — the draft was written and Mail has it: the upload was confirmed, or the upload request failed but reversing the write showed that Mail had already uploaded the draft.
 - `created:upload_pending` — the draft was written and is in Mail's Drafts, but its upload was not confirmed: the request succeeded and the wait ran out, or the request failed and the write could not be reversed.
 - `fell_back:trigger` — the upload request failed and the write was reversed.
-- `not_attempted:<code>` — the attempt ended without the draft reaching Mail and with nothing it wrote left behind (for `insert`, the write was begun and rolled back), where `<code>` is one of `format`, `attachments`, `bcc`, `noRecipient`, `displayNameControlCharacter`, `unsupportedAddress`, `emptySubject`, `missingFromAddress`, `fromNotBare`, `signature`, `version`, `account`, `account_signature`, `index`, `drafts_unidentified`, `drafts_unmatched`, `writer_open`, `schema_drift`, `mailbox`, `sender`, `insert`.
+- `write_not_reversed` — the write failed before any upload request, and undoing it failed or could not be confirmed, so something of it may be left behind.
+- `not_attempted:<code>` — the attempt ended without the draft reaching Mail and with nothing it wrote left behind (for `insert`, the write was begun and rolled back; for `writer_open`, the store could not be opened for writing or refused to begin the write), where `<code>` is one of `format`, `attachments`, `bcc`, `noRecipient`, `displayNameControlCharacter`, `unsupportedAddress`, `emptySubject`, `missingFromAddress`, `fromNotBare`, `signature`, `version`, `account`, `account_signature`, `index`, `drafts_unidentified`, `drafts_unmatched`, `writer_open`, `schema_drift`, `mailbox`, `sender`, `reply_original`, `insert`.
 
 When `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` is not `1`, the system SHALL record no `direct` rows.
 
@@ -108,6 +109,11 @@ The codes `bcc` and `displayNameControlCharacter` replaced `ccOrBcc` and `displa
 - **GIVEN** direct write and timing enabled
 - **WHEN** `create_draft` is invoked with `to: ["a@example.org"]` and `bcc: ["c@example.org"]`
 - **THEN** the direct segment's marks are `enter` and `returned`, and its outcome is `not_attempted:bcc`
+
+##### Example: a reply whose original is not found records the reply_original code
+- **GIVEN** direct write and timing enabled, and no local message with the requested Message-ID
+- **WHEN** `create_draft` is invoked with `reply_to_message_id`
+- **THEN** the direct segment's marks are `enter`, `eligibility`, `version_gate`, `drafts_resolved`, `writer_opened` and `returned`, and its outcome is `not_attempted:reply_original`
 
 #### Scenario: A confirmed direct write records the trigger's sub-steps
 
@@ -127,6 +133,11 @@ The codes `bcc` and `displayNameControlCharacter` replaced `ccOrBcc` and `displa
 - **WHEN** the upload-request script is generated with timing disabled
 - **THEN** it SHALL be byte-for-byte identical to the script generated without timing support
 - **AND** it SHALL contain no `CHE_MAIL_TIMING|` mark
+
+##### Example: a failed write that was not undone has its own outcome
+- **GIVEN** a direct write that fails after placing its `.emlx` file, in a directory that then cannot be changed
+- **WHEN** the attempt ends
+- **THEN** every `direct` row of the call has the outcome `write_not_reversed`
 
 ---
 ### Requirement: One run per create_draft call

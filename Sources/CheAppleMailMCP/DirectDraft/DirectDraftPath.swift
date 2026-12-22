@@ -77,6 +77,10 @@ struct DirectDraftPath {
     let reader: EnvelopeIndexReader?
     var enabled: Bool = DirectDraft.isEnabled
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
+    /// A test makes the writer fail here (#478).
+    var prepareWriter: @Sendable (DraftStoreWriter) -> Void = { _ in }
+    /// A test changes the store here: the original of a reply was read, and nothing is written yet (#478).
+    var originalChosen: @Sendable () -> Void = {}
     var mailInfoPlist: String = "/System/Applications/Mail.app/Contents/Info.plist"
     var uploadDeadline: TimeInterval = 10
     /// #484: the rest of what the gates read from the host, so a test store does
@@ -84,6 +88,10 @@ struct DirectDraftPath {
     /// are what the gates always read; a gate still runs on every call (rule item 4).
     var macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     var accountUUIDs: @Sendable (String) -> [String] = { AccountMapper.uuids(forEmail: $0) }
+    /// #478: whether the attribution line of a quoted original is written in Traditional Chinese.
+    var prefersTraditionalChinese: @Sendable () -> Bool = {
+        Locale.preferredLanguages.first.map(DirectDraftReply.isTraditionalChinese) ?? false
+    }
     var accountSignatureIDs: @Sendable (String) -> [String]? = { AccountMapper.localSignatureIDs(forAccount: $0) }
 
     /// How often the wait after the upload request re-reads the store (#497).
@@ -110,7 +118,10 @@ struct DirectDraftPath {
         case schemaDrift([String])
         case mailbox
         case sender
-        case insert(String)
+        /// #478: the original of a reply was not found or cannot be used.
+        case replyOriginal(String)
+        /// `reversed` false: the failed write left its file or its transaction behind (#478).
+        case insert(String, reversed: Bool = true)
 
         var code: String {
             switch self {
@@ -126,6 +137,7 @@ struct DirectDraftPath {
             case .schemaDrift: return "schema_drift"
             case .mailbox: return "mailbox"
             case .sender: return "sender"
+            case .replyOriginal: return "reply_original"
             case .insert: return "insert"
             }
         }
@@ -144,7 +156,9 @@ struct DirectDraftPath {
             case .schemaDrift(let drift): return "store schema differs from the verified one (\(drift.joined(separator: "; ")))"
             case .mailbox: return "the Drafts mailbox is not a single IMAP mailbox row"
             case .sender: return "no existing sender row for from_address in this account"
-            case .insert(let why): return "the direct write failed and was rolled back: \(why)"
+            case .replyOriginal(let why): return why
+            case .insert(let why, let reversed):
+                return "the direct write failed and \(reversed ? "was rolled back" : "could not be fully reversed"): \(why)"
             }
         }
     }
@@ -163,6 +177,7 @@ struct DirectDraftPath {
         var timingCode: String? {
             switch self {
             case .notAttempted(nil): return nil
+            case .notAttempted(.insert(_, reversed: false)?): return "write_not_reversed"
             case .notAttempted(let gate?): return "not_attempted:\(gate.code)"
             case .created(_, let pending): return pending ? "created:upload_pending" : "created"
             case .fellBack: return "fell_back:trigger"
@@ -171,29 +186,31 @@ struct DirectDraftPath {
     }
 
     /// #475 — the whole `create_draft` call as one timing run: the direct-write
-    /// attempt (when enabled) and, unless it created the draft, the GUI path for a plain call
-    /// (a markdown or html call fails instead, #477),
+    /// attempt (when enabled) and, unless it created the draft or left part of a write behind, the GUI
+    /// path for a plain call that is not a reply (a markdown or html call, #477, and a reply, #478, fail instead),
     /// whose result then carries the fallback note. `csvPath` nil = timing off.
-    static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain,
+    static func createDraft(csvPath: String?, directEnabled: Bool, format: BodyFormat = .plain, isReply: Bool = false,
                             direct: () async -> Outcome,
                             gui: () async throws -> String) async throws -> String {
         try await ComposeTiming.withRun(csvPath: csvPath) {
             var note = ""
-            var refusal = RichRefusal.notWritten(.ineligible(.disabled))
+            var refusal = DirectOnlyRefusal.notWritten(.ineligible(.disabled))
             if directEnabled {
                 switch await direct() {
                 case .created(let text, _): return text
                 case .notAttempted(let gate):
-                    if let gate { refusal = RichRefusal(gate) }
+                    if let gate { refusal = DirectOnlyRefusal(gate) }
                     note = gate.map { fallbackNote($0.reason) } ?? ""
                 case .fellBack(let why):
                     refusal = .reversedAfterUploadRequest(why)
                     note = fallbackNote(why)
                 }
             }
-            // #477: Markdown and HTML are written only directly; the GUI path writes plain text only.
-            guard format == .plain else {
-                throw MailError.invalidParameter(refusal.message(format))
+            // #477/#478: Markdown, HTML and replies are written only directly; the GUI path writes plain
+            // text only and cannot thread a draft.
+            // A write that was not fully reversed may not be followed by another path either.
+            guard format == .plain, !isReply, refusal.mayTakeTheGUIPath else {
+                throw MailError.invalidParameter(refusal.message(format, isReply: isReply))
             }
             do { return try await gui() + note }
             catch MailError.invalidParameter(let message) where !note.isEmpty {
@@ -216,23 +233,34 @@ struct DirectDraftPath {
         return rows(to, .to) + rows(cc, .cc)
     }
 
-    /// How far a Markdown or HTML call got before it failed (#477). The error names the format,
-    /// the reason and the alternatives, and says only what was observed at that stage: a write
-    /// reversed after the upload request does not rule out an upload Mail had already begun
-    /// (#475 verify R3), so that stage never says that no draft was created.
-    enum RichRefusal: Equatable {
+    /// How far a call that is only written directly got before it failed: a Markdown or HTML body
+    /// (#477) or a reply (#478). The error names what it was, the reason and the alternatives, and says
+    /// only what was observed at that stage: a write reversed after the upload request does not rule out
+    /// an upload Mail had already begun (#475 verify R3), so that stage never says that no draft was
+    /// created.
+    enum DirectOnlyRefusal: Equatable {
         case notWritten(Gate)
         case rolledBackBeforeUploadRequest(Gate)
+        case notFullyReversed(Gate)
         case reversedAfterUploadRequest(String)
 
         init(_ gate: Gate) {
-            if case .insert = gate { self = .rolledBackBeforeUploadRequest(gate) } else { self = .notWritten(gate) }
+            guard case .insert(_, let reversed) = gate else { self = .notWritten(gate); return }
+            self = reversed ? .rolledBackBeforeUploadRequest(gate) : .notFullyReversed(gate)
         }
 
-        func message(_ format: BodyFormat) -> String {
-            let path = "format \"\(format.rawValue)\" is written only by the experimental direct write (\(DirectDraft.envKey)=1)"
-            let noGUI = " The GUI path was not tried because it writes plain text only. "
-            let alternatives = "use format: \"plain\", or use transport: \"imap\"."
+        var mayTakeTheGUIPath: Bool { if case .notFullyReversed = self { false } else { true } }
+
+        func message(_ format: BodyFormat, isReply: Bool) -> String {
+            let rich = format == .plain ? nil : "format \"\(format.rawValue)\""
+            let what = isReply ? "a reply (\(DirectDraftReply.idKey))" + (rich.map { " with \($0)" } ?? "") : rich ?? "this call"
+            let path = "\(what) is written only by the experimental direct write (\(DirectDraft.envKey)=1)"
+            let limits = [rich == nil ? nil : "writes plain text only", isReply ? "cannot thread a reply" : nil].compactMap { $0 }
+            let noGUI = " The GUI path was not tried because it \(limits.joined(separator: " and ")). "
+            let alternatives = isReply
+                ? "use transport: \"imap\" (threaded, but without the quoted original), use reply_email with save_as_draft: true, "
+                    + "or leave \(DirectDraftReply.idKey) and \(DirectDraftReply.includeKey) out for a draft outside the thread."
+                : "use format: \"plain\", or use transport: \"imap\"."
             switch self {
             case .notWritten(let gate):
                 let stage = "\(path), which did not create this draft: \(gate.reason). Nothing was written.\(noGUI)"
@@ -246,6 +274,9 @@ struct DirectDraftPath {
             case .rolledBackBeforeUploadRequest(let gate):
                 return "\(path), which did not create this draft: \(gate.reason). The write was rolled back and "
                     + "no upload was requested.\(noGUI)Remove that reason, \(alternatives)"
+            case .notFullyReversed(let gate):
+                return "\(isReply || rich != nil ? path : "create_draft tried the experimental direct write (\(DirectDraft.envKey)=1)"): "
+                    + "\(gate.reason). No other path was tried and no upload was requested; check the Drafts mailbox before retrying."
             case .reversedAfterUploadRequest(let why):
                 return "\(path), and this call failed after the draft was written: \(why). The local write was reversed; "
                     + "an upload Mail may already have begun is not ruled out (#475), so check the Drafts mailbox before "
@@ -260,16 +291,19 @@ struct DirectDraftPath {
 
     func attempt(to: [String], subject: String, body: String, cc: [String]?, bcc: [String]?,
                  attachments: [String]?, format: BodyFormat, fromAddress: String?,
-                 signature: ComposeSignatureSelection = .mailDefault) async -> Outcome {
+                 signature: ComposeSignatureSelection = .mailDefault,
+                 reply: DirectDraftReply.Request? = nil) async -> Outcome {
         let timer = DirectDraftTimer(fromAddressSet: !(fromAddress ?? "").isEmpty)
         timer.mark("enter")
+        var original: DirectDraftReply.Original?
         let outcome = await attemptSteps(to: to, subject: subject, body: body, cc: cc, bcc: bcc,
                                          attachments: attachments, format: format, fromAddress: fromAddress,
-                                         signature: signature, timer: timer)
+                                         signature: signature, reply: reply, original: &original, timer: timer)
         timer.finish(outcome)
         // The direct write inserted no signature; say so, as the GUI path's
         // receipt does (#322 verify).
-        if case .created(let text, let pending) = outcome {
+        if case .created(let result, let pending) = outcome {
+            let text = original.map { Self.withDisclosure(result, DirectDraftReply.disclosure($0)) } ?? result
             return .created(Self.withSignatureDisclosure(text, signature), pending: pending)
         }
         return outcome
@@ -277,7 +311,8 @@ struct DirectDraftPath {
 
     private func attemptSteps(to: [String], subject: String, body: String, cc: [String]?, bcc: [String]?,
                               attachments: [String]?, format: BodyFormat, fromAddress: String?,
-                              signature: ComposeSignatureSelection, timer: DirectDraftTimer) async -> Outcome {
+                              signature: ComposeSignatureSelection, reply: DirectDraftReply.Request?,
+                              original: inout DirectDraftReply.Original?, timer: DirectDraftTimer) async -> Outcome {
         // #477: a rich body is rendered once, here; condition 1 is whether it rendered.
         var richRendering: DirectDraft.RenderedBody?
         var renderFailure: String?
@@ -351,7 +386,8 @@ struct DirectDraftPath {
         let writer: DraftStoreWriter
         do { writer = try DraftStoreWriter(databasePath: databasePath) }
         catch { return .notAttempted(.writerOpen("\(error)")) }
-        let drift = writer.schemaDrift()
+        prepareWriter(writer)
+        let drift = writer.schemaDrift(forReply: reply != nil)
         guard drift.isEmpty else { return .notAttempted(.schemaDrift(drift)) }
         timer.mark("writer_opened")
         guard let mailbox = writer.mailboxRow(accountUUID: account, pathComponents: components),
@@ -361,23 +397,51 @@ struct DirectDraftPath {
         guard let sender = writer.senderRow(address: from, accountUUID: account) else {
             return .notAttempted(.sender)
         }
+        // #478: a reply needs its original, read from the index and its message files only. Mail is asked which
+        // mailboxes are Junk and Trash, because a message there is not used.
+        var chosenFrom: [EnvelopeIndexReader.MessageLocation] = []
+        if let reply {
+            do {
+                // Mail first: what arrives while it answers is then among the rows.
+                let excluded = try await DirectDraftReply.junkAndTrash(names: special, mailboxes: entries, accountUUID: account, controller: controller)
+                let rows = try DirectDraftReply.rows(reply, reader: reader, accountUUID: account)
+                original = try DirectDraftReply.original(reply, rows: rows.own, excluding: excluded,
+                                                         traditionalChinese: prefersTraditionalChinese())
+                chosenFrom = rows.all
+                originalChosen()
+            } catch {
+                return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription))
+            }
+        }
 
         let now = Date()
         // A rich body was rendered before eligibility (#477); a plain one renders here.
-        guard let rendered = format == .plain ? DirectDraft.plainRendering(body) : richRendering else {
+        guard let ownBody = format == .plain ? DirectDraft.plainRendering(body) : richRendering else {
             return .notAttempted(.ineligible(.format))
         }
+        let rendered: DirectDraft.RenderedBody
+        do { rendered = try original?.quote.map { try DirectDraftReply.addQuote($0, to: ownBody, format: format) } ?? ownBody }
+        catch { return .notAttempted(.replyOriginal((error as? DirectDraftReply.Unusable)?.reason ?? error.localizedDescription)) }
         let message = DirectDraft.buildMessage(
             fromName: sender.displayName.isEmpty ? nil : sender.displayName, fromAddress: from, to: to, cc: cc ?? [],
-            subject: subject, rendered: rendered, date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
+            subject: subject, rendered: rendered, replyChain: original?.chain ?? [], date: now, documentUUID: UUID(), messageIdLocalPart: UUID(),
             boundary: UUID(), mailVersion: "\(version.short) (\(version.build))")
-        let draft = DraftStoreWriter.Draft(
+        var draft = DraftStoreWriter.Draft(
             mailboxRowId: mailbox.rowId, mailboxURL: mailbox.url, senderAddressRowId: sender.rowId,
-            recipients: Self.storeRecipients(to: to, cc: cc ?? []), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
+            recipients: Self.storeRecipients(to: to, cc: cc ?? []),
+            references: (original?.chain ?? []).map(DirectDraft.messageIdHash), subject: subject, messageIdHash: DirectDraft.messageIdHash(message.messageIdNoBrackets),
             messageIdHeader: "<\(message.messageIdNoBrackets)>", documentUUID: UUID(), size: message.size,
             flags: DirectDraft.draftFlags, date: now)
+        if let reply, let original {
+            draft.original = .init(messageIdHash: DirectDraft.messageIdHash(reply.parentID), rows: chosenFrom, files: original.files)
+        }
         let inserted: DraftStoreWriter.Inserted
         do { inserted = try writer.insert(draft, emlx: DirectDraft.emlx(mime: message.mime, flags: DirectDraft.draftFlags, date: now)) }
+        catch DraftStoreWriter.WriteError.notBegun(let why) { return .notAttempted(.writerOpen(why)) }
+        catch DraftStoreWriter.WriteError.notReversed(let why) { return .notAttempted(.insert(why, reversed: false)) }
+        catch DraftStoreWriter.WriteError.originalChanged {
+            return .notAttempted(.replyOriginal("the messages with this Message-ID changed while the reply was prepared; call again"))
+        }
         catch { return .notAttempted(.insert("\(error)")) }
         timer.mark("inserted")
 
@@ -448,7 +512,11 @@ struct DirectDraftPath {
     /// The direct-write disclosure goes before a trailing read-status note,
     /// which the spec requires to end the result (#322 verify).
     static func withSignatureDisclosure(_ text: String, _ signature: ComposeSignatureSelection) -> String {
-        let disclosure = ComposeSignatureReceipt.directWriteDisclosure(signature)
+        withDisclosure(text, ComposeSignatureReceipt.directWriteDisclosure(signature))
+    }
+
+    /// `text` with `disclosure` before the read-status note, which stays last.
+    static func withDisclosure(_ text: String, _ disclosure: String) -> String {
         for note in [ReadOutcome.stillUnread.note, ReadOutcome.unknown.note] where text.hasSuffix(note) {
             return String(text.dropLast(note.count)) + disclosure + note
         }

@@ -12,6 +12,8 @@ public struct EmailContent: Sendable {
     /// `export_emails_markdown` to populate the `in_reply_to` frontmatter field
     /// (previously hard-coded empty) so reply threading works.
     public let inReplyTo: String
+    /// The `References` header, or `""` when absent (#478).
+    public let references: String
     public let textBody: String?
     public let htmlBody: String?
     public let rawSource: Data?
@@ -31,7 +33,8 @@ public struct EmailContent: Sendable {
         textBody: String?,
         htmlBody: String?,
         rawSource: Data?,
-        fromPartialEmlx: Bool = false
+        fromPartialEmlx: Bool = false,
+        references: String = ""
     ) {
         self.subject = subject
         self.sender = sender
@@ -40,6 +43,7 @@ public struct EmailContent: Sendable {
         self.date = date
         self.messageId = messageId
         self.inReplyTo = inReplyTo
+        self.references = references
         self.textBody = textBody
         self.htmlBody = htmlBody
         self.rawSource = rawSource
@@ -88,7 +92,8 @@ extension EmlxParser {
                 textBody: nil,
                 htmlBody: nil,
                 rawSource: messageData,
-                fromPartialEmlx: isPartial
+                fromPartialEmlx: isPartial,
+                references: headers["references"] ?? ""
             )
         }
 
@@ -108,7 +113,8 @@ extension EmlxParser {
                 textBody: nil,
                 htmlBody: nil,
                 rawSource: nil,
-                fromPartialEmlx: isPartial
+                fromPartialEmlx: isPartial,
+                references: headers["references"] ?? ""
             )
         }
 
@@ -126,7 +132,8 @@ extension EmlxParser {
             textBody: parsed.textBody,
             htmlBody: parsed.htmlBody,
             rawSource: nil,
-            fromPartialEmlx: isPartial
+            fromPartialEmlx: isPartial,
+                references: headers["references"] ?? ""
         )
     }
 

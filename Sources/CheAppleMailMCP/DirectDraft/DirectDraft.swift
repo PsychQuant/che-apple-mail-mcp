@@ -63,7 +63,7 @@ enum DirectDraft {
         guard bodyRenders else { return .format }
         guard attachments.isEmpty else { return .attachments }
         // #476: Mail's store keeps no Bcc recipient in `recipients`, so a Bcc is not written directly:
-        // a plain call goes to the GUI path, a rich one fails (#477).
+        // a plain call that is not a reply goes to the GUI path, a rich one (#477) or a reply (#478) fails.
         guard bcc.isEmpty else { return .bcc }
         guard !to.isEmpty else { return .noRecipient }
         // Condition 5 across every entry, then condition 6: the first condition that holds is reported.
@@ -231,9 +231,10 @@ enum DirectDraft {
                      timeZone: timeZone)
     }
 
-    /// The draft with an already rendered body (#477): the plain part and the HTML part.
+    /// The draft with an already rendered body (#477): the plain part and the HTML part. A reply
+    /// also carries `In-Reply-To` and `References` (#478).
     static func buildMessage(fromName: String?, fromAddress: String, to: [String], cc: [String] = [],
-                             subject: String, rendered: RenderedBody,
+                             subject: String, rendered: RenderedBody, replyChain: [String] = [],
                              date: Date, documentUUID: UUID, messageIdLocalPart: UUID, boundary: UUID,
                              mailVersion: String, timeZone: TimeZone = .current) -> Message {
         let domain = fromAddress.split(separator: "@").last.map(String.init) ?? "localhost"
@@ -253,6 +254,7 @@ enum DirectDraft {
             "X-Apple-Windows-Friendly: 1",
             "Date: \(rfc5322Date(date, timeZone: timeZone))",
             "X-Apple-Mail-Signature: ",
+        ] + DirectDraftReply.headers(chain: replyChain) + [
             "Message-Id: <\(messageId)>",
             "X-Uniform-Type-Identifier: com.apple.mail-draft",
             addressHeader("To", to),
@@ -441,10 +443,23 @@ enum DirectDraft {
         return f.string(from: date)
     }
 
+    /// By scalar, as an HTML reader sees the text: `replacingOccurrences` leaves a `<` that a combining
+    /// scalar follows as it is (#478).
     static func escapeHTML(_ line: String) -> String {
-        line.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+        escape(line, ["&": "&amp;", "<": "&lt;", ">": "&gt;"])
+    }
+
+    /// For a value between double quotes.
+    static func escapeHTMLAttribute(_ value: String) -> String {
+        escape(value, ["&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;"])
+    }
+
+    private static func escape(_ text: String, _ references: [Unicode.Scalar: String]) -> String {
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            if let reference = references[scalar] { result.append(contentsOf: reference.unicodeScalars) } else { result.append(scalar) }
+        }
+        return String(result)
     }
 
     /// Quoted-printable (RFC 2045) over LF-separated lines: soft breaks keep

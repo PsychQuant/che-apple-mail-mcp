@@ -494,6 +494,12 @@ No other body source is permitted.
 
 - **WHEN** `create_draft` succeeds with `format: "plain"` through any of these sources
 - **THEN** the saved draft's source SHALL NOT contain `<blockquote type="cite">` wrapping the supplied body
+- **AND** the quoted original of a reply written by Requirement: Direct-write reply drafts MAY stand in its own `<blockquote type="cite">`, which SHALL NOT contain the supplied body
+
+##### Example: the supplied body of a reply stands outside the quote
+- **GIVEN** a reply written directly with body `My answer` to an original whose text is `Their question`
+- **WHEN** the saved draft's HTML is read
+- **THEN** `My answer` comes before the only `<blockquote type="cite">`, and `Their question` is inside it
 
 #### Scenario: The direct-write source is unavailable to the other composing tools
 
@@ -793,7 +799,7 @@ If a read or re-check fails during cleanup, the failure message SHALL add, after
 
 When the environment variable `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`, `create_draft` SHALL first attempt to create the draft by writing it directly into Mail's local store (the Envelope Index and an `.emlx` file) and then asking Mail to upload it. When the variable is unset or has any other value, `create_draft` SHALL NOT attempt the direct write and its result SHALL carry no note about it.
 
-In this requirement, a statement that the call SHALL take the GUI path applies to a call with `format` `plain`; a call with `format` `markdown` or `html` SHALL instead fail as the paragraph on rich bodies below states (#477). The exact reversal of a write before the upload request succeeds, and the rule that no call takes the GUI path once it has succeeded, apply to every format.
+In this requirement, a statement that the call SHALL take the GUI path applies to a call with `format` `plain` that is not a reply; a call with `format` `markdown` or `html` (#477), and a call with `reply_to_message_id` (#478), SHALL instead fail as the paragraph on calls that are only written directly states below. The exact reversal of a write before the upload request succeeds, and the rule that no call takes the GUI path once it has succeeded, apply to every format.
 
 Before writing anything, the system SHALL check eligibility. The call is ineligible, and SHALL take the GUI path, when any of the following holds. This list is closed; no other condition makes a call ineligible at this stage. The conditions SHALL be checked in this order, each across all entries it concerns, and the reason reported SHALL be that of the first condition that holds:
 
@@ -808,16 +814,17 @@ Before writing anything, the system SHALL check eligibility. The call is ineligi
 9. `from_address` is not a bare addr-spec.
 10. `signature` has mode `named`. The direct write inserts no signature yet (#587), so a named one is applied on the GUI path. Mode `none` is what the direct write produces; mode `mail_default` is checked by gate (3).
 
-After eligibility passes and before writing, the system SHALL also require all of the following, checked in this order, and SHALL take the GUI path at the first that fails: (1) Mail's version is 16.x and the macOS major version is 27; (2) `from_address` maps to exactly one Mail account; (3) when `signature` is `mail_default`, Mail's `AccountsMap.plist` lists no signature for that account (an unreadable list fails this gate), because a signature Mail would insert is not written directly; (4) the Envelope Index is readable; (5) the account's Drafts mailbox is identified and matched to a mailbox path in the index; (6) the store opens for writing; (7) the store's `messages` columns equal the verified set and every other table it writes has its required columns; (8) that Drafts path corresponds to exactly one mailbox row and its URL is an IMAP URL; (9) a sender address row already exists for `from_address` in that account. On each call, gate (2) SHALL read Mail's `AccountsMap.plist`, and gate (3) SHALL treat the signature list as unreadable while iCloud-synced signatures exist (Mail's `Signatures` folder in iCloud Drive) and SHALL otherwise read it from `AccountsMap.plist`; the exception is a server built with an account mapping (a test seam): then gate (2) SHALL answer from that mapping alone, and gate (3) SHALL treat the signature list as unreadable. A draft created by the direct write SHALL carry a disclosure that no signature was inserted.
+After eligibility passes and before writing, the system SHALL also require all of the following, checked in this order, and SHALL take the GUI path at the first that fails: (1) Mail's version is 16.x and the macOS major version is 27; (2) `from_address` maps to exactly one Mail account; (3) when `signature` is `mail_default`, Mail's `AccountsMap.plist` lists no signature for that account (an unreadable list fails this gate), because a signature Mail would insert is not written directly; (4) the Envelope Index is readable; (5) the account's Drafts mailbox is identified and matched to a mailbox path in the index; (6) the store opens for writing; (7) the store's `messages` columns equal the verified set and every other table it writes has its required columns; (8) that Drafts path corresponds to exactly one mailbox row and its URL is an IMAP URL; (9) a sender address row already exists for `from_address` in that account; (10) for a call with `reply_to_message_id` only, the original is found and usable as Requirement: Direct-write reply drafts states. Gate (7) SHALL also require the columns of `message_references` for a call with `reply_to_message_id`, the only call that writes that table. On each call, gate (2) SHALL read Mail's `AccountsMap.plist`, and gate (3) SHALL treat the signature list as unreadable while iCloud-synced signatures exist (Mail's `Signatures` folder in iCloud Drive) and SHALL otherwise read it from `AccountsMap.plist`; the exception is a server built with an account mapping (a test seam): then gate (2) SHALL answer from that mapping alone, and gate (3) SHALL treat the signature list as unreadable. A draft created by the direct write SHALL carry a disclosure that no signature was inserted.
 
 The write SHALL record the recipients the way Mail records them. Each `to` and `cc` entry SHALL become one `recipients` row, and no recipient row SHALL replace another: a store whose `recipients` key would replace an earlier row of the same draft SHALL make the write fail before the upload request, and the call SHALL take the GUI path. As the last statement before `COMMIT`, after every other write of the transaction, the write SHALL read the draft's `recipients` rows back, joined with the `addresses` rows they point at, and SHALL fail, so that the call takes the GUI path, when they differ from the expected rows in count, in `type` or `position` (a value that is not an integer, `NULL` included, is a difference), or in the address and name the joined row holds (the address compared under the `address` column's collation, the name byte for byte). Each row SHALL carry `type` 0 for a `to` entry and 1 for a `cc` entry, and `position` numbered from 0 across all `to` entries in the order given and then all `cc` entries in the order given. Each row SHALL point at the `addresses` row whose `address` equals the entry's address and whose `comment` equals the entry's display name, or the empty string when the entry has none; the write SHALL create that `addresses` row when none exists and SHALL NOT change an existing one. The `address` comparison SHALL follow the collation of the store's `address` column (Mail's is `NOCASE`, so case does not matter) and the `comment` comparison SHALL be exact, as Mail's own rows are; the write SHALL look up the row with exactly that `address` and `comment` (`comment` compared exactly even in a store whose column compares otherwise) before inserting one, SHALL insert only when no such row exists, and SHALL NOT add a second row for a pair that already has one; when the store refuses to insert the requested name and no row holds exactly that name, the write SHALL fail and the call SHALL take the GUI path; which spelling Mail uploads when the stored row differs only in case from the entry is part of the live check in #480. The address SHALL be stored without surrounding whitespace. The display name SHALL be stored as decoded text: without the surrounding quotes and quoted-pair escapes of the input, and not as RFC 2047 encoded words. The message SHALL carry a `To:` header naming every `to` entry and, when `cc` is non-empty, a `Cc:` header naming every `cc` entry, in the same order as the rows. A display name SHALL be written as given, quoted when it contains an RFC 5322 special, two spaces in a row, or a space at its start or end (a reader collapses or drops whitespace around unquoted words), only when it is made of printable ASCII, does not contain `=?`, and is at most 200 octets. Any other display name SHALL be written as RFC 2047 `B` encoded words of UTF-8, each holding at most 45 octets of the name, so that a reader decodes exactly the stored name; a single character longer than 45 octets SHALL be split between its Unicode scalars. No header line SHALL exceed 998 octets, and no line holding an encoded word SHALL exceed 76 characters. A header SHALL be folded only between mailboxes, between two encoded words of one name, and between an encoded name and its angle address, never inside an encoded word or an addr-spec. A list of bare addresses folds at the spaces after its commas, as before #476. A list with a display name that does not fit one line, or that holds an encoded name, SHALL put each mailbox on its own line, and an encoded name's angle address SHALL go on its own continuation line. A call whose `to` holds only bare addresses and whose `cc` is empty SHALL produce the same `To:` header as before #476 and no `Cc:` header.
 
-The body SHALL be rendered by the renderer of the explicit IMAP draft path (`IMAPMIMEDraftBody`), so that a `create_draft` call renders the same on both paths (#477): for `markdown`, Foundation's inline Markdown (bold, italic, code, strikethrough, and `http`, `https` and `mailto` links; line breaks kept; no block structure is rendered: headings, lists, quotes, code blocks and tables are not built, and markers such as `#` and `-` at the start of a line stay as text, while inline syntax such as matching backticks is still read as inline markup) gives the HTML and the plain text; for `html`, the caller's HTML is the HTML, and the plain text is that path's plain-text alternative. The message SHALL stay `multipart/alternative`. For `plain` the parts SHALL be laid out as before #477: an empty `text/plain` part and the escaped text in `text/html`; their transfer encoding follows the rule below, which, unlike before #477, encodes the rendered `text/html` part as quoted-printable when it holds a NUL or a carriage return not followed by a line feed (a carriage return at the very end of a `plain` body is followed by the shell's line feed and stays `7bit`). For `markdown` and `html` the `text/plain` part SHALL carry the plain text; the `text/html` part SHALL carry, for `markdown`, the rendered HTML inside the same `<html>` and `<body>` elements the `plain` layout uses, and for `html` the caller's HTML unchanged. Each rendered part SHALL be `7bit` `us-ascii` when every character is ASCII, it holds no NUL and no carriage return that is not followed by a line feed, and no line is longer than 998 octets with its line ending (LF or CRLF) excluded; otherwise it SHALL be `quoted-printable` `utf-8`, which encodes NUL and carriage return.
+The body SHALL be rendered by the renderer of the explicit IMAP draft path (`IMAPMIMEDraftBody`), so that the caller's body renders the same on both paths (#477; a reply's quote is added to it afterwards, on this path only, #478): for `markdown`, Foundation's inline Markdown (bold, italic, code, strikethrough, and `http`, `https` and `mailto` links; line breaks kept; no block structure is rendered: headings, lists, quotes, code blocks and tables are not built, and markers such as `#` and `-` at the start of a line stay as text, while inline syntax such as matching backticks is still read as inline markup) gives the HTML and the plain text; for `html`, the caller's HTML is the HTML, and the plain text is that path's plain-text alternative. The message SHALL stay `multipart/alternative`. For `plain` the parts SHALL be laid out as before #477: an empty `text/plain` part and the escaped text in `text/html`; their transfer encoding follows the rule below, which, unlike before #477, encodes the rendered `text/html` part as quoted-printable when it holds a NUL or a carriage return not followed by a line feed (a carriage return at the very end of a `plain` body is followed by the shell's line feed and stays `7bit`). For `markdown` and `html` the `text/plain` part SHALL carry the plain text; the `text/html` part SHALL carry, for `markdown`, the rendered HTML inside the same `<html>` and `<body>` elements the `plain` layout uses, and for `html` the caller's HTML unchanged; into either, a reply inserts its quote as Requirement: Direct-write reply drafts states. Each rendered part SHALL be `7bit` `us-ascii` when every character is ASCII, it holds no NUL and no carriage return that is not followed by a line feed, and no line is longer than 998 octets with its line ending (LF or CRLF) excluded; otherwise it SHALL be `quoted-printable` `utf-8`, which encodes NUL and carriage return.
 
-A call with `format` `markdown` or `html` SHALL NOT take the GUI path, which writes plain text only. When the direct write does not create such a draft (the call is ineligible, a pre-write gate fails, the write fails and is rolled back, or the upload request fails and the write is reversed), the call SHALL fail with an error that names the format, the reason, and the alternatives (`format: "plain"`, or `transport: "imap"`); it SHALL NOT carry the ` — GUI path]` note. The error SHALL say how far the call got, as one of three stages:
+A call with `format` `markdown` or `html`, and a call with `reply_to_message_id`, is only written directly: it SHALL NOT take the GUI path, which writes plain text only and cannot thread a reply. When the direct write does not create such a draft (the call is ineligible, a pre-write gate fails, the write fails and is rolled back, or the upload request fails and the write is reversed), the call SHALL fail with an error that names what could not be written another way (the format, the reply, or both), the reason, and the alternatives (for a rich body, `format: "plain"` or `transport: "imap"`; for a reply, `transport: "imap"`, which threads but does not quote the original, `reply_email` with `save_as_draft`, or a draft outside the thread without `reply_to_message_id` and `include_original`); it SHALL NOT carry the ` — GUI path]` note. The error SHALL say how far the call got, as one of four stages:
 
-- Nothing was written (the call is ineligible, or a pre-write gate fails): the error SHALL say that the direct write did not create the draft and that nothing was written.
+- Nothing was written (the call is ineligible, a pre-write gate fails, or the store refuses to begin the write transaction): the error SHALL say that the direct write did not create the draft and that nothing was written.
 - The write failed and was rolled back: the error SHALL say that the direct write did not create the draft, that its write was rolled back, and that no upload was requested.
+- The write failed and could not be fully reversed (the rollback failed, or the draft's `.emlx` file is still there or could not be confirmed gone): the error SHALL say so and that no upload was requested, SHALL tell the caller to check the Drafts mailbox before retrying, and SHALL NOT say that the write was rolled back.
 - The upload request failed and the write was reversed: the error SHALL say that the local write was reversed and that an upload Mail may already have begun is not ruled out (#475), SHALL tell the caller to check the Drafts mailbox before retrying in any way, and SHALL NOT say, in any wording, that no draft was created or that nothing was written.
 
 When the reason is condition 1 (the body cannot be rendered), the error SHALL give the renderer's own reason (for a body over the limit, the limit in octets) and SHALL say that `transport: "imap"` uses the same renderer, so the body must be corrected to keep its format. The timing code of condition 1 stays `format`.
@@ -826,7 +833,7 @@ The direct write protects against Mail's own store shapes and against stores tha
 
 Until #480 records a live check of a draft written this way, the `create_draft` tool description SHALL state that writing `cc` recipients and display names directly has not yet been run against a real Mail store, and SHALL name #480.
 
-The write SHALL happen inside a single `BEGIN IMMEDIATE` transaction, with the `.emlx` file renamed into place inside that transaction. A failure during the write SHALL roll the transaction back and remove the file, and the call SHALL take the GUI path. The write SHALL record, as the directories it created, only the directory levels its own creation call made; a level that already existed, or that another process created first, SHALL NOT be recorded. When the write fails, and when a committed write is reversed, the system SHALL remove the recorded directories after the `.emlx` file, deepest first, removing a directory only while it is empty and without removing anything inside it. A recorded directory that no longer exists SHALL be skipped and the removal SHALL go on to the next level up; the removal SHALL stop at the first recorded directory that still exists and cannot be removed. When a removal fails for a reason other than the directory not being empty or no longer existing, the system SHALL write a line naming the directory and the reason to stderr. Removing those directories SHALL NOT change the error a failed write reports, and a directory that cannot be removed SHALL NOT make reversing the write fail.
+The write SHALL happen inside a single `BEGIN IMMEDIATE` transaction, with the `.emlx` file renamed into place inside that transaction. A failure during the write SHALL roll the transaction back and remove the file, and the call SHALL take the GUI path; when the rollback fails, or the file is neither removed nor known to be absent afterwards, no call SHALL take the GUI path, whatever its format, and the call SHALL fail with the error of that stage. The write SHALL record, as the directories it created, only the directory levels its own creation call made; a level that already existed, or that another process created first, SHALL NOT be recorded. When the write fails, and when a committed write is reversed, the system SHALL remove the recorded directories after the `.emlx` file, deepest first, removing a directory only while it is empty and without removing anything inside it. A recorded directory that no longer exists SHALL be skipped and the removal SHALL go on to the next level up; the removal SHALL stop at the first recorded directory that still exists and cannot be removed. When a removal fails for a reason other than the directory not being empty or no longer existing, the system SHALL write a line naming the directory and the reason to stderr. Removing those directories SHALL NOT change the error a failed write reports, and a directory that cannot be removed SHALL NOT make reversing the write fail.
 
 After the write commits, the system SHALL ask Mail to upload the draft by toggling the draft's read status to unread and back to read. The upload request succeeds when that toggle completes without error. If it fails, the system SHALL reverse the write exactly and take the GUI path. If the write cannot be reversed because Mail has already uploaded the draft, the system SHALL report the draft as created and SHALL NOT take the GUI path. If it cannot be reversed for any other reason, the system SHALL report the draft as created with its upload pending, SHALL NOT claim that it was uploaded or when it will be, and SHALL NOT take the GUI path. Once the upload request has succeeded, the system SHALL NOT take the GUI path for that call, because doing so would create a second draft. A reversed direct write that continues on the GUI path is not a retry through a body-assigning path; Requirement: Runtime composing failures propagate without falling back continues to govern failures of the GUI path itself.
 
@@ -834,7 +841,7 @@ After the upload is confirmed, the system SHALL look at the draft's local read f
 
 The direct-write path SHALL NOT require Accessibility. It requires Full Disk Access, because it writes Mail's store, and Automation, because it toggles the draft's read status.
 
-Whenever a `plain` call takes the GUI path after the direct write was attempted or found ineligible (other than the variable being unset), the tool result SHALL end with ` [experimental direct-write not used: <reason> — GUI path]`, where `<reason>` names the condition that failed.
+Whenever a `plain` call that is not a reply takes the GUI path after the direct write was attempted or found ineligible (other than the variable being unset), the tool result SHALL end with ` [experimental direct-write not used: <reason> — GUI path]`, where `<reason>` names the condition that failed.
 
 #### Scenario: Variable unset leaves create_draft unchanged
 
@@ -1393,6 +1400,16 @@ Whenever a `plain` call takes the GUI path after the direct write was attempted 
 - **WHEN** `create_draft` runs
 - **THEN** the error names the limit `5000000`, nothing is written, no upload is requested, and the GUI path is not called
 
+##### Example: a failed write that leaves its file behind is not called rolled back
+- **GIVEN** a store whose directory, after the `.emlx` file was placed, can in turn not be changed and not be searched, and a write that then fails
+- **WHEN** the write fails for a `plain` call and for a reply
+- **THEN** the writer reports that the write was not fully reversed, the GUI path is not called, and the error names that, `no upload was requested` and the Drafts mailbox, and does not say `rolled back`
+
+##### Example: a store that refuses the write lock is not called rolled back
+- **GIVEN** a synthetic store whose write lock another connection holds
+- **WHEN** a reply is created
+- **THEN** the error says that the store could not be opened for writing and that nothing was written, does not say `rolled back`, and the timing code is `not_attempted:writer_open`
+
 #### Scenario: Characters 7bit cannot carry make the part quoted-printable
 
 - **WHEN** a rich part holds a NUL or a carriage return not followed by a line feed
@@ -1566,3 +1583,279 @@ code:
 | missing | `true` | refused as a bare forward that cannot be saved as a draft (#673), with a message that says to pass a body; no Mail script |
 | `"FYI"` | omitted | paste path: clipboard set to the body, then the paste keystroke, then the send keystroke (unchanged) |
 | `""` | omitted | paste path: clipboard set to the body, then the paste keystroke, then the send keystroke (unchanged) |
+
+---
+### Requirement: Direct-write reply drafts
+
+`create_draft` without `transport: "imap"` SHALL accept `reply_to_message_id`, the Message-ID of the original with or without angle brackets, when `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT` equals `1`, and SHALL then accept the boolean `include_original`, default `true`. When the variable has any other value, or is unset, `reply_to_message_id` SHALL be refused by name before any Mail work, with an error that names `transport: "imap"` and the variable. `include_original` without `reply_to_message_id`, a `reply_to_message_id` that is not one Message-ID, an `include_original` that is not a boolean, and a reply whose `subject` holds a NUL character, which neither the store nor the header keeps, SHALL be refused as invalid parameters. A Message-ID here is printable ASCII without spaces or angle brackets that holds an `@` with text on both sides. These two parameters SHALL be checked before `format`, so that a reply without the variable is refused by `reply_to_message_id` in every format. The recipients and the subject SHALL be exactly the ones the caller gives: the system SHALL NOT infer a recipient from the original and SHALL NOT add `Re: `.
+
+The original SHALL be looked up by its Message-ID in the local index, among messages not marked deleted. The sender of a message chooses its Message-ID, so several different messages can carry one id, and the index row that comes first says nothing about which of them the caller means. A message SHALL be used only from the account of `from_address`, and not from the Junk or Trash mailbox of that account or a mailbox under one of them; these two are the ones Mail confirms by its own objects (#376), never a mailbox with such a name. A message there is ignored, also when it carries the same Message-ID. Mail SHALL be asked first and the index read after it, at most 1000 rows with the id, and every remaining row SHALL be read before one is used. Under the write lock and before anything is written, the rows with the id that are not marked deleted SHALL be read once more, in one query, and the files of the copies SHALL be looked at once more: when a row was added, moved, deleted or given another date since, or when a file is gone or is not as it was before it was read (its device, inode, size, modification time or change time differ, or the complete file of a partial download is there), the call SHALL fail at gate (10) and ask to call again. This look stands after the lock is taken, because Mail can change a file while the call waits for the lock; it SHALL list no directory and open no file, so that the lock is held briefly. The lock is the store's and does not hold a file back: a change of a file after this look is not noticed, and the draft then quotes the text that was read. A row is a copy of the original when its `.emlx` carries the requested id in its `Message-ID` header and no other, of whatever length; a row whose file carries anything else is no copy and SHALL be passed over. The copies SHALL be one message: they SHALL agree in sender, date, subject, `In-Reply-To`, `References` and, where a copy is complete, in their text and HTML bodies, line endings aside. Nothing else is compared: messages that differ only in, say, recipients or attachments count as copies. The call SHALL fail at gate (10), with nothing written, with a reason that says which of these holds:
+
+- no local message has the Message-ID;
+- only another account has it (naming `from_address`);
+- it stands only in Junk or Trash;
+- the Junk and Trash mailboxes of the account could not be confirmed;
+- more than 50 of these rows, or more than 1000 rows in all, have it;
+- the file of a row is missing or unreadable, so that the copies cannot be compared;
+- no file holds exactly the requested Message-ID;
+- `include_original` is `true` and a copy is only partly downloaded (naming `include_original: false`);
+- the copies are different messages (naming in what they differ).
+
+The tool result SHALL name the row id, the sender and the date of the message the draft replies to and say whether it is quoted. The date is the one of the index, else the one of the `Date` header, else the result says that it is unknown. The sender is received text. Its address SHALL come first and whole, in lower case, read from the `From` header before the encoded words there are decoded: as it stands when it is printable ASCII without spaces, quotation marks, backslashes, brackets, commas, semicolons and colons, else between double quotes. Of a header with several senders it is the first, and the result SHALL say of how many: the entries of the header, readable or not. A quotation mark, comma or bracket in a comment or a domain literal (`@[…]`) of the header is text and separates or joins no senders. The header SHALL be read by Unicode scalar, so that a combining scalar next to a delimiter or at the start of a folded line hides nothing. When no address can be read, or it is longer than 320 octets or holds a control character, the result SHALL say that the address cannot be read. After it SHALL stand the display name, when there is one, or the whole header, when no address can be read, when there are several senders, or when the decoded header gives another address: labelled as received text, on one line, between double quotes, with a backslash before each double quote and each backslash in it. This text SHALL be cut to 200 Unicode scalars, and the label SHALL then say so.
+
+The draft SHALL carry `In-Reply-To` with the original's Message-ID, and `References` with the original's reference chain followed by its Message-ID (RFC 5322 section 3.6.4): the ids of the original's `References` header, or, when it has none, the id of its `In-Reply-To` header when that holds exactly one id, of whatever length. An id taken from received mail SHALL be used only when it is such a Message-ID in angle brackets and stands outside a comment in parentheses and outside a quoted string; anything else in those headers SHALL be ignored, and a `<` that begins no such id SHALL NOT change how the comments and quoted strings after it are read. After a comment that is never closed, the rest of the header SHALL be read as the text of a comment is: quotes have no meaning there, a backslash escapes the next character, and a comment that is closed is still skipped. A repeated id SHALL be kept once, at its first place, and the original's own Message-ID SHALL stand last only. A chain longer than 100 ids SHALL be cut to its first id and its last 99. No line of these headers SHALL exceed 998 octets: an id in those headers that does not fit on a continuation line of its own (longer than 995 octets without its brackets) SHALL be ignored, without changing how what follows it is read, and a `reply_to_message_id` that does not SHALL be refused as an invalid parameter.
+
+The store rows SHALL follow what Mail was observed to write for a reply draft it builds itself (#478, live observation of 2026-12-19): the draft has a conversation of its own, not the original's; `messages.root_status` is 0; and `message_references` holds one row for each id of `References`, in that order, whose `reference` is the same hash the index uses for a Message-ID and whose `is_originator` is 1 for the first and 0 for the others. When the subject begins with the four characters `Re: ` and any text follows, a combining mark included, `messages.subject_prefix` SHALL hold `Re: ` and the `subjects` row SHALL hold the rest; any other subject SHALL be stored whole without a prefix. The `Subject` header SHALL carry the whole subject in both cases. These rows SHALL be written in the same transaction as the draft. A reference row SHALL NOT replace an existing row: a store whose key would do that SHALL make the write fail. The draft's conversation and its link to the draft, `root_status`, the subject and its prefix, and the reference rows SHALL be read back after every write of the transaction and before the read-back of the recipients, which stays the last statement before `COMMIT`; a difference SHALL make the write fail. The prefix is compared exactly, and the subject under the collation of the `subjects` column, as the lookup that reuses an existing row does; the `Subject` header always carries the caller's spelling. What Requirement: Direct-write draft path says of stores whose triggers Mail's schema does not have applies to these rows too. When the write is reversed the draft's reference rows SHALL be removed, and the reversal SHALL fail, changing nothing, when one of them remains. A call without `reply_to_message_id` SHALL write the rows it wrote before #478.
+
+When `include_original` is `true`, the HTML part SHALL hold, after the caller's body and outside it, the quote markup Mail uses: a line break, a `div` of class `AppleOriginalContents`, and in it a `blockquote type="cite"` with an attribution line and the original's text. The quoted text SHALL be the original's plain text with its line endings normalized and without the line breaks at its end, or, when it has none, the plain-text alternative of its HTML; it and the attribution SHALL be escaped scalar by scalar, so that a `<`, `>` or `&` is escaped whatever combining scalar stands next to it, and no markup, image or link element of the original enters the draft. In an HTML body the quote SHALL stand before its `</body>`, else before its `</html>`, else at its end, and so after the body and outside every element of the caller. How a browser repairs irregular HTML is not followed; the call SHALL read only the closed form below, and SHALL fail at gate (10) with a reason that names `include_original: false` for a body outside it. The form is: text; `<!doctype …>`; comments that hold neither `<!--` nor `--!>` and do not begin with `>` or `->`; the elements without an end tag `base`, `br`, `col`, `hr`, `img`, `link`, `meta` and `wbr`; `style` and `title` with their end tags; and the elements `a`, `abbr`, `address`, `article`, `aside`, `b`, `bdi`, `bdo`, `big`, `blockquote`, `caption`, `center`, `cite`, `code`, `colgroup`, `dd`, `del`, `details`, `dfn`, `div`, `dl`, `dt`, `em`, `figcaption`, `figure`, `font`, `footer`, `h1` to `h6`, `head`, `header`, `i`, `ins`, `kbd`, `li`, `main`, `mark`, `nav`, `ol`, `p`, `pre`, `q`, `s`, `samp`, `section`, `small`, `span`, `strike`, `strong`, `sub`, `summary`, `sup`, `table`, `tbody`, `td`, `tfoot`, `th`, `thead`, `time`, `tr`, `tt`, `u`, `ul` and `var`, each closed by its own end tag in order. `html` and `body` may stand once each, outside every other element, with or without their end tags, and after `</body>` or `</html>` only white space, comments and `</html>` may follow. Each attribute stands after white space, its name begins with a letter and holds letters, digits, `-`, `.`, `:` and `_`, and its value, when it has one, follows `=` directly, in quotes or without white space, quotes, `<`, `=`, `>` and backquotes. No other construct is in the form, and this list SHALL NOT be extended by similarity. A `plain` or `markdown` body is always rendered in this form. Whether the caller's own styles hide the quote is not checked. The quoted text SHALL keep its spaces and its line breaks when shown. With `format` `markdown` or `html`, the `text/plain` part SHALL end with the attribution line and then the quoted text, each line of the quoted text prefixed with `>`; with `format` `plain` the `text/plain` part SHALL stay empty. The attribution line SHALL name the sender's display name, or the address when there is none, and the time the original was sent, in the local time zone; it SHALL be written in Traditional Chinese when that is the system's first preferred language (by its script, or by its region when it names none) and in English otherwise. An original without any text, or whose text exceeds the draft body limit, SHALL make the call fail at gate (10) with a reason that names `include_original: false`.
+
+Until #480 records a live check, the `create_draft` tool description SHALL say that a reply written directly has not been run against a real Mail store, SHALL say that the rows for a reply inside a longer thread and the look of the draft in Mail's conversation view were not observed, and SHALL name #480.
+
+#### Scenario: A reply names the original and its chain
+
+- **WHEN** the direct write builds a reply
+- **THEN** `In-Reply-To` and `References` SHALL be those of RFC 5322 section 3.6.4
+
+##### Example: reference chains
+- **GIVEN** originals with Message-ID `<p@x>` and these headers
+
+| Original's `References` | Original's `In-Reply-To` | `References` of the reply |
+|---|---|---|
+| none | none | `<p@x>` |
+| `<a@x> <b@x>` | `<b@x>` | `<a@x> <b@x> <p@x>` |
+| none | `<a@x>` | `<a@x> <p@x>` |
+| none | `<a@x> <b@x>` | `<p@x>` |
+| `<a@x> <p@x> <a@x> <b@x>` | none | `<a@x> <b@x> <p@x>` |
+| `<a@x> junk <b x@x> <c@x` | none | `<a@x> <p@x>` |
+| `(see <c@x>) <a@x> "<d@x>" <not-an-id>` | none | `<a@x> <p@x>` |
+| `<broken (see <c@x>) "<d@x>" <a@x>` | none | `<a@x> <p@x>` |
+| `(unfinished (see <c@x>) <a@x>` | none | `<a@x> <p@x>` |
+
+- **WHEN** the reply's headers are built
+- **THEN** `In-Reply-To` is `<p@x>` and `References` is the last column
+
+##### Example: a long chain is cut and folded
+- **GIVEN** an original whose `References` holds 150 ids of 60 octets each
+- **WHEN** the reply's headers are built
+- **THEN** `References` holds 100 ids, the first of the original's chain first and the original's own last, and no line exceeds 998 octets
+
+##### Example: an id too long for a line is dropped alone
+- **GIVEN** an original whose `References` holds an id of 995 octets, an id of 1000 octets that contains `(`, and `<ok@x> ) <next@x>`
+- **WHEN** the reply's headers are built
+- **THEN** `References` holds the first id, `<ok@x>`, `<next@x>` and the original's own, and no line exceeds 998 octets
+
+#### Scenario: A reply is stored the way Mail stores its own
+
+- **WHEN** a reply is written to the store
+- **THEN** its rows SHALL be the observed ones
+
+##### Example: rows of a reply in a one-message thread
+- **GIVEN** a synthetic store with an original `<p@x>` in a conversation of its own, and a reply with subject `Re: Plan`
+- **WHEN** the reply is written
+- **THEN** the draft's `conversation_id` differs from the original's, `root_status` is 0, `subject_prefix` is `Re: `, its `subject` is the original's `subjects` row `Plan`, and `message_references` holds exactly one row for it, with the hash of `p@x` and `is_originator` 1
+
+##### Example: rows of a reply inside a longer thread
+- **GIVEN** a reply whose `References` is `<a@x> <b@x> <p@x>`
+- **WHEN** the reply is written
+- **THEN** `message_references` holds three rows in that order, with `is_originator` 1, 0 and 0
+
+##### Example: a subject without Re is stored whole
+- **GIVEN** a reply with subject `Plan B`
+- **WHEN** the reply is written
+- **THEN** `subject_prefix` is `NULL`, the `subjects` row is `Plan B`, and the header is `Subject: Plan B`
+
+##### Example: a draft that is not a reply is stored as before
+- **GIVEN** a direct write without `reply_to_message_id` and with subject `Re: Plan`
+- **WHEN** the draft is written to a store without a `message_references` table
+- **THEN** it is created, `root_status` is 1 and `subject_prefix` is `NULL`
+
+##### Example: a reference row that a trigger changes fails the write
+- **GIVEN** a store whose trigger sets `is_originator` to 0
+- **WHEN** a reply is written
+- **THEN** the write fails, and no row of the draft remains
+
+##### Example: reversing a reply removes its reference rows
+- **GIVEN** a synthetic store and an upload request that fails
+- **WHEN** a reply is created
+- **THEN** every table that reversing a direct write restores (#628 names what it leaves) and `message_references` hold the rows they held before, the original's conversation is unchanged, and the GUI path is not called
+
+##### Example: a reference row that would replace another fails the write
+- **GIVEN** a store whose `message_references` key on `reference` replaces on conflict, with a row of another message for the hash of `a@x`
+- **WHEN** a reply whose `References` begins with `<a@x>` is written
+- **THEN** the write fails, the other message's row is unchanged, and no row or file of the draft remains
+
+##### Example: a reply row that a trigger changes fails the write
+- **GIVEN** stores whose triggers change, in turn, the draft's `root_status`, its `subject_prefix`, its `subject`, its `conversation_id`, its `message_id`, and the row that links its conversation to it
+- **WHEN** a reply is written
+- **THEN** each write fails, and no row of the draft remains
+
+##### Example: a reversal that leaves a reference row fails
+- **GIVEN** a written reply in a store that ignores deletes from `message_references`
+- **WHEN** the write is reversed
+- **THEN** the reversal fails, and the draft's rows and file are still there
+
+#### Scenario: The original is quoted as text
+
+- **WHEN** `include_original` is `true`
+- **THEN** the original's text SHALL stand in the quote markup, escaped
+
+##### Example: the HTML of a plain reply
+- **GIVEN** body `My answer`, an original sent by `Ann Lee <ann@x>` on 2026-12-19 14:27 local time with the text `1 < 2` and `bye` on two lines, and English as the first preferred language
+- **WHEN** the reply's HTML part is built
+- **THEN** after `My answer` it holds `<br id="lineBreakAtBeginningOfMessage"><div class="AppleOriginalContents" style="direction: ltr;"><br><blockquote type="cite"><div>On 2026-12-19 14:27, Ann Lee wrote:</div><br class="Apple-interchange-newline"><div style="white-space: pre-wrap;">1 &lt; 2<br>bye</div></blockquote></div><br>`, and the `text/plain` part is empty
+
+##### Example: attribution lines
+- **GIVEN** the sender and time of the previous example
+- **WHEN** the attribution line is built with Traditional Chinese as the first preferred language, then in English without a known time, then in English for the sender `ann@x`
+- **THEN** it is `Ann Lee 於 2026-12-19 14:27 寫道：`, then `Ann Lee wrote:`, then `On 2026-12-19 14:27, ann@x wrote:`
+
+##### Example: an HTML original is quoted without its markup
+- **GIVEN** an original with only an HTML body `<p>Hi <img src="https://x/t.gif"><b>you</b></p></blockquote>`
+- **WHEN** it is quoted
+- **THEN** the quoted text is `Hi you`, and the draft holds neither `t.gif` nor a second `</blockquote>`
+
+##### Example: a Markdown reply quotes in both parts
+- **GIVEN** `format: "markdown"`, body `**Yes**`, and an original with the text `a`, an empty line and `b`
+- **WHEN** the message is built
+- **THEN** the `text/plain` part is `Yes`, an empty line, the attribution line, `> a`, `>` and `> b`, and the HTML part holds `<strong>Yes</strong>` before the quote
+
+##### Example: the quote goes inside the body element of an HTML reply
+- **GIVEN** `format: "html"` and body `<html><body><p>Yes</p></BODY></html>`
+- **WHEN** the message is built
+- **THEN** the quote stands between `<p>Yes</p>` and `</BODY></html>`
+
+##### Example: include_original false quotes nothing
+- **GIVEN** a reply with `include_original: false` to an original that is only partly downloaded
+- **WHEN** the reply is created
+- **THEN** the draft carries `In-Reply-To` and `References`, and holds neither `blockquote` nor `AppleOriginalContents`
+
+##### Example: the quote goes before the end tag of the body, not before its look-alikes
+- **GIVEN** `format: "html"` and, in turn, the bodies `<body><p>Yes</p></body><!-- </body> -->`, `<p>Yes</p><!-- </body> -->`, `<p title="</body>">Yes</p>` and `<style></body></style><p>Yes</p>`
+- **WHEN** the message is built
+- **THEN** the quote stands before `</body><!--` in the first and at the end of the other three
+
+##### Example: an HTML body outside the closed form
+- **GIVEN** `format: "html"` and, in turn, the bodies `<p>Yes</p><!-- open`, `<div hidden><p>Yes</p>`, `<body><div>Yes</body>`, `<b><i>Yes</b></i>`, `<li>Yes`, `<b><li>Yes</b>`, `<!-- note --!><div hidden>Yes<!-- tail -->`, `<body>Yes</body><div>More</body>`, `<div ="><div hidden>">Yes</div>`, `<svg></svg>`, `<noscript></noscript>`, `<template></template>`, `<script></script>` and `1 < 2 </`
+- **WHEN** a reply that quotes its original is built
+- **THEN** each fails with a reason that names `include_original: false`
+
+##### Example: the whitespace of a plain-text original
+- **GIVEN** an original with the text of two spaces and `code`, a line end, `x`, and two line ends
+- **WHEN** it is quoted
+- **THEN** the quoted text is two spaces and `code`, a line end, and `x`
+
+##### Example: the first preferred languages that are Traditional Chinese
+- **GIVEN** the first preferred language `zh-Hant-TW`, `zh-TW`, `zh-HK`, `zh-MO` or `zh-Hant`, and then `zh-Hans-MO`, `zh-CN`, `zh`, `ja-JP` or `en-TW`
+- **WHEN** the language of the attribution line is chosen
+- **THEN** it is Traditional Chinese for the first five and English for the others
+
+##### Example: received markup next to combining scalars
+- **GIVEN** an original whose text and sender hold `<`, `>`, `&` and `"`, each followed by U+0301 and by U+FE0F, and `<` after U+0600, and one whose HTML body spells `<script>` with character references
+- **WHEN** it is quoted
+- **THEN** no raw `<` or `>` of the original stands in the HTML part, every other scalar of the text is kept, and a `"` after a Markdown link's address cannot end the attribute
+
+#### Scenario: The original must be found and usable
+
+- **WHEN** a reply's original cannot be used
+- **THEN** the call SHALL fail at gate (10), write nothing, and not take the GUI path
+
+##### Example: unusable originals
+- **GIVEN** a synthetic store and, in turn: no message with the Message-ID; a message marked deleted; a partly downloaded message; a message whose file is missing; a message whose file carries another Message-ID; a message whose file carries the Message-ID and a second one; a message whose file carries another Message-ID and the requested one only in a comment; a message without any text; a message whose text is one octet over the draft body limit
+- **WHEN** `create_draft` is called as a reply with `include_original` `true`
+- **THEN** each call fails with a reason naming its case, the timing code is `not_attempted:reply_original`, no row or file is written, no upload is requested, and the GUI path is not called
+
+##### Example: copies of one message
+- **GIVEN** the same message in two mailboxes of the account of `from_address`, once with CRLF and once with LF line endings, a row there whose file holds another Message-ID, and another text under the same Message-ID in Junk, in a mailbox under Trash and in another account
+- **WHEN** a reply to it is created
+- **THEN** the draft is created, quotes the text of the two copies, and the result names the first copy's row id, `ann@example.invalid`, the display name `Ann Lee` and the date
+
+##### Example: two messages with one Message-ID
+- **GIVEN** two messages in the account of `from_address` with the same Message-ID that differ, in turn, in sender, in date, in subject, in text, in HTML, in `References` and in `In-Reply-To`, in either order of their rows; and, with `include_original: false`, two that differ in sender where one is only partly downloaded, and two complete ones that differ in text after a partial one
+- **WHEN** a reply to that id is created
+- **THEN** each call fails with a reason that names the difference, the timing code is `not_attempted:reply_original`, no row or file is written, no upload is requested, and the GUI path is not called
+
+##### Example: an original that may not be used
+- **GIVEN** in turn: the message only in another account, also in a mailbox whose path holds `://` and the identifier of the account of `from_address`; only in Junk; only in a mailbox under Trash; once in the account and 1000 times in others; in the Inbox, while Mail names no Junk mailbox, and while Mail does not confirm the Trash mailbox; 51 copies; a complete copy next to one that is only partly downloaded, and next to one without a file
+- **WHEN** `create_draft` is called as a reply with `include_original` `true`
+- **THEN** each call fails with a reason naming its case, nothing is written, no upload is requested, and the GUI path is not called
+
+##### Example: the copies change while the reply is prepared
+- **GIVEN** an original, and a different message with the same Message-ID that is added while Mail is asked for the Junk and Trash mailboxes; then, in turn, after the copies were read, a row with the id that is added, moved to another mailbox, marked deleted or given another date, a file that is replaced, and a partial download that completes
+- **WHEN** a reply to it is created
+- **THEN** the first call fails because the messages differ, the others because the messages with the id changed, and for each no row or file is written, no upload is requested, and the GUI path is not called
+
+##### Example: the date of the original in the result
+- **GIVEN** an original without a date in the index, once with a `Date` header and once with one that cannot be read
+- **WHEN** a reply to it is created
+- **THEN** the result names the date of the header, then says that the date is unknown
+
+##### Example: the sender in the result
+- **GIVEN** originals with these `From` headers, where `N` stands for 200 times `n`
+
+| `From` | Sender in the result |
+|---|---|
+| `Ann Lee <Ann@x.example>` | `ann@x.example (display name, received text: "Ann Lee")` |
+| `<ann@x.example>` | `ann@x.example` |
+| `NN <ann@x.example>` | `ann@x.example (display name, received text, cut to its first 200 characters: "N")` |
+| `"x <real@bank.example>" <evil@x.example>` | `evil@x.example (display name, received text: "x <real@bank.example>")` |
+| `=?utf-8?Q?x_=3Creal=40bank.example=3E=2C?= <evil@x.example>` | `evil@x.example (From header, received text: "x <real@bank.example>, <evil@x.example>")` |
+| `=?utf-8?Q?5=22?= <ann@x.example>` | `ann@x.example (From header, received text: "5\" <ann@x.example>")` |
+| `A <a@x.example>, B <b@x.example>` | `a@x.example, the first of 2 senders (From header, received text: "A <a@x.example>, B <b@x.example>")` |
+| `evil@x.example ("), (") <real@bank.example>` | `evil@x.example, the first of 2 senders (From header, received text: "evil@x.example (\"), (\") <real@bank.example>")` |
+| `evil@["], "\"" <real@bank.example>` | `"evil@[\"]", the first of 2 senders (From header, received text: "evil@[\"], \"\\\"\" <real@bank.example>")` |
+| `A <a@x.example>, B <b@x.example>, broken` | `a@x.example, the first of 3 senders (From header, received text: "A <a@x.example>, B <b@x.example>, broken")` |
+| `Ann <"a ] b"@x.example>` | `"\"a ] b\"@x.example" (display name, received text: "Ann")` |
+| `evil@[Z"], "\"" <real@bank.example>`, where `Z` stands for U+0308 | `"evil@[Z\"]", the first of 2 senders (From header, received text: "evil@[Z\"], \"\\\"\" <real@bank.example>")` |
+| `Ann` | `a sender whose address cannot be read (From header, received text: "Ann")` |
+| none | `a sender whose address cannot be read` |
+
+- **WHEN** a reply to each is created
+- **THEN** the result names the sender as in the last column, followed by the date
+
+#### Scenario: The reply parameters are checked before any Mail work
+
+- **WHEN** `create_draft` parses `reply_to_message_id` and `include_original`
+- **THEN** unusable values SHALL be refused as invalid parameters
+
+##### Example: reply parameters
+- **GIVEN** a `create_draft` call without `transport`
+- **WHEN** it carries, in turn, `reply_to_message_id: "<p@x>"` with the variable unset; `"p@x"` with the variable set; `"<a@x> <b@x>"`; `"p@x\r\nBcc: c@x"`; `"not-an-id"`; a number; `include_original: false` without `reply_to_message_id`; `include_original: "no"` with it; and a `subject` with a NUL character with it
+- **THEN** the first is refused naming `transport=imap` and `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`, the second is accepted as `p@x`, and the others are refused naming the parameter
+
+##### Example: a rich reply without the variable is refused by its reply parameter
+- **GIVEN** a `create_draft` call with `format: "markdown"` and `reply_to_message_id: "<p@x>"`, and the variable unset
+- **WHEN** the server runs the tool
+- **THEN** the error names `reply_to_message_id`, `transport=imap` and `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT`
+
+#### Scenario: A reply that is not created names its alternatives
+
+- **WHEN** the direct write does not create a reply
+- **THEN** the error SHALL name the reply, the reason and the alternatives, except that after a write that could not be fully reversed it SHALL name no alternative and SHALL tell the caller to check the Drafts mailbox first
+
+##### Example: a plain reply with Bcc
+- **GIVEN** a plain reply with a Bcc recipient
+- **WHEN** `create_draft` runs
+- **THEN** the error names `reply_to_message_id`, `bcc is not written directly`, `transport: "imap"` and `reply_email`, and the GUI path is not called
+
+#### Scenario: The tool description names what was not observed
+
+- **WHEN** the `create_draft` tool description is inspected
+- **THEN** it SHALL carry the caveat of this requirement
+
+##### Example: the reply caveat of create_draft
+- **GIVEN** the `create_draft` tool in the server's tool list
+- **WHEN** its description is read
+- **THEN** it contains `reply_to_message_id`, `longer thread`, `conversation view` and `#480`, and no longer says `this tool sets no In-Reply-To/References`
+
+<!-- @trace
+source: idd-478-fix13
+updated: 2026-12-23
+code:
+  - Tests/MailSQLiteTests/EmailAddressCanonicalTests.swift
+  - Sources/MailSQLite/RFC822Parser.swift
+  - Sources/MailSQLite/EmailAddress.swift
+  - Tests/MailSQLiteTests/RFC822LineBoundaryTests.swift
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftReply.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftReplyOutcomeTests.swift
+  - CHANGELOG.md
+-->

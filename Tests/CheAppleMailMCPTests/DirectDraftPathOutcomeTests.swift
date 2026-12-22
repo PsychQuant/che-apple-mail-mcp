@@ -575,13 +575,18 @@ final class FakeDirectDraftMail: DirectDraftMailControl, @unchecked Sendable {
     var triggers: Int { lock.lock(); defer { lock.unlock() }; return triggerCount }
     var markReads: Int { lock.lock(); defer { lock.unlock() }; return markReadCount }
 
-    func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any] {
-        ["drafts": "Drafts"]
-    }
+    /// What Mail names for each role, and the roles whose path it does not confirm.
+    var names = ["drafts": "Drafts", "junk": "Junk", "trash": "Trash"]
+    var unconfirmed: Set<String> = []
+    /// Runs while Mail is asked for the paths of these roles.
+    var onConfirm: ((Set<String>) throws -> Void)?
+
+    func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any] { names }
 
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof {
-        SpecialMailboxPathProof(version: 1, count: candidates.count, results: candidates.indices.map {
-            SpecialMailboxPathProof.Result(index: $0, available: true, matches: true)
+        try onConfirm?(Set(candidates.map(\.key)))
+        return SpecialMailboxPathProof(version: 1, count: candidates.count, results: candidates.indices.map {
+            SpecialMailboxPathProof.Result(index: $0, available: true, matches: !unconfirmed.contains(candidates[$0].key))
         })
     }
 

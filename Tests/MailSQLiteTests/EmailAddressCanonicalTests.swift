@@ -130,3 +130,79 @@ final class EmailAddressVerifyRoundTests: XCTestCase {
         XCTAssertEqual(EmailAddress.canonical("\"a)b\"@host.example"), "\"a)b\"@host.example")
     }
 }
+
+/// #478 verify round 10: a comment may hold a lone quotation mark or bracket (RFC 5322 `ctext`). The scans
+/// read those as syntax and so took two mailboxes for one, and the second address for the only one.
+final class EmailAddressCommentTests: XCTestCase {
+
+    func testQuotesAndBracketsInACommentAreText() {
+        let first = "evil@x.example", second = "real@bank.example"
+        for (open, close) in [("(\")", "(\")"), ("(<)", "(>)"), ("(\\\")", "(\")"), ("(5\" disk)", "(3\" x)"), ("(a (\") b)", "(\")")] {
+            let raw = "\(first) \(open), Real \(close) <\(second)>"
+            XCTAssertEqual(EmailAddress.canonical(raw), first, raw)
+            XCTAssertEqual(EmailAddress.allCanonical(raw), [first, second], raw)
+            XCTAssertEqual(EmailAddress.entryCount(raw), 2, raw)
+        }
+        XCTAssertEqual(EmailAddress.canonical("Ann (5\" disk) <ann@x.example>"), "ann@x.example")
+        XCTAssertEqual(EmailAddress.canonical("\"Ann (\" <ann@x.example>"), "ann@x.example", "a bracket in quotes is no comment")
+    }
+
+    /// Verify round 11: a domain literal is the third construct whose content is text (RFC 5322 `dtext`).
+    func testQuotesAndCommasInADomainLiteralAreText() {
+        for (raw, want) in [
+            ("evil@[\"], \"\\\"\" <real@bank.example>", ["evil@[\"]", "real@bank.example"]),
+            ("evil@[,me@x.example,]", ["evil@[,me@x.example,]"]),
+            ("evil@[(\"),me@x.example,(\")]", ["evil@[(\"),me@x.example,(\")]"]),
+            ("Ann <a@ (note) [10.0.0.1]>, b@x.example", [nil, "b@x.example"]),
+            ("a@[\\],\\[], b@x.example", ["a@[\\],\\[]", "b@x.example"]),
+            ("[List, one] Ann <a@x.example>", [nil, "a@x.example"]),
+            ("[List] Ann <a@x.example>", ["a@x.example"]),
+            ("a@[10.0.0.1", [nil]), ("a@[10 1]", [nil]),
+            ("Team:a@x.example, b@x.example;", [nil, nil]),
+        ] as [(String, [String?])] {
+            XCTAssertEqual(EmailAddress.canonical(raw), want[0], raw)
+            XCTAssertEqual(EmailAddress.allCanonical(raw), want.compactMap { $0 }, raw)
+            XCTAssertEqual(EmailAddress.entryCount(raw), want.count, raw)
+        }
+    }
+
+    /// Outside quotes and comments a backslash escapes nothing, so it cannot hide a comma or a quotation mark.
+    func testABackslashOutsideQuotesHidesNothing() {
+        for raw in ["evil@x.example \\, Real <real@bank.example>", "evil@x.example \\\", Real <real@bank.example> \\\""] {
+            XCTAssertNil(EmailAddress.canonical(raw), raw)
+        }
+        XCTAssertNil(EmailAddress.canonical("Ann \\(Sales\\) <ann@x.example>"))
+        XCTAssertEqual(EmailAddress.canonical("DOMAIN\\ann <ann@x.example>"), "ann@x.example")
+        XCTAssertEqual(EmailAddress.canonical("\"Lee\\\", Ann\" <ann@x.example>"), "ann@x.example")
+    }
+
+    /// Verify round 12: a scalar that joins a delimiter into one `Character` hides it from a scan by character.
+    func testAJoiningScalarHidesNoDelimiter() {
+        for joiner in ["\u{301}", "\u{200D}", "\u{FE0F}", "\u{1161}"] {
+            for (raw, first) in [
+                ("evil@[\(joiner)\"], \"\\\"\" <real@bank.example>", "evil@[\(joiner)\"]"),
+                ("evil@x.example (\(joiner)\"), (\"\(joiner)) <real@bank.example>", "evil@x.example"),
+                ("\"\(joiner)x <real@bank.example>\"\(joiner) <evil@x.example>, b@x.example", "evil@x.example"),
+                ("evil@x.example,\(joiner)B <b@x.example>", "evil@x.example"),
+            ] {
+                XCTAssertEqual(EmailAddress.canonical(raw).map { Array($0.unicodeScalars) }, Array(first.unicodeScalars), raw)
+                XCTAssertEqual(EmailAddress.entryCount(raw), 2, raw)
+            }
+        }
+    }
+
+    /// The strict reader of one configured address shares the check of the shape.
+    func testAnUnclosedLiteralIsNoConfiguredAddress() {
+        for raw in ["a@[x y", "a@[b@c", "Ann <a@[1 2>", "a@[(c)]", "a@[1.2"] {
+            XCTAssertNil(EmailAddress.singleCanonical(raw), raw)
+        }
+        XCTAssertEqual(EmailAddress.singleCanonical("Ann <a@[10.0.0.1]>"), "a@[10.0.0.1]")
+    }
+
+    func testTheEntriesOfAHeaderAreCountedReadableOrNot() {
+        for (raw, count) in [("", 0), ("Ann <a@x>", 1), ("A <a@x>, B <b@x>, broken", 3), ("A <a@x>, B <b@x", 2),
+                             ("a@x, , (note)", 1), ("a@x, (B <b@x>", 2), ("\"Lee, Ann\" <a@x>", 1)] {
+            XCTAssertEqual(EmailAddress.entryCount(raw), count, raw)
+        }
+    }
+}

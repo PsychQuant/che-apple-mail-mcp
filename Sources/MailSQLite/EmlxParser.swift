@@ -67,6 +67,45 @@ public enum EmlxParser {
         resolveEmlxPathDetailed(rowId: rowId, mailboxURL: mailboxURL)?.path
     }
 
+    /// Which file a message has and what it is like, to notice a change between two looks (#478).
+    public struct FileState: Equatable, Sendable {
+        let path: String
+        /// For a partial download, where the complete file goes; `resolveEmlxPath` prefers that one.
+        let completePath: String?
+        let identity: [Int64], times: [Int]
+
+        init?(path: String, completePath: String?) {
+            var info = stat()
+            guard stat(path, &info) == 0 else { return nil }
+            self.path = path; self.completePath = completePath
+            identity = [Int64(info.st_dev), Int64(bitPattern: UInt64(info.st_ino)), Int64(info.st_size)]
+            times = [info.st_mtimespec.tv_sec, info.st_mtimespec.tv_nsec, info.st_ctimespec.tv_sec, info.st_ctimespec.tv_nsec]
+        }
+
+        /// Whether the message still has this file, as it was. At most two `stat` calls: no directory is listed
+        /// and no file is opened, because `DraftStoreWriter` asks while it holds the write lock of Mail's store.
+        var isCurrent: Bool {
+            var info = stat()
+            if let completePath, stat(completePath, &info) == 0 || errno != ENOENT { return false }
+            return FileState(path: path, completePath: completePath) == self
+        }
+    }
+
+    public static func fileState(rowId: Int, mailboxURL: String) -> FileState? {
+        guard let file = resolveEmlxPathDetailed(rowId: rowId, mailboxURL: mailboxURL) else { return nil }
+        return FileState(path: file.path, completePath: file.isPartial ? String(file.path.dropLast(".partial.emlx".count)) + ".emlx" : nil)
+    }
+
+    /// The `From` header of a message as it stands there, encoded words not decoded; "" when it has none (#478).
+    /// Decoded text can hold quotes, commas and angle brackets that mark no address.
+    public static func rawSender(rowId: Int, mailboxURL: String) throws -> String {
+        guard let path = resolveEmlxPath(rowId: rowId, mailboxURL: mailboxURL) else {
+            throw MailSQLiteError.emlxNotFound(messageId: rowId, path: "Could not resolve path")
+        }
+        let message = try EmlxFormat.extractMessageData(from: Data(contentsOf: URL(fileURLWithPath: path)))
+        return RFC822Parser.parseHeaders(from: message, decodingWords: false)["from"] ?? ""
+    }
+
     /// #274 — like `resolveEmlxPath`, but also reports whether the resolved
     /// file is a `.partial.emlx`: Mail has synced the envelope/headers but
     /// NOT (fully) downloaded the body. A partial file parses "successfully"
