@@ -201,10 +201,11 @@ public enum EmailAddress {
         }
     }
 
-    /// How many entries the field lists, readable or not. An empty entry, or one with only a comment, is none.
+    /// How many entries the field lists, readable or not. An empty entry, or one with only a comment, is none; an
+    /// entry with a comment that does not end is one.
     public static func entryCount(_ raw: String) -> Int {
         splitTopLevel(raw, separator: ",").filter {
-            !strippingComments($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            hasUnbalancedDelimiters($0) || !strippingComments($0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }.count
     }
 
@@ -218,32 +219,38 @@ public enum EmailAddress {
     // MARK: - Scanning
 
     /// What one character of an address field is. Every scan below reads the field through this one type, so that
-    /// they agree on where a quoted string or a comment ends (#478): scans that disagreed took the comma between
+    /// they agree on where a quoted string, a comment or a domain literal ends (#478): scans that disagreed took the comma between
     /// `(")` and `(")` for quoted text, and the second of two mailboxes for the only one.
     ///
-    /// In a comment, quotation marks and angle brackets are text. A backslash escapes the next character in a
-    /// quoted string and in a comment, and nothing outside them.
+    /// In a comment and in a domain literal (`@[…]`), quotation marks, commas and angle brackets are text. A
+    /// backslash escapes the next character in each of the three, and nothing outside them. A square bracket that
+    /// does not follow an `@` is no literal: names such as `[List] Ann` are common.
     private struct Lexer {
-        enum Kind { case syntax, quoted, comment }
+        enum Kind { case syntax, quoted, comment, literal }
 
-        private var inQuotes = false, escaped = false, depth = 0, unopened = false
+        private var inQuotes = false, inLiteral = false, escaped = false, depth = 0, unopened = false, afterAt = false
 
-        /// False after an open quoted string or comment, and after a `)` that closes nothing.
-        var isBalanced: Bool { !inQuotes && depth == 0 && !unopened }
+        /// False after an open quoted string, comment or literal, and after a `)` that closes nothing.
+        var isBalanced: Bool { !inQuotes && !inLiteral && depth == 0 && !unopened }
 
         mutating func kind(of c: Character) -> Kind {
-            if inQuotes || depth > 0 {
-                let kind: Kind = inQuotes ? .quoted : .comment
+            if inQuotes || inLiteral || depth > 0 {
+                let kind: Kind = inQuotes ? .quoted : inLiteral ? .literal : .comment
                 if escaped { escaped = false }
                 else if c == "\\" { escaped = true }
                 else if inQuotes { if c == "\"" { inQuotes = false } }
+                else if inLiteral { if c == "]" { inLiteral = false } }
                 else if c == "(" { depth += 1 }
                 else if c == ")" { depth -= 1 }
                 return kind
             }
+            if c == "(" { depth = 1; return .comment }
+            // White space and comments may stand between the `@` and its literal.
+            let opensLiteral = afterAt && c == "["
+            if !c.isWhitespace { afterAt = c == "@" }
+            if opensLiteral { inLiteral = true; return .literal }
             switch c {
             case "\"": inQuotes = true; return .quoted
-            case "(": depth = 1; return .comment
             case ")": unopened = true; return .syntax
             default: return .syntax
             }
@@ -269,25 +276,19 @@ public enum EmailAddress {
     /// naive split takes the wrong half.
     private static func isAddressShaped(_ s: String) -> Bool {
         guard !s.isEmpty else { return false }
-        var inQuotes = false, escaped = false
+        var lexer = Lexer()
         var atIndex: String.Index?
-        var i = s.startIndex
-        while i < s.endIndex {
-            let c = s[i]
-            if escaped { escaped = false; i = s.index(after: i); continue }
-            switch c {
-            case "\\" where inQuotes: escaped = true
-            case "\"": inQuotes.toggle()
-            case "@" where !inQuotes:
+        for i in s.indices where lexer.kind(of: s[i]) == .syntax {
+            switch s[i] {
+            case "@":
                 if atIndex != nil { return false }   // two top-level @ — not one mailbox
                 atIndex = i
-            case " ", "\t", "\n", "\r":
-                if !inQuotes { return false }        // whitespace outside quotes
-            case "<", ">", "(", ")":
-                if !inQuotes { return false }        // stray delimiter — not an addr-spec
+            case " ", "\t", "\n", "\r", "\r\n":
+                return false                         // whitespace outside quotes
+            case "<", ">", ")":
+                return false                         // stray delimiter — not an addr-spec
             default: break
             }
-            i = s.index(after: i)
         }
         guard let at = atIndex else { return false }
         let local = s[s.startIndex..<at]

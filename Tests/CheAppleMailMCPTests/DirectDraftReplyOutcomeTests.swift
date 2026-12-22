@@ -425,6 +425,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
              "a@x.example, the first of 2 senders (From header, received text: \"A <a@x.example>, B <b@x.example>\")"),
             ("evil@x.example (\"), (\") <real@bank.example>",
              "evil@x.example, the first of 2 senders (From header, received text: \"evil@x.example (\\\"), (\\\") <real@bank.example>\")"),
+            ("evil@[\"], \"\\\"\" <real@bank.example>",
+             "\"evil@[\\\"]\", the first of 2 senders (From header, received text: \"evil@[\\\"], \\\"\\\\\\\"\\\" <real@bank.example>\")"),
             ("A <a@x.example>, B <b@x.example>, broken",
              "a@x.example, the first of 3 senders (From header, received text: \"A <a@x.example>, B <b@x.example>, broken\")"),
             ("\"Ann \\\"] ok\\\" \\\\\" <ann@x.example>", "ann@x.example (display name, received text: \"Ann \\\"] ok\\\" \\\\\")"),
