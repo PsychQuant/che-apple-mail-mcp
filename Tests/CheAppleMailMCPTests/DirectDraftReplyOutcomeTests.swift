@@ -324,8 +324,9 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         try addOriginal(10, partial: true)
         try addOriginal(20)
         try addOriginal(30, mailbox: 8, body: "Their other question\n")
-        let (message, _) = try await refusal("complete copies after a partial one", includeOriginal: false)
+        let (message, rows) = try await refusal("complete copies after a partial one", includeOriginal: false)
         XCTAssertTrue(message.contains("differ in text"), message)
+        XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["not_attempted:reply_original"])
     }
 
     // spec-example: message-composition / an original that may not be used
@@ -422,6 +423,10 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("=?utf-8?Q?5=22?= <ann@x.example>", "ann@x.example (From header, received text: \"5\\\" <ann@x.example>\")"),
             ("A <a@x.example>, B <b@x.example>",
              "a@x.example, the first of 2 senders (From header, received text: \"A <a@x.example>, B <b@x.example>\")"),
+            ("evil@x.example (\"), (\") <real@bank.example>",
+             "evil@x.example, the first of 2 senders (From header, received text: \"evil@x.example (\\\"), (\\\") <real@bank.example>\")"),
+            ("A <a@x.example>, B <b@x.example>, broken",
+             "a@x.example, the first of 3 senders (From header, received text: \"A <a@x.example>, B <b@x.example>, broken\")"),
             ("\"Ann \\\"] ok\\\" \\\\\" <ann@x.example>", "ann@x.example (display name, received text: \"Ann \\\"] ok\\\" \\\\\")"),
             ("Ann <\"a ] b\"@x.example>", "\"\\\"a ] b\\\"@x.example\" (display name, received text: \"Ann\")"),
             ("Ann <\(n200)\(n200)@x.example>", "\(unreadable) (From header, received text, cut to its first 200 characters: \"Ann <\(n200.dropLast(5))\")"),

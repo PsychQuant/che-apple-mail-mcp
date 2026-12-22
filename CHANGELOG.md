@@ -47,6 +47,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   path is tried, and the error says to check the Drafts mailbox
   ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
 
+- A quotation mark or angle bracket inside a comment of an address header, or a
+  backslash outside quotes, no longer joins two senders into one. In
+  `a@x.example ("), (") <b@x.example>` the first sender is `a@x.example`; before,
+  only the second was read. This also decides the `direction` of exported
+  messages. A header with a backslash before a comma or a quotation mark outside
+  quotes is now read as malformed
+  ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
+
 ## [6.1.0] - 2026-12-19
 
 ### Added

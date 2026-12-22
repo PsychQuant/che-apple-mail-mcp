@@ -130,3 +130,36 @@ final class EmailAddressVerifyRoundTests: XCTestCase {
         XCTAssertEqual(EmailAddress.canonical("\"a)b\"@host.example"), "\"a)b\"@host.example")
     }
 }
+
+/// #478 verify round 10: a comment may hold a lone quotation mark or bracket (RFC 5322 `ctext`). The scans
+/// read those as syntax and so took two mailboxes for one, and the second address for the only one.
+final class EmailAddressCommentTests: XCTestCase {
+
+    func testQuotesAndBracketsInACommentAreText() {
+        let first = "evil@x.example", second = "real@bank.example"
+        for (open, close) in [("(\")", "(\")"), ("(<)", "(>)"), ("(\\\")", "(\")"), ("(5\" disk)", "(3\" x)"), ("(a (\") b)", "(\")")] {
+            let raw = "\(first) \(open), Real \(close) <\(second)>"
+            XCTAssertEqual(EmailAddress.canonical(raw), first, raw)
+            XCTAssertEqual(EmailAddress.allCanonical(raw), [first, second], raw)
+            XCTAssertEqual(EmailAddress.entryCount(raw), 2, raw)
+        }
+        XCTAssertEqual(EmailAddress.canonical("Ann (5\" disk) <ann@x.example>"), "ann@x.example")
+        XCTAssertEqual(EmailAddress.canonical("\"Ann (\" <ann@x.example>"), "ann@x.example", "a bracket in quotes is no comment")
+    }
+
+    /// Outside quotes and comments a backslash escapes nothing, so it cannot hide a comma or a quotation mark.
+    func testABackslashOutsideQuotesHidesNothing() {
+        for raw in ["evil@x.example \\, Real <real@bank.example>", "evil@x.example \\\", Real <real@bank.example> \\\""] {
+            XCTAssertNil(EmailAddress.canonical(raw), raw)
+        }
+        XCTAssertEqual(EmailAddress.canonical("DOMAIN\\ann <ann@x.example>"), "ann@x.example")
+        XCTAssertEqual(EmailAddress.canonical("\"Lee\\\", Ann\" <ann@x.example>"), "ann@x.example")
+    }
+
+    func testTheEntriesOfAHeaderAreCountedReadableOrNot() {
+        for (raw, count) in [("", 0), ("Ann <a@x>", 1), ("A <a@x>, B <b@x>, broken", 3), ("A <a@x>, B <b@x", 2),
+                             ("a@x, , (note)", 1), ("\"Lee, Ann\" <a@x>", 1)] {
+            XCTAssertEqual(EmailAddress.entryCount(raw), count, raw)
+        }
+    }
+}

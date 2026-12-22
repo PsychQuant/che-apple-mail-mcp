@@ -350,7 +350,7 @@ enum DirectDraftReply {
         let isHidden = rawSender.contains { $0.unicodeScalars.count > 1 && $0.unicodeScalars.contains { "\"\\<>(),;:@".unicodeScalars.contains($0) } }
         let address = isHidden ? nil : EmailAddress.canonical(rawSender).flatMap { address in shownAddress(address).map { (address, $0) } }
         let shown = address?.1 ?? "a sender whose address cannot be read"
-        let authors = EmailAddress.allCanonical(rawSender).count
+        let authors = EmailAddress.entryCount(rawSender)
         let first = address != nil && authors > 1 ? ", the first of \(authors) senders" : ""
         // The name alone when the two readings agree on the address; else the whole header.
         let parsed = parseRecipient(oneLine(sender))
