@@ -2,7 +2,7 @@ import ApplicationServices
 import Foundation
 
 /// add-smart-mailboxes (#763): fills Mail's smart mailbox editor through the Accessibility
-/// API (Path 2a) and confirms it. In order:
+/// API (D1·I3) and confirms it. In order:
 ///
 /// 1. Refuse with `MAIL_BUSY`, before anything is pressed, when Mail has a window that is not
 ///    a plain viewer window.
