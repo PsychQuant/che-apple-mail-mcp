@@ -118,6 +118,8 @@ struct DirectDraftPath {
         case unrenderable(String)
         /// Condition 2 with its reason (#479): a file that cannot be written directly, or no place for it.
         case unusableAttachment(String)
+        /// A file that `AttachmentHomeRule` refuses (#479). No other path is tried: the GUI path would attach it.
+        case protectedAttachment(String)
         /// A checked file changed before it was read (#479). The path may name another file by now, so the
         /// GUI path, which would open the path again, is not taken.
         case attachmentChanged(String)
@@ -143,7 +145,7 @@ struct DirectDraftPath {
             switch self {
             case .ineligible(let i): return String(describing: i)
             case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
-            case .unusableAttachment, .attachmentChanged, .cancelled: return String(describing: DirectDraft.Ineligible.attachments)
+            case .unusableAttachment, .protectedAttachment, .attachmentChanged, .cancelled: return String(describing: DirectDraft.Ineligible.attachments)
             case .version: return "version"
             case .account: return "account"
             case .accountSignature: return "account_signature"
@@ -164,7 +166,7 @@ struct DirectDraftPath {
             case .ineligible(let i): return i.reason
             case .unrenderable(let why): return "the body cannot be rendered in its format: \(why)"
             case .cancelled: return "the call was cancelled before the draft was written"
-            case .unusableAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
+            case .unusableAttachment(let why), .protectedAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
@@ -297,7 +299,7 @@ struct DirectDraftPath {
 
         var mayTakeTheGUIPath: Bool {
             switch self {
-            case .notFullyReversed, .notWritten(.attachmentChanged), .notWritten(.cancelled): return false
+            case .notFullyReversed, .notWritten(.protectedAttachment), .notWritten(.attachmentChanged), .notWritten(.cancelled): return false
             default: return true
             }
         }
@@ -331,6 +333,8 @@ struct DirectDraftPath {
             switch self {
             case .notWritten(.cancelled):
                 return "create_draft did not create this draft: \(DirectDraftPath.Gate.cancelled.reason). Nothing was written, and no other path was tried."
+            case .notWritten(.protectedAttachment(let why)):
+                return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried."
             case .notWritten(.attachmentChanged(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried, because the "
                     + "path may name another file by now. Check the file and call again."
@@ -402,6 +406,10 @@ struct DirectDraftPath {
             do { richRendering = try DirectDraft.renderBody(body, format: format) }
             catch MailError.invalidParameter(let why) { renderFailure = why }
             catch { renderFailure = error.localizedDescription }
+        }
+        // #479: before anything else that could send the call to the GUI path.
+        if enabled, let paths = attachments, let why = AttachmentHomeRule.refusal(paths, allowed: MailController.attachmentAllowRoots) {
+            return .notAttempted(.protectedAttachment(why))
         }
         // #479: the files are checked here, before any gate, and read after the gates.
         var files: [IMAPMIMEDraftAttachment] = []

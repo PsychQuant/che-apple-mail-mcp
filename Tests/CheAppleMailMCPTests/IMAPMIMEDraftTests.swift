@@ -454,6 +454,8 @@ final class IMAPMIMEDraftTests: XCTestCase {
     // caches directory is neither, wherever the package is checked out.
     private func attachmentRoot() throws -> URL {
         let fm = FileManager.default
+        AttachmentHomeRule.homeOverride = "/no-home"   // these files stand in Library, which is refused (#479)
+        addTeardownBlock { AttachmentHomeRule.homeOverride = nil }
         let caches = try fm.url(for: .cachesDirectory, in: .userDomainMask,
                                 appropriateFor: nil, create: true)
         let root = caches.appendingPathComponent("che-apple-mail-mcp-MIME-test-\(UUID().uuidString)")

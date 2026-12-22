@@ -804,7 +804,7 @@ In this requirement, a statement that the call SHALL take the GUI path applies t
 Before writing anything, the system SHALL check eligibility. The call is ineligible, and SHALL take the GUI path, when any of the following holds. This list is closed; no other condition makes a call ineligible at this stage. The conditions SHALL be checked in this order, each across all entries it concerns, and the reason reported SHALL be that of the first condition that holds:
 
 1. `format` is `markdown` or `html` and the body cannot be rendered: a non-empty `html` body whose plain-text alternative is empty, or `markdown` that Foundation cannot parse or whose rendered HTML, before Mail's document shell is added, exceeds the IMAP draft body limit; and a `markdown` or `html` body whose UTF-8 length exceeds that limit, which SHALL be refused before the body is handed to any parser (#477). A `plain` body is always rendered.
-2. `attachments` holds a file that cannot be written directly, as the closed list of Requirement: Direct-write attachments states, or the body has no place for the references to the files. When the direct write finds that a file of an accepted list changed, or cannot read it in full, the call SHALL fail in every format and say so, and SHALL NOT take the GUI path: the path may name another file by then. It SHALL look for such a change when it reads the files, and once more before any call whose list it accepted goes on to the GUI path, also after a reversed write. The GUI path then checks and opens the paths itself, at its own time, as it did before #479; what Mail opens is not bound to the file the direct write checked.
+2. `attachments` holds a file that cannot be written directly, as the closed list of Requirement: Direct-write attachments states, or the body has no place for the references to the files. A file in the closed part of the home directory (condition 6 of that list) ends the call in every format, before any other condition is looked at, and the GUI path is not taken. When the direct write finds that a file of an accepted list changed, or cannot read it in full, the call SHALL fail in every format and say so, and SHALL NOT take the GUI path: the path may name another file by then. It SHALL look for such a change when it reads the files, and once more before any call whose list it accepted goes on to the GUI path, also after a reversed write. The GUI path then checks and opens the paths itself, at its own time, as it did before #479; what Mail opens is not bound to the file the direct write checked.
 3. `bcc` is non-empty. Mail's store keeps no Bcc recipient in its `recipients` table (no row of any type other than 0 and 1 was found when the store was read read-only on 2026-12-18, #476), so a Bcc recipient is not written directly.
 4. `to` is empty.
 5. A `to` or `cc` entry carries a display name that contains a control character (U+0000 to U+001F, or U+007F).
@@ -1446,6 +1446,24 @@ Whenever a `plain` call that is not a reply takes the GUI path after the direct 
 - **WHEN** `create_draft` runs
 - **THEN** the GUI path is not called, the result says the draft was created, and the saved `.emlx` holds `<strong>Hi</strong> there` and a `text/plain` part `Hi there`
 
+
+<!-- @trace
+source: idd-479-fix17
+updated: 2026-12-23
+code:
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftAttachment.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftAttachmentTests.swift
+  - CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - README.md
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftPath.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/AttachmentHomeRule.swift
+  - Sources/CheAppleMailMCP/Server.swift
+-->
+
 ---
 ### Requirement: Attachment paths must be regular files
 
@@ -1871,7 +1889,9 @@ The direct write of Requirement: Direct-write draft path SHALL write the files n
 3. It names a regular file on a volume of this computer, with its data downloaded, reached without a symbolic link, with one hard link.
 4. It is at most 10 MiB, and all files together are at most 15 MiB, before encoding.
 5. It passes the check that every composing tool applies to attachment paths (Requirement: Attachment paths must be regular files, with its refused and allowed directories).
-6. It does not stand in one of these directories of the user's `Library`, which macOS protects and this process may read: `Mail`, `Containers/com.apple.mail`, `Messages`, `Safari`, `Containers/com.apple.Safari`, `Application Support/AddressBook`, `Calendars`, `Group Containers/group.com.apple.calendar`.
+6. It is not in the closed part of the home directory: `Library`, and every entry whose name begins with a dot. Two places in `Library` are open: `Library/CloudStorage`, and iCloud Drive, `Library/Mobile Documents/com~apple~CloudDocs`. A directory that `MAIL_MCP_ATTACHMENT_ROOTS` names and that itself stands in the closed part is open too; one that only contains the closed part, such as the home directory, opens nothing there. These directories of `Library`, which macOS protects and this process may read, stay closed whatever is configured: `Mail`, `Containers/com.apple.mail`, `Messages`, `Safari`, `Containers/com.apple.Safari`, `Application Support/AddressBook`, `Calendars`, `Group Containers/group.com.apple.calendar`.
+
+Condition 6 SHALL be judged by the place a path leads to, as the system names it: every link is followed, the letter case is that on disk, and a name that does not exist counts as it is written. It SHALL be judged for every path before the other conditions and before the other conditions of Requirement: Direct-write draft path, and once more for the directory that was reached, when the file is examined, before it is opened and after its last octet. A path that fails it, or whose directories cannot be examined for it, SHALL end the call in every format: nothing is written, the GUI path is not taken, and the error SHALL give the number of the path and SHALL NOT name the file, say whether it exists, or name another way to create the draft. When the variable that enables the direct write is unset, the call is that of the GUI path, which this requirement does not change.
 
 The paths SHALL be checked on every call against the files as they are then. The reason SHALL name the condition that failed and, where one file failed it, the file by its name, or by its number in the list when the path itself cannot be used. Each path SHALL be followed from the root, one directory at a time and through no link, and each directory on the way, the root and the last one before the name included, SHALL be compared by identity with the directories of conditions 5 and 6; what is reported about a file SHALL come from a look inside the directory reached that way. This SHALL be done for every path before anything is reported about any of them. One finding SHALL be reported for the list, the first in this order, and within one kind the one of the first path:
 
@@ -1926,10 +1946,30 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **WHEN** a `plain` draft is created
 - **THEN** the tables and files are as before the call, the source file is unchanged, and the GUI path runs once
 
+#### Scenario: Files of the closed part of the home directory are not attached
+
+- **WHEN** a path of the list leads into the closed part of the home directory
+- **THEN** the call SHALL end without a draft on any path
+
+##### Example: files of the home directory
+- **GIVEN** a home directory with files in `Documents`, `Documents/.git`, `Library`, `Library/Preferences`, `Library/Messages`, `Library/CloudStorage/Dropbox/.x`, `Library/Mobile Documents/com~apple~CloudDocs/a`, `Library/Mobile Documents/iCloud~x/Documents` and `.config/x`, a file `.netrc`, a link in `Documents` to `.config` and one to a file in `Library/Preferences`
+- **WHEN** each file, each link, `.none/f.txt`, `Library/none.txt`, `Documents/../.netrc`, and on a volume that ignores letter case `LIBRARY/Preferences/f.txt` and `.CONFIG/x/f.txt`, is attached to a `plain` draft, a `plain` draft with a Bcc recipient, a `markdown` draft and an explicit IMAP draft
+- **THEN** the files in `Documents`, `Documents/.git`, `Library/CloudStorage` and iCloud Drive are attached; every other call fails with the number of the path and without its name, the timing code of the direct write is `not_attempted:attachments`, nothing is written, and the GUI path is not called
+
+##### Example: an allowed directory inside a closed one
+- **GIVEN** the same home directory and `MAIL_MCP_ATTACHMENT_ROOTS` set, in turn, to `.config`, `Library/Preferences`, `Library`, `Library/Messages`, the home directory and `.none`
+- **WHEN** files are checked
+- **THEN** `.config/x/f.txt` and `Library/Preferences/f.txt` are accepted when the directory named is `.config`, `Library/Preferences` or `Library` and holds them; `Library/Messages/f.txt` is refused under each; and with the home directory named, `Documents/f.txt` is accepted and `.netrc` and `Library/Preferences/f.txt` are refused
+
+##### Example: a directory that moves into a closed one
+- **GIVEN** a `plain` call with one accepted file whose directory belongs to the closed part once the file was read
+- **WHEN** the call goes on
+- **THEN** it fails and says that the file changed or became unreadable, nothing is written, and the GUI path is not called
+
 #### Scenario: A file that cannot be written directly makes the call ineligible
 
 - **WHEN** a file fails the closed list
-- **THEN** the direct write SHALL write nothing, and the reason SHALL be condition 2; a `plain` call that is not a reply then takes the GUI path, which checks the paths itself
+- **THEN** the direct write SHALL write nothing, and the reason SHALL be condition 2; a `plain` call that is not a reply then takes the GUI path, which checks the paths itself, except after condition 6
 
 ##### Example: files that are refused
 - **GIVEN** in turn: a relative path; a missing file; a directory; a symbolic link; a file with two hard links; a file of 10 MiB and one octet; two files of 8 MiB; a file under a refused directory, named with other letter case; a file over the size limit, a missing file and a directory, each under a refused directory; a missing file before one under a refused directory; a relative path before one under a refused directory; a name with a colon, and one with a line separator, under a refused directory; a missing file before a path written under a refused directory that is a link; a missing file before one on a network volume; a missing directory on a network volume; a path that ends in a slash after a refused directory written with two slashes; an existing and a missing file outside the allowed directories; a path through a link into a refused directory; a file on a network volume; and 51 paths
@@ -1995,3 +2035,20 @@ Until #480 records a live check, the `create_draft` tool description SHALL say t
 - **GIVEN** the `create_draft` tool in the server's tool list, and a draft created with two files of 6 and 256 octets
 - **WHEN** the description and the result are read
 - **THEN** the description names `#479`, `#480`, `10 MiB`, `15 MiB`, the strict form of HTML and each open check, and the result names 2 attachments and 262 octets
+
+<!-- @trace
+source: idd-479-fix17
+updated: 2026-12-23
+code:
+  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
+  - plugin/rules/compose-wrapper-free.md
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftAttachment.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftAttachmentTests.swift
+  - CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
+  - README.md
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftPath.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/AttachmentHomeRule.swift
+  - Sources/CheAppleMailMCP/Server.swift
+-->

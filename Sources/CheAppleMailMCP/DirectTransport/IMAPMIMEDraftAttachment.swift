@@ -30,6 +30,7 @@ struct IMAPMIMEDraftAttachment {
         guard paths.count <= countLimit else { throw refused("at most \(countLimit) attachments are allowed") }
         let roots = MailController.attachmentDenyRoots + directories
         let allowed = MailController.attachmentAllowRoots
+        if let why = AttachmentHomeRule.refusal(paths, allowed: allowed) { throw refused(why) }
         var budget = totalLimit
         func accept(_ look: Result<(name: String, info: stat), Finding>) throws {
             budget -= Int(try look.mapError { refused($0.reason) }.get().info.st_size)
@@ -81,7 +82,7 @@ struct IMAPMIMEDraftAttachment {
         }
         if let problem = directoryProblem(path, number: number) { return .failure(Finding(kind: .path, reason: problem)) }
         do {
-            return .success(try reach(path, number: number, refusing: roots, isLocal: isLocal) { directory, name, _ in
+            return .success(try reach(path, number: number, refusing: roots, allowed: allowed, isLocal: isLocal) { directory, name, _ in
                 // Before anything is looked up by an unusable name. An allowed directory can be spelled in another
                 // way (letter case, composed or not), as the shared check knows: ask the directory that was reached,
                 // not the path.
@@ -174,7 +175,7 @@ struct IMAPMIMEDraftAttachment {
     /// Follows the path from the root, one directory at a time and through no link, and hands `body` the last
     /// directory, the name in it, and the identities of the directories passed, the root included. A refused
     /// directory ends it, and so does a volume that is not local, once the directories that exist are passed.
-    private static func reach<T>(_ path: String, number: Int = 1, refusing roots: [String], isLocal: (Int32) -> Bool = { _ in true },
+    private static func reach<T>(_ path: String, number: Int = 1, refusing roots: [String], allowed: [String]?, isLocal: (Int32) -> Bool = { _ in true },
                                  _ body: (Int32, String, Set<Identity>) throws -> T) throws -> T {
         let unexaminable = Finding(kind: .directory, reason: "the directories of attachment \(number) could not be examined")
         let refusedNow = try refusedIdentities(roots)
@@ -211,6 +212,10 @@ struct IMAPMIMEDraftAttachment {
             try pass(directory)
         }
         guard isLocal(directory) else { throw foreign }
+        // By the place that was reached: the path may lead elsewhere than it did for the first look (#479).
+        guard AttachmentHomeRule.permits(name, in: directory, allowed: allowed) else {
+            throw Finding(kind: .directory, reason: "attachment \(number) stands in a protected part of the home directory")
+        }
         return try body(directory, name, passed)
     }
 
@@ -244,7 +249,7 @@ struct IMAPMIMEDraftAttachment {
     func read(isLocal: (Int32) -> Bool = Self.isOnLocalVolume, afterReading: () -> Void = {}) throws -> Data {
         do {
             try Task.checkCancellation()
-            return try Self.reach(path, refusing: refusedRoots, isLocal: localVolumesOnly ? isLocal : { _ in true }) { directory, leaf, passed in
+            return try Self.reach(path, refusing: refusedRoots, allowed: allowedRoots, isLocal: localVolumesOnly ? isLocal : { _ in true }) { directory, leaf, passed in
                 // Opening is not free of effects (a file provider may fetch the file), so a file that took the place
                 // of the checked one is refused first. One that takes it between this look and the open is opened,
                 // and refused below before any of it is read.
@@ -261,6 +266,7 @@ struct IMAPMIMEDraftAttachment {
                 try Task.checkCancellation()
                 // The file, its path and the directories on the way, as they are after the last octet.
                 guard fstat(fd, &info) == 0, matches(info), isUnchanged, isStillAllowed(leaf, in: directory),
+                      AttachmentHomeRule.permits(leaf, in: directory, allowed: allowedRoots),
                       try passed.isDisjoint(with: Self.refusedIdentities(refusedRoots).keys) else { throw changed }
                 return bytes
             }

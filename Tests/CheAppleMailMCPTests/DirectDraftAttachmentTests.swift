@@ -315,6 +315,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
         // The fixtures stand in the caches directory, whatever this computer allows.
         hostAllowRoots = getenv("MAIL_MCP_ATTACHMENT_ROOTS").map { String(cString: $0) }
         unsetenv("MAIL_MCP_ATTACHMENT_ROOTS")
+        AttachmentHomeRule.homeOverride = "/no-home"   // and that is in Library
         store = try FixtureDraftStore()
         originalOverride = EnvelopeIndexReader.mailStoragePathOverride
         EnvelopeIndexReader.mailStoragePathOverride = store.mailRoot.path
@@ -322,6 +323,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
 
     override func tearDown() {
         EnvelopeIndexReader.mailStoragePathOverride = originalOverride
+        AttachmentHomeRule.homeOverride = nil
         if let hostAllowRoots { setenv("MAIL_MCP_ATTACHMENT_ROOTS", hostAllowRoots, 1) }
         store?.remove()
         store = nil
@@ -458,6 +460,78 @@ final class DirectDraftAttachmentTests: XCTestCase {
         XCTAssertEqual(try snapshot(), before)
         XCTAssertEqual(store.emlxFiles(), files)
         XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: path)), allOctets)
+    }
+
+    /// A home directory with a file `f.txt` in each of these directories, and `.netrc`.
+    private func home() throws -> String {
+        let home = try directory().path
+        for name in ["Documents", "Documents/.git", "Library", "Library/Preferences", "Library/Messages", "Library/CloudStorage/Dropbox/.x",
+                     "Library/Mobile Documents/com~apple~CloudDocs/a", "Library/Mobile Documents/iCloud~x/Documents", ".config/x"] {
+            try FileManager.default.createDirectory(atPath: home + "/" + name, withIntermediateDirectories: true)
+            _ = try file(name + "/f.txt", Data("x".utf8), in: URL(fileURLWithPath: home))
+        }
+        _ = try file(".netrc", Data("x".utf8), in: URL(fileURLWithPath: home))
+        for (link, target) in [("Documents/dir", ".config"), ("Documents/file.txt", "Library/Preferences/f.txt"), ("Documents/gone", ".none/f.txt")] {
+            try FileManager.default.createSymbolicLink(atPath: home + "/" + link, withDestinationPath: home + "/" + target)
+        }
+        AttachmentHomeRule.homeOverride = home
+        return home
+    }
+
+    // spec-example: message-composition / files of the home directory
+    func testFilesOfTheHomeDirectory() async throws {
+        let home = try home(), why = "stands in the Library folder or in a hidden folder of the home directory"
+        for open in ["Documents/f.txt", "Documents/.git/f.txt", "Library/CloudStorage/Dropbox/.x/f.txt", "Library/Mobile Documents/com~apple~CloudDocs/a/f.txt"] {
+            let (_, refused, outcomes) = try await create([home + "/" + open])
+            XCTAssertNil(refused, open)
+            XCTAssertEqual(outcomes, ["created"], open)
+            let imap = await refusal([home + "/" + open])
+            XCTAssertNil(imap, open)
+        }
+        let before = try snapshot()
+        var closed = ["Library/f.txt", "Library/Preferences/f.txt", "Library/Messages/f.txt", "Library/Mobile Documents/iCloud~x/Documents/f.txt", ".config/x/f.txt",
+                      ".netrc", ".none/f.txt", "Library/none.txt", "Documents/dir/x/f.txt", "Documents/file.txt", "Documents/../.netrc"]
+        if FileManager.default.fileExists(atPath: home + "/LIBRARY") { closed += ["LIBRARY/Preferences/f.txt", ".CONFIG/x/f.txt"] }
+        for path in closed {
+            for (format, bcc) in [(BodyFormat.plain, nil), (.plain, ["b@example.invalid"]), (.markdown, nil)] as [(BodyFormat, [String]?)] {
+                let (_, refused, outcomes) = try await create([home + "/Documents/f.txt", home + "/" + path], format: format, mail: FakeDirectDraftMail { _ in XCTFail("no upload") },
+                                                              bcc: bcc, gui: { XCTFail("the GUI path would attach \(path)"); return "GUI" })
+                XCTAssertTrue(refused?.contains("attachment 2 \(why)") == true, "\(path): \(refused ?? "accepted")")
+                for told in ["imap", "GUI", "f.txt", "netrc", home] { XCTAssertFalse(refused?.contains(told) == true, "\(path): \(refused ?? "")") }
+                XCTAssertEqual(outcomes, ["not_attempted:attachments"], path)
+            }
+            let imap = await refusal([home + "/Documents/f.txt", home + "/" + path])
+            XCTAssertTrue(imap?.contains("attachment 2 \(why)") == true, "\(path): \(imap ?? "accepted")")
+        }
+        XCTAssertEqual(try snapshot(), before)
+    }
+
+    // spec-example: message-composition / an allowed directory inside a closed one
+    func testAnAllowedDirectoryInsideAClosedOne() async throws {
+        let home = try home()
+        for (root, path, isOpen) in [
+            (".config", ".config/x/f.txt", true), ("Library/Preferences", "Library/Preferences/f.txt", true), ("Library", "Library/Preferences/f.txt", true),
+            ("Library", "Library/Messages/f.txt", false), ("Library/Messages", "Library/Messages/f.txt", false), ("", "Library/Preferences/f.txt", false),
+            ("", ".netrc", false), ("", "Documents/f.txt", true), (".config", "Documents/f.txt", false), (".none", ".config/x/f.txt", false),
+        ] {
+            setenv("MAIL_MCP_ATTACHMENT_ROOTS", home + "/" + root, 1)
+            defer { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
+            let refused = await refusal([home + "/" + path])
+            XCTAssertEqual(refused == nil, isOpen, "\(root) and \(path): \(refused ?? "accepted")")
+        }
+    }
+
+    // spec-example: message-composition / a directory that moves into a closed one
+    func testADirectoryThatMovesIntoAClosedOne() async throws {
+        let home = try home(), before = try snapshot()
+        let (_, refused, outcomes) = try await create([home + "/Documents/.git/f.txt"], mail: FakeDirectDraftMail { _ in XCTFail("no upload") },
+                                                      gui: { XCTFail("no GUI path"); return "GUI" }) {
+            // The path stays what it was; the place it names is now another one.
+            $0.attachmentRead = { AttachmentHomeRule.homeOverride = home + "/Documents" }
+        }
+        XCTAssertTrue(refused?.contains("changed or became unreadable") == true, refused ?? "accepted")
+        XCTAssertEqual(outcomes, ["not_attempted:attachments"])
+        XCTAssertEqual(try snapshot(), before)
     }
 
     // spec-example: message-composition / files that are refused

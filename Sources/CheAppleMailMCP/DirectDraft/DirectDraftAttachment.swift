@@ -15,10 +15,11 @@ struct DirectDraftAttachment {
 
     /// Folders macOS protects and this process, with Full Disk Access, could read. The direct write
     /// refuses them on top of the shared list, which other tools use and which stays as it is.
-    static let refusedDirectories = [
+    static let refusedLibraryDirectories = [
         "Mail", "Containers/com.apple.mail", "Messages", "Safari", "Containers/com.apple.Safari", "Application Support/AddressBook", "Calendars",
         "Group Containers/group.com.apple.calendar",
-    ].map { "\(NSHomeDirectory())/Library/\($0)" }
+    ]
+    static let refusedDirectories = refusedLibraryDirectories.map { "\(NSHomeDirectory())/Library/\($0)" }
 
     // MARK: - The part
 
