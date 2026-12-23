@@ -103,7 +103,7 @@ code:
 ---
 ### Requirement: Validate attachments before direct append
 
-The new draft route SHALL apply existing outbound file restrictions before accessing attachment bytes and SHALL enforce regular files, bounded sizes and safe MIME filenames. Invalid data SHALL stop before connecting. The server SHALL issue at most one APPEND, retain the existing outcome semantics and return the generated Message-ID. It SHALL leave `append_draft` and the separate `send_draft` protections intact.
+The new draft route SHALL apply existing outbound file restrictions before accessing attachment bytes and SHALL enforce regular files, bounded sizes and safe MIME filenames. A path that leads into the closed part of the home directory, as condition 6 of Requirement: Direct-write attachments (`message-composition`) defines it, SHALL be refused by its number, before anything else is said about any path. Invalid data SHALL stop before connecting. The server SHALL issue at most one APPEND, retain the existing outcome semantics and return the generated Message-ID. It SHALL leave `append_draft` and the separate `send_draft` protections intact.
 
 #### Scenario: A draft has an attachment
 
@@ -117,82 +117,22 @@ The new draft route SHALL apply existing outbound file restrictions before acces
 - **WHEN** a draft with an HTML alternative includes both attachments
 - **THEN** the decoded parts retain both filenames and preserve the 256 bytes and the empty file
 
+
 <!-- @trace
-source: extend-path0-and-verified-imap
-updated: 2026-12-14
+source: idd-479-fix17
+updated: 2026-12-23
 code:
-  - Sources/MailSQLite/FDACheckReport.swift
-  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
-  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
-  - plugin/rules/compose-signature.md
-  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
-  - plugin/CLAUDE.md
-  - Sources/MailSQLite/SmartMailboxModel.swift
-  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
-  - Sources/MailSQLite/LocalMailFile.swift
-  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
-  - Sources/MailSQLite/SmartMailboxQuery.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
-  - plugin/CHANGELOG.md
-  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
-  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
-  - mcpb/PRIVACY.md
-  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
-  - Sources/CheAppleMailMCP/main.swift
-  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
-  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
-  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
-  - docs/path0-write-evidence.md
-  - Sources/MailSQLite/IndexReaderProvider.swift
-  - plugin/rules/compose-wrapper-free.md
-  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
-  - Sources/MailSQLite/SmartMailboxStore.swift
   - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
-  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
-  - Experiments/Path0Flags/verify.py
-  - Sources/CheAppleMailMCP/LocalMailReaders.swift
-  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
-  - Sources/MailSQLite/SmartMailboxIndex.swift
-  - Sources/CheAppleMailMCP/LocalAddressParser.swift
-  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
-  - PRIVACY.md
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
-  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
-  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
-  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
-  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
-  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
-  - server.json
-  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
-  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
-  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
-  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
-  - Sources/CheAppleMailMCP/Server.swift
-  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
-  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
-  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
-  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
-  - Tests/MailSQLiteTests/FDACheckReportTests.swift
-  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
-  - Sources/MailSQLite/LocalIMAPIdentity.swift
-  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
-  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
-  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
-  - mcpb/manifest.json
+  - plugin/rules/compose-wrapper-free.md
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftAttachment.swift
+  - Tests/CheAppleMailMCPTests/DirectDraftAttachmentTests.swift
   - CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
   - README.md
-  - README_zh-TW.md
-  - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
-  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
-  - Sources/CheAppleMailMCP/ToolAccess.swift
-  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
-  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
-  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
-  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
-  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
-  - Sources/MailSQLite/EnvelopeIndexReader.swift
+  - Sources/CheAppleMailMCP/DirectDraft/DirectDraftPath.swift
+  - plugin/CHANGELOG.md
+  - Sources/CheAppleMailMCP/DirectTransport/AttachmentHomeRule.swift
+  - Sources/CheAppleMailMCP/Server.swift
 -->
 
 ---

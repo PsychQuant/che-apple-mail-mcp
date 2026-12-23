@@ -112,6 +112,15 @@ without breaking common attachment workflows from `~/Documents/`,
 
 ### 4. Optional allow-list (opt-in via env var)
 
+`create_draft` with `transport: "imap"`, and with the opt-in direct write
+(`CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`), refuses more (#479): everything in
+`~/Library` and every hidden file and folder of the home directory, except
+`~/Library/CloudStorage` and the iCloud Drive folder. Each path is judged by
+where it leads, as the kernel names that place, and a refusal ends the call. The
+variable below can open a folder there by naming it, but not the folders of Mail,
+Messages, Safari, Contacts and Calendar. The other tools, and `create_draft`
+without the direct write, keep the list above (#857).
+
 If `MAIL_MCP_ATTACHMENT_ROOTS` is set in the server's environment (colon-
 separated list of paths; leading `~` expanded), attachments must additionally
 resolve under one of these roots. Example for a security-conscious deployment:
@@ -120,7 +129,8 @@ resolve under one of these roots. Example for a security-conscious deployment:
 MAIL_MCP_ATTACHMENT_ROOTS=~/Documents/letters:~/Downloads/safe-attach
 ```
 
-When unset (default), only the deny-list applies.
+When unset (default), only the deny-list applies, and for the two ways of
+`create_draft` named above the closed part of the home directory.
 
 ### 5. Regular files only
 

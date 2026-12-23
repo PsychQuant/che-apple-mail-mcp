@@ -88,7 +88,7 @@ When `create_draft` attempts the direct-write path with timing enabled, the syst
 
 With timing enabled, the upload-request script SHALL itself log these marks, which the system SHALL record with `source` `script` and `path` `direct` in the same segment, in this order: `trigger_script_start` (the script began running inside Mail), `trigger_listed` (Mail listed the new draft), `trigger_unread` (the draft's read status was set to unread), `trigger_read` (the draft's read status was set back to read). A script mark whose step does not complete SHALL produce no row. The system SHALL move these marks out of the process-wide capture buffer into the direct segment as soon as the upload request returns or fails, before recording `trigger_sent` or reversing the write, and SHALL leave marks with other labels in that buffer. Script marks reach the buffer only when the transport reads the script's stderr: when the request times out or its output pipes do not close, no script mark is captured and none of them produces a row. Within one server process, a mark logged by one call MAY be taken by another call that runs osascript at the same time; the shared buffer is not partitioned by caller. The only line the marks add between the two read-status changes SHALL be the `trigger_unread` mark; no `delay` and no control flow SHALL be added there. With timing disabled, the upload-request script SHALL be byte-for-byte identical to the script generated without timing support.
 
-The `outcome` of every direct-write row SHALL be one of the following values. This list is closed:
+The `outcome` of every direct-write row SHALL be one of the following values. It says how the direct attempt itself ended; a `plain` call that then does not take the GUI path because an attachment changed (#479) keeps the value. This list is closed:
 
 - `created` — the draft was written and Mail has it: the upload was confirmed, or the upload request failed but reversing the write showed that Mail had already uploaded the draft.
 - `created:upload_pending` — the draft was written and is in Mail's Drafts, but its upload was not confirmed: the request succeeded and the wait ran out, or the request failed and the write could not be reversed.
@@ -138,6 +138,8 @@ The codes `bcc` and `displayNameControlCharacter` replaced `ccOrBcc` and `displa
 - **GIVEN** a direct write that fails after placing its `.emlx` file, in a directory that then cannot be changed
 - **WHEN** the attempt ends
 - **THEN** every `direct` row of the call has the outcome `write_not_reversed`
+
+No executable check: the sentence on a changed attachment states that the recorded value stays what the examples above check; nothing new is recorded.
 
 ---
 ### Requirement: One run per create_draft call

@@ -223,25 +223,24 @@ enum DirectDraftReply {
         text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
     }
 
-    /// The caller's body with the quote after and outside it, in the markup Mail was observed to
-    /// use. `plain` keeps its empty plain part (#472). Throws `Unusable` for an HTML body outside
-    /// the form `StrictHTMLBody` reads.
-    static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
-        guard let end = StrictHTMLBody.placeAfterBody(rendered.html) else {
-            throw Unusable(reason: "the quote can be added only to HTML in a strict form: common mail elements, each closed by its "
-                + "own end tag in order, without scripts, forms, svg or unusual comments and attributes; correct the body, or pass include_original: false")
-        }
-        let lines = lineEnds(quote.text).components(separatedBy: "\n")
-        let markup = "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
+    /// The quote in the markup Mail was observed to use.
+    static func markup(_ quote: Quote) -> String {
+        let lines = lineEnds(quote.text).components(separatedBy: "\n").map(DirectDraft.escapeHTML)
+        return "<br id=\"lineBreakAtBeginningOfMessage\"><div class=\"AppleOriginalContents\" style=\"direction: ltr;\"><br>"
             + "<blockquote type=\"cite\"><div>\(DirectDraft.escapeHTML(quote.attribution))</div><br class=\"Apple-interchange-newline\">"
             // pre-wrap keeps the spaces; a line break is the <br> alone, or it would show twice.
-            + "<div style=\"white-space: pre-wrap;\">\(lines.map(DirectDraft.escapeHTML).joined(separator: "<br>"))</div></blockquote></div><br>"
-        var html = rendered.html
-        html.insert(contentsOf: end == html.endIndex ? markup : markup + "\n", at: end)
-        guard format != .plain else { return DirectDraft.RenderedBody(plain: rendered.plain, html: html) }
-        let quoted = lines.map { $0.isEmpty ? ">" : "> \($0)" }
-        return DirectDraft.RenderedBody(
-            plain: ([rendered.plain, "", quote.attribution] + quoted).joined(separator: "\n"), html: html)
+            + "<div style=\"white-space: pre-wrap;\">\(lines.joined(separator: "<br>"))</div></blockquote></div><br>"
+    }
+
+    /// The plain part of a rich reply: the body, the attribution line, and the quoted lines.
+    static func plainText(_ body: String, then quote: Quote) -> String {
+        let quoted = lineEnds(quote.text).components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> \($0)" }
+        return ([body, "", quote.attribution] + quoted).joined(separator: "\n")
+    }
+
+    /// The caller's body with the quote after and outside it. `plain` keeps its empty plain part (#472).
+    static func addQuote(_ quote: Quote, to rendered: DirectDraft.RenderedBody, format: BodyFormat) throws -> DirectDraft.RenderedBody {
+        try DirectDraftAttachment.addReferences(to: rendered, files: [], quote: quote, format: format)
     }
 
     // MARK: - The original
