@@ -55,7 +55,9 @@ enum IMAPMIMEDraftTool {
             throw MailError.invalidParameter("IMAP create_draft accepts at most 50 attachments")
         }
         let paths = try AppendDraftTool.strings(arguments, "attachments")
-        let files = try await IMAPMIMEDraftAttachment.validate(paths)
+        let files: [IMAPMIMEDraftAttachment]
+        do { files = try await IMAPMIMEDraftAttachment.validate(paths) }
+        catch let refusal as AttachmentHomeRule.Refusal { throw MailError.invalidParameter(refusal.reason) }
         // After the sender and the attachments, before the credential and any
         // connection: an HTML body whose text is all hidden has no plain-text
         // alternative (#785).

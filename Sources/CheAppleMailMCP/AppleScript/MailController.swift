@@ -1653,6 +1653,66 @@ actor MailController {
         case unverifiable(prefix: String, reason: String)
     }
 
+    /// The names between the slashes, as the kernel reads a path: more than one slash counts as one. Split on
+    /// bytes, because a slash and a combining mark after it are one Character.
+    /// With a limit, only the first `limit` names are made.
+    static func components(_ path: String, limit: Int = .max) -> [String] {
+        path.utf8.split(separator: 47, maxSplits: limit).prefix(limit).map { String(decoding: $0, as: UTF8.self) }
+    }
+
+    /// Whether an absolute path is the directory or stands under it, name by name. Names are compared as
+    /// Strings, so a composed and a decomposed spelling are one name.
+    static func path(_ path: String, isUnder root: String) -> Bool {
+        guard path.utf8.first == 47, root.utf8.first == 47 else { return false }
+        let names = components(root)
+        return components(path, limit: names.count).starts(with: names)
+    }
+
+    /// Whether a path stands in one of the allowed directories. Some volumes keep a composed and a decomposed
+    /// name apart, so where the names agree only as Strings, the two must be one directory (#479).
+    static func isAllowed(_ path: String, by roots: [String], identity: (String) -> FileIdentity? = directoryIdentity) -> Bool {
+        roots.contains { root in
+            guard Self.path(path, isUnder: root) else { return false }
+            let names = components(root), given = components(path, limit: names.count)
+            if zip(names, given).allSatisfy({ $0.utf8.elementsEqual($1.utf8) }) { return true }
+            guard let wanted = identity(root), let found = identity("/" + given.joined(separator: "/")) else { return false }
+            return wanted == found
+        }
+    }
+
+    static func directoryIdentity(_ path: String) -> FileIdentity? {
+        var info = stat()
+        guard stat(path, &info) == 0 else { return nil }
+        return FileIdentity(device: Int64(info.st_dev), inode: UInt64(info.st_ino))
+    }
+
+    /// Allow-list: env var split on ":" (Unix convention); leading "~" expanded to NSHomeDirectory().
+    /// nil if the env var is unset: no allow-list restriction (only the deny-list applies).
+    static var attachmentAllowRoots: [String]? {
+        let home = NSHomeDirectory()
+        return ProcessInfo.processInfo.environment["MAIL_MCP_ATTACHMENT_ROOTS"].map { raw in
+            raw.split(separator: ":", omittingEmptySubsequences: true)
+                .map { String($0) }
+                .map { p in p.hasPrefix("~") ? "\(home)\(p.dropFirst())" : p }
+        }
+    }
+
+    /// The directories no composing tool attaches a file from (#38).
+    static var attachmentDenyRoots: [String] {
+        let home = NSHomeDirectory()
+        return [
+            "\(home)/.ssh",
+            "\(home)/Library/Keychains",
+            "\(home)/Library/Application Support/com.apple.TCC",
+            "\(home)/Library/Cookies",
+            "\(home)/Library/Application Support/Google/Chrome",
+            "\(home)/Library/Application Support/Safari",
+            "/etc",
+            "/var",
+            "/private",
+        ]
+    }
+
     /// The identity of each deny root that exists (`stat` follows a link such as `/var`, so the identity is the
     /// directory's). A root that does not exist has nothing to protect and is skipped. A root that exists but
     /// cannot be examined is returned with a nil identity, so that the verdict fails closed.
@@ -1747,29 +1807,9 @@ actor MailController {
             )
         }
 
-        let home = NSHomeDirectory()
-        let denyList: [String] = denyRoots ?? [
-            "\(home)/.ssh",
-            "\(home)/Library/Keychains",
-            "\(home)/Library/Application Support/com.apple.TCC",
-            "\(home)/Library/Cookies",
-            "\(home)/Library/Application Support/Google/Chrome",
-            "\(home)/Library/Application Support/Safari",
-            "/etc",
-            "/var",
-            "/private",
-        ]
+        let denyList = denyRoots ?? Self.attachmentDenyRoots
 
-        // Allow-list: env var split on ":" (Unix convention); leading "~"
-        // expanded to NSHomeDirectory(). nil if env var unset → no allow-list
-        // restriction (only deny-list applies).
-        let allowList: [String]? = ProcessInfo.processInfo
-            .environment["MAIL_MCP_ATTACHMENT_ROOTS"]
-            .map { raw in
-                raw.split(separator: ":", omittingEmptySubsequences: true)
-                    .map { String($0) }
-                    .map { p in p.hasPrefix("~") ? "\(home)\(p.dropFirst())" : p }
-            }
+        let allowList = Self.attachmentAllowRoots
 
         // #671: the identity (device and inode) of every deny-list root that exists, read once per call.
         let denyIdentities = Self.denyRootIdentities(denyList)
@@ -1832,10 +1872,7 @@ actor MailController {
             }
 
             if let allowList = allowList {
-                let isAllowed = allowList.contains { allowed in
-                    resolved == allowed || resolved.hasPrefix("\(allowed)/")
-                }
-                if !isAllowed {
+                if !Self.isAllowed(resolved, by: allowList) {
                     failures.append("'\(path)' rejected: outside MAIL_MCP_ATTACHMENT_ROOTS allow-list")
                     continue
                 }

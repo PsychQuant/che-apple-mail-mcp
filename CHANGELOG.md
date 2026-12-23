@@ -33,6 +33,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   store (#480); the rows for a reply inside a longer thread and the look of the
   draft in Mail's conversation view were not observed.
 
+- Attachments on the opt-in direct write of `create_draft`
+  ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)). A file
+  whose name is not ASCII, which the GUI path refuses, can be attached. The
+  files go into the message file in the layout Mail was observed to write, are
+  checked and read by the code of `transport: "imap"` with its limits (50 files,
+  10 MiB each, 15 MiB together), and go with plain, Markdown and HTML bodies and
+  with replies. Not yet run against a real Mail store (#480); Mail's own copy of each
+  file is not written.
+
 ### Changed
 
 - The HTML of plain and Markdown drafts escapes `<`, `>` and `&`, and a `"` in a
@@ -40,7 +49,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stands next to a combining scalar, which was left unescaped before
   ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)).
 
+- `create_draft` attaches no file from `~/Library` or from a hidden file or
+  folder of the home directory, on the direct write and with
+  `transport: "imap"`, which accepted most of them before. `Library/CloudStorage`
+  and the iCloud Drive folder stay open, and `MAIL_MCP_ATTACHMENT_ROOTS` can open a folder
+  there by naming it, except those of Mail, Messages, Safari, Contacts and
+  Calendar. Links are followed to where they lead. Such a call ends with an
+  error; it does not go on to Mail's editor. Without the direct write, the Mail
+  path of `create_draft` keeps its shorter list
+  ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)).
+
 ### Fixed
+
+- `MAIL_MCP_ATTACHMENT_ROOTS` is compared name by name. A directory written as `/`
+  or with extra slashes now allows the files under it, and an allowed directory
+  also allows a file whose name starts with a combining mark; this check refused
+  them. It is the same check for every tool that takes attachments; the other
+  limits of a tool stay (the GUI path takes ASCII paths only)
+  ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)).
 
 - A direct write that fails and cannot be fully undone (its message file is still
   there, or the rollback failed) is no longer reported as rolled back. No other
