@@ -4,21 +4,26 @@ import MailSQLite
 
 /// At start-up, use this binary's own grants when that adds a permission and loses none (#772).
 ///
-/// macOS judges Full Disk Access and Accessibility for the responsible process, which depends on how the
-/// session was started. The server can make itself that process by replacing its image with itself,
+/// macOS judges Full Disk Access, Accessibility and Automation for the responsible process, which depends
+/// on how the session was started. The server can make itself that process by replacing its image with itself,
 /// disclaimed, as che-ical-mcp does (PsychQuant/che-ical-mcp#343). One grant on this binary then serves
 /// every app that starts it.
 ///
 /// The rule differs from che-ical-mcp's, which switches whenever the host lacks a grant. Here a host can
 /// have Full Disk Access while this binary has only Accessibility, and switching would stop every local
-/// read. So the binary's own grants are read first, in a disclaimed child, and compared.
+/// read. So both sets are read first, each by a child with a time limit, and compared. Automation for
+/// System Events, which the GUI compose paths also need, is not compared: it can be read only while
+/// System Events runs.
 ///
 /// Fail-open throughout: anything that cannot be read or done leaves the server running as it was.
+///
+/// Security: this gives a launcher nothing new. Any process that can start this binary can start it
+/// disclaimed itself, so a grant on the binary is usable by every program running as the user.
 enum OwnGrants {
 
     /// `auto` (default), `always` or `never`.
     static let settingKey = "CHE_MAIL_OWN_GRANTS"
-    /// Set for the replaced image and the probe child; it stops a second switch.
+    /// Set for the replaced image only; it stops a second switch.
     static let sentinelKey = "CHE_MAIL_OWN_GRANTS_SWITCHED"
 
     enum Setting: Equatable {
@@ -39,7 +44,8 @@ enum OwnGrants {
     typealias Grant = PermissionReport.Grant
     typealias State = PermissionReport.GrantState
 
-    /// The three states as one process sees them.
+    /// The three states as one process sees them. Automation that macOS would still ask about counts as
+    /// not granted, so "cannot tell" there means Mail was closed or the answer was not a known one.
     struct Snapshot: Equatable {
         var fullDiskAccess: State
         var automation: State
@@ -56,34 +62,51 @@ enum OwnGrants {
         static func live() -> Snapshot {
             let report = PermissionReport.live()
             return Snapshot(fullDiskAccess: report.state(.fullDiskAccess),
-                            automation: report.state(.automation),
+                            automation: automationState(report.automation),
                             accessibility: report.state(.accessibility))
         }
 
-        // The line the probe child prints. A changed set of fields needs a new number.
+        static func automationState(_ state: AutomationStatus.State) -> State {
+            state == .notDetermined ? .notGranted : PermissionReport.state(of: state)
+        }
+
+    }
+
+    /// What a probe child prints: its three states, and whether it was its own responsible process. The
+    /// second part shows that the disclaim took effect, or that the host's grants are the ones read.
+    struct Reading: Equatable {
+        var snapshot: Snapshot
+        var isSelfResponsible: Bool
+
+        // A changed set of fields needs a new number.
         private static let prefix = "own-grants/1"
         private static let words: [(State, String)] = [
             (.granted, "granted"), (.notGranted, "not-granted"), (.cannotTell, "cannot-tell"),
         ]
 
         var line: String {
-            ([Self.prefix] + Grant.allCases.map { grant in
-                Self.words.first { $0.0 == self[grant] }!.1
+            ([Self.prefix, isSelfResponsible ? "self" : "host"] + Grant.allCases.map { grant in
+                Self.words.first { $0.0 == snapshot[grant] }!.1
             }).joined(separator: " ")
         }
 
-        init(fullDiskAccess: State, automation: State, accessibility: State) {
-            self.fullDiskAccess = fullDiskAccess
-            self.automation = automation
-            self.accessibility = accessibility
+        init(snapshot: Snapshot, isSelfResponsible: Bool) {
+            self.snapshot = snapshot
+            self.isSelfResponsible = isSelfResponsible
         }
 
         init?(line: String) {
             let parts = line.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: " ")
-            guard parts.count == 4, parts[0] == Self.prefix else { return nil }
-            let states = parts.dropFirst().compactMap { word in Self.words.first { $0.1 == word }?.0 }
+            guard parts.count == 5, parts[0] == Self.prefix, ["self", "host"].contains(parts[1]) else { return nil }
+            let states = parts.dropFirst(2).compactMap { word in Self.words.first { $0.1 == word }?.0 }
             guard states.count == 3 else { return nil }
-            self.init(fullDiskAccess: states[0], automation: states[1], accessibility: states[2])
+            snapshot = Snapshot(fullDiskAccess: states[0], automation: states[1], accessibility: states[2])
+            isSelfResponsible = parts[1] == "self"
+        }
+
+        static func live() -> Reading? {
+            guard let responsible = ResponsibleProcess.current() else { return nil }
+            return Reading(snapshot: .live(), isSelfResponsible: responsible.isSelf)
         }
     }
 
@@ -95,16 +118,20 @@ enum OwnGrants {
         case responsibleProcessUnknown
         case alreadyResponsible
         case hostHasEveryGrant
-        case ownGrantsUnreadable
+        case grantsUnreadable
         case nothingToGain
         /// This binary has something the host lacks, but switching would lose these.
         case wouldLose([Grant])
+        /// This binary has something the host lacks, but Mail is closed, so nobody can say whether
+        /// switching would lose Automation.
+        case automationUnknown
     }
 
     /// Why it switches. Closed set.
     enum SwitchReason: Equatable {
         case gains([Grant])
-        case setupWindow
+        /// The mode is about this binary's own grants (`--setup`, `--check-installs`).
+        case modeShowsOwnGrants
         case requested
     }
 
@@ -122,49 +149,65 @@ enum OwnGrants {
         }
     }
 
-    /// `host` and `own` are called only when the decision depends on them: `own` starts a process.
+    /// `host` and `own` are called only when the decision depends on them: each starts a process.
     static func decide(mode: RunMode, setting: Setting, switched: Bool, responsible: ResponsibleProcess?,
-                       host: () -> Snapshot, own: () -> Snapshot?) -> Decision {
+                       host: () -> Snapshot?, own: () -> Snapshot?) -> Decision {
         guard readsGrants(mode) else { return .stay(.modeReadsNoGrants) }
         if switched { return .stay(.alreadySwitched) }
         if setting == .never { return .stay(.turnedOff) }
         guard let responsible else { return .stay(.responsibleProcessUnknown) }
         if responsible.isSelf { return .stay(.alreadyResponsible) }
         if setting == .always { return .switchToOwn(.requested) }
-        // The window exists to set up this binary's grants, so it has to show those.
-        if mode == .setup { return .switchToOwn(.setupWindow) }
+        if mode == .setup || mode == .checkInstalls { return .switchToOwn(.modeShowsOwnGrants) }
 
-        let hostStates = host()
+        guard let hostStates = host() else { return .stay(.grantsUnreadable) }
         if Grant.allCases.allSatisfy({ hostStates[$0] == .granted }) { return .stay(.hostHasEveryGrant) }
-        guard let ownStates = own() else { return .stay(.ownGrantsUnreadable) }
+        guard let ownStates = own() else { return .stay(.grantsUnreadable) }
         let gains = Grant.allCases.filter { ownStates[$0] == .granted && hostStates[$0] != .granted }
         if gains.isEmpty { return .stay(.nothingToGain) }
-        // "Cannot tell" counts as a loss: a permission that works is not traded for an unknown one.
+        // A permission that works is not traded for one that is missing or unknown.
         let losses = Grant.allCases.filter { hostStates[$0] == .granted && ownStates[$0] != .granted }
-        return losses.isEmpty ? .switchToOwn(.gains(gains)) : .stay(.wouldLose(losses))
+        if !losses.isEmpty { return .stay(.wouldLose(losses)) }
+        if hostStates.automation == .cannotTell, ownStates.automation != .granted { return .stay(.automationUnknown) }
+        return .switchToOwn(.gains(gains))
     }
 
     /// The stderr line for a decision, or nil when there is nothing a reader would act on.
     static func note(_ decision: Decision, responsible: ResponsibleProcess?) -> String? {
         func names(_ grants: [Grant]) -> String { grants.map(\.name).joined(separator: " and ") }
-        let host = responsible?.path ?? "the app that started this server"
+        let host = responsible.map { DisplayText.escaped($0.path) } ?? "the app that started this server"
+        let binary = DisplayText.escaped(FullDiskAccessHelp.binaryPath())
         switch decision {
         case .switchToOwn(.gains(let grants)):
             return "own grants: \(host) has no \(names(grants)) and this binary does, so macOS is asked to "
                 + "check this binary instead (\(settingKey)=never turns this off; #772)"
         case .switchToOwn(.requested):
             return "own grants: macOS is asked to check this binary (\(settingKey)=always; #772)"
-        case .switchToOwn(.setupWindow):
-            return "own grants: the setup window shows this binary's own grants (#772)"
         case .stay(.wouldLose(let grants)):
-            return "own grants: kept the grants of \(host), because this binary has no \(names(grants)). "
-                + "Grant that to \(FullDiskAccessHelp.binaryPath()) to use this binary's own grants (#772)"
-        case .stay:
+            // The Automation list has no "+": an entry appears only after the binary itself asks.
+            let listed = grants.filter { $0 != .automation }
+            var steps: [String] = []
+            if !listed.isEmpty { steps.append("add \(binary) under \(names(listed)) in System Settings") }
+            if grants.contains(.automation) { steps.append("run \(binary) --setup and click Check next to Automation") }
+            return "own grants: this server kept the grants of \(host), because its own lack \(names(grants)). "
+                + "To use its own, \(steps.joined(separator: ", and ")), then reconnect the server (#772)"
+        case .stay(.automationUnknown):
+            return "own grants: this server kept the grants of \(host), because Mail was closed and its own "
+                + "Automation permission could not be read. Open Mail, then reconnect the server (#772)"
+        case .stay, .switchToOwn(.modeShowsOwnGrants):
             return nil
         }
     }
 
     // MARK: start-up
+
+    /// The note of this start, for the check tools: a client seldom shows a server's stderr.
+    nonisolated(unsafe) private(set) static var startUpNote: String?
+
+    /// `text`, followed by why the server did not use its own grants, when it did not.
+    static func withStartUpNote(_ text: String) -> String {
+        startUpNote.map { text + "\n\n" + $0 } ?? text
+    }
 
     /// Called once, before the launch mode is dispatched. Returns when the server is to go on as it is.
     static func applyAtStartUp(mode: RunMode) {
@@ -172,15 +215,26 @@ enum OwnGrants {
         let switched = !(environment[sentinelKey] ?? "").isEmpty
         // Read, then removed, so no process this server starts inherits it.
         unsetenv(sentinelKey)
-        let setting = Setting(environment[settingKey])
-        if setting == .unrecognized, !switched, readsGrants(mode) {
-            Diagnostics.emit("\(settingKey) is neither auto, always nor never; using auto\n")
+        guard readsGrants(mode) else { return }
+        let responsible = ResponsibleProcess.current()
+        if switched {
+            // The sentinel is an ordinary variable, so it is not proof that a switch happened.
+            if let responsible, !responsible.isSelf {
+                Diagnostics.emit("own grants: \(sentinelKey) is set, but macOS still checks "
+                    + "\(DisplayText.escaped(responsible.path)); going on with its grants (#772)\n")
+            }
+            return
         }
-        let responsible = readsGrants(mode) ? ResponsibleProcess.current() : nil
-        let decision = decide(mode: mode, setting: setting, switched: switched, responsible: responsible,
-                              host: Snapshot.live, own: { probeOwn() })
-        if let note = note(decision, responsible: responsible) { Diagnostics.emit(note + "\n") }
-        guard case .switchToOwn = decision else { return }
+        let setting = Setting(environment[settingKey])
+        if setting == .unrecognized { Diagnostics.emit("\(settingKey) is neither auto, always nor never; using auto\n") }
+        // `--check-fda --quiet` is run by the plugin's hook, which waits two seconds.
+        let limit = mode == .checkFDAQuiet ? 0.7 : probeTimeout
+        let decision = decide(mode: mode, setting: setting, switched: false, responsible: responsible,
+                              host: { readGrants(disclaimed: false, timeout: limit) },
+                              own: { readGrants(disclaimed: true, timeout: limit) })
+        let note = Self.note(decision, responsible: responsible)
+        if let note { Diagnostics.emit(note + "\n") }
+        guard case .switchToOwn = decision else { startUpNote = note; return }
         let failure = replaceImage()
         Diagnostics.emit("own grants: could not switch (\(failure)); running as before\n")
     }
@@ -190,8 +244,9 @@ enum OwnGrants {
     private typealias SetDisclaim =
         @convention(c) (UnsafeMutablePointer<posix_spawnattr_t?>, Int32) -> Int32
 
-    /// Private libSystem API, the call Claude Desktop's own launcher makes; looked up, never linked.
-    private static func disclaim(_ attributes: inout posix_spawnattr_t?) -> Bool {
+    /// Makes the spawned process its own responsible process. Private libSystem API, the call Claude
+    /// Desktop's own launcher makes; looked up, never linked.
+    static func disclaim(_ attributes: inout posix_spawnattr_t?) -> Bool {
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2),
                                  "responsibility_spawnattrs_setdisclaim") else { return false }
         return unsafeBitCast(symbol, to: SetDisclaim.self)(&attributes, 1) == 0
@@ -223,11 +278,18 @@ enum OwnGrants {
 
     static let probeTimeout: TimeInterval = 3
 
-    /// This binary's own grants, read by a disclaimed child that prints one line. nil when that fails for
-    /// any reason or takes longer than `timeout`.
-    static func probeOwn(path: String? = ResponsibleProcess.executablePath(of: getpid()),
-                         arguments: [String] = [RunMode.ownGrantsFlag],
-                         timeout: TimeInterval = probeTimeout) -> Snapshot? {
+    /// The grants of this binary itself (`disclaimed`) or of the process responsible for this one, read by
+    /// a child so that a permission service that does not answer cannot stop the server from starting.
+    /// nil when the reading fails, takes too long, or was made for the other of the two.
+    private static func readGrants(disclaimed: Bool, timeout: TimeInterval) -> Snapshot? {
+        guard let reading = probe(disclaimed: disclaimed, timeout: timeout),
+              reading.isSelfResponsible == disclaimed else { return nil }
+        return reading.snapshot
+    }
+
+    static func probe(path: String? = ResponsibleProcess.executablePath(of: getpid()),
+                      arguments: [String] = [RunMode.ownGrantsFlag],
+                      disclaimed: Bool, timeout: TimeInterval) -> Reading? {
         guard let path else { return nil }
         var descriptors: [Int32] = [-1, -1]
         guard pipe(&descriptors) == 0 else { return nil }
@@ -241,7 +303,7 @@ enum OwnGrants {
         defer { posix_spawn_file_actions_destroy(&actions) }
         // Only the three descriptors named here reach the child: it must not hold the MCP pipes.
         guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
-              disclaim(&attributes),
+              !disclaimed || disclaim(&attributes),
               posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0,
               posix_spawn_file_actions_adddup2(&actions, descriptors[1], STDOUT_FILENO) == 0,
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0
@@ -273,8 +335,19 @@ enum OwnGrants {
         }
         // Closing its output does not mean it exited, so it is always killed before it is reaped.
         kill(child, SIGKILL)
-        var exitStatus: Int32 = 0
-        while waitpid(child, &exitStatus, 0) == -1, errno == EINTR {}
-        return finished ? Snapshot(line: String(decoding: output, as: UTF8.self)) : nil
+        reap(child)
+        return finished ? Reading(line: String(decoding: output, as: UTF8.self)) : nil
+    }
+
+    /// Waits at most about half a second. A child stuck in the kernel outlives SIGKILL; it is left to a
+    /// background thread, as `InstallSupervisor` does.
+    private static func reap(_ child: pid_t) {
+        var status: Int32 = 0
+        for _ in 0..<100 {
+            let reaped = waitpid(child, &status, WNOHANG)
+            if reaped == child || (reaped < 0 && errno != EINTR) { return }
+            usleep(5_000)
+        }
+        Thread.detachNewThread { var ignored: Int32 = 0; while waitpid(child, &ignored, 0) < 0, errno == EINTR {} }
     }
 }

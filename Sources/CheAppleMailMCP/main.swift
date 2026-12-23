@@ -66,7 +66,10 @@ case .forgetDirectTransportSend(let messageID):
     Diagnostics.emit(outcome.message + "\n")
     exit(outcome.status)
 case .ownGrants:
-    print(OwnGrants.Snapshot.live().line)
+    // Ends by itself if the server that started it is gone and a permission service does not answer.
+    alarm(10)
+    guard let reading = OwnGrants.Reading.live() else { exit(1) }
+    print(reading.line)
 case .usageError(let message):
     Diagnostics.emit(message + "\n")
     exit(64)

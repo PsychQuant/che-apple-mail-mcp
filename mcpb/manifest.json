@@ -64,7 +64,7 @@
       "name" : "check_accessibility"
     },
     {
-      "description" : "Check whether Automation (Apple Events to Mail) is granted TO THIS BINARY — the third TCC axis after check_fda and check_accessibility (#293). Non-prompting probe (AEDeterminePermissionToAutomateTarget, askUserIfNeeded=false). Four states with remediation: granted / denied (recorded -1743 — macOS never re-prompts; System Settings entry or tccutil reset, #288) / not-determined (run any Mail tool to trigger the prompt) / Mail-not-running (open Mail.app first; the probe deliberately has no side effects). Note (#288): the binary holds its OWN grant — osascript working in your shell does NOT mean this binary is authorized. Zero-TCC compose fallback: open_mailto (#287). Live check: a variant of this tool has no passed latest run in the record (docs/live-checks.csv in the repository).",
+      "description" : "Check whether Automation (Apple Events to Mail) is granted TO THIS BINARY — the third TCC axis after check_fda and check_accessibility (#293). Non-prompting probe (AEDeterminePermissionToAutomateTarget, askUserIfNeeded=false). Four states with remediation: granted / denied (recorded -1743 — macOS never re-prompts; System Settings entry or tccutil reset, #288) / not-determined (run any Mail tool to trigger the prompt) / Mail-not-running (open Mail.app first; the probe deliberately has no side effects). Note (#288, #772): macOS checks the process it holds responsible for this server, so osascript working in your shell does NOT mean this binary is authorized. Zero-TCC compose fallback: open_mailto (#287). Live check: a variant of this tool has no passed latest run in the record (docs/live-checks.csv in the repository).",
       "name" : "check_automation"
     },
     {

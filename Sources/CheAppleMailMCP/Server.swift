@@ -265,7 +265,7 @@ class CheAppleMailMCPServer {
             ),
             Tool(
                 name: "check_automation",
-                description: "Check whether Automation (Apple Events to Mail) is granted TO THIS BINARY — the third TCC axis after check_fda and check_accessibility (#293). Non-prompting probe (AEDeterminePermissionToAutomateTarget, askUserIfNeeded=false). Four states with remediation: granted / denied (recorded -1743 — macOS never re-prompts; System Settings entry or tccutil reset, #288) / not-determined (run any Mail tool to trigger the prompt) / Mail-not-running (open Mail.app first; the probe deliberately has no side effects). Note (#288): the binary holds its OWN grant — osascript working in your shell does NOT mean this binary is authorized. Zero-TCC compose fallback: open_mailto (#287).",
+                description: "Check whether Automation (Apple Events to Mail) is granted TO THIS BINARY — the third TCC axis after check_fda and check_accessibility (#293). Non-prompting probe (AEDeterminePermissionToAutomateTarget, askUserIfNeeded=false). Four states with remediation: granted / denied (recorded -1743 — macOS never re-prompts; System Settings entry or tccutil reset, #288) / not-determined (run any Mail tool to trigger the prompt) / Mail-not-running (open Mail.app first; the probe deliberately has no side effects). Note (#288, #772): macOS checks the process it holds responsible for this server, so osascript working in your shell does NOT mean this binary is authorized. Zero-TCC compose fallback: open_mailto (#287).",
                 inputSchema: .object(["type": .string("object"), "properties": .object([:])])
             ),
             // #465 — read-only view of Mail's own unified log (find where an event chain stops)
@@ -1318,19 +1318,24 @@ class CheAppleMailMCPServer {
             // reader to retry now (ignoring the 30 s interval) and report both.
             let probe = FDAStatus.probe()
             let outcome = indexProvider.forceRetry()
-            return FDACheckReport.text(probe: probe, index: outcome)
+            let text = FDACheckReport.text(probe: probe, index: outcome)
+            return probe == .granted ? text : OwnGrants.withStartUpNote(text)
 
         case "check_accessibility":
             // #175: Accessibility is what lets compose_email / create_draft use
             // the wrapper-free mailto path (System Events keystrokes for save /
             // send / attach). Separate grant from Full Disk Access (check_fda).
-            return AccessibilityStatus.report(for: AccessibilityStatus.probe())
+            let probe = AccessibilityStatus.probe()
+            let text = AccessibilityStatus.report(for: probe)
+            return probe == .granted ? text : OwnGrants.withStartUpNote(text)
 
         // Account Tools
         case "check_automation":
             // #293: pure mapping unit-tested in AutomationStatusTests; the
             // probe is the thin live layer (attended residue).
-            return AutomationStatus.report(for: AutomationStatus.probe())
+            let state = AutomationStatus.probe()
+            let text = AutomationStatus.report(for: state)
+            return state == .granted ? text : OwnGrants.withStartUpNote(text)
 
         case "get_mail_log_events":
             // #465: all validation + shaping live in MailLogTool; the server only dispatches.

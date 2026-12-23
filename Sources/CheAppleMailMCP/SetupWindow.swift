@@ -13,7 +13,9 @@ import SwiftUI
 /// it. (#213)
 ///
 /// The window runs as its own responsible process (`OwnGrants`, #772), so the states it
-/// shows are this binary's own and turn green when this binary is granted.
+/// shows are this binary's own and turn green when this binary is granted. With
+/// CHE_MAIL_OWN_GRANTS=never, or when the switch fails, they are those of the app that
+/// started it.
 enum SetupWindow {
     @MainActor
     static func run() {
@@ -129,7 +131,7 @@ struct SetupView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
-            Text("Add the binary below. When the server starts it uses its own grants if that adds a permission and loses none, so give it both Full Disk Access and Accessibility: one entry in each list then serves Claude Code, whatever terminal or background session starts it. Claude Desktop runs its own copy of this binary; open the setup window of that copy to grant it.")
+            Text("Add the binary below, and give it all three permissions in this window. When the server starts it uses its own permissions if that adds one and loses none, so it then works in every terminal and background session. Any program you run can start this binary and use what you grant it. Claude Desktop runs its own copy; open the setup window of that copy to grant it.")
                 .font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {

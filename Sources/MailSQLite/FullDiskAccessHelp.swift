@@ -78,9 +78,9 @@ public enum FullDiskAccessHelp {
     /// What makes "grant this server" the right advice whatever started it (#772).
     public static let ownGrantsNote = """
         When it starts, the server uses its own grants if that adds a permission and \
-        loses none, so the same entry serves every app that starts it. If the app that \
-        starts it (a terminal, for example) has another permission this server lacks, \
-        such as Accessibility, give the server that one too.
+        loses none, so the same entry serves every app that starts it. Give it all three: \
+        Full Disk Access, Accessibility, and Automation for Mail (run it with --setup and \
+        click Check). While it lacks one that the app starting it has, it keeps that app's grants.
         """
 
     /// Compact one-line suffix for short tool-call error strings.

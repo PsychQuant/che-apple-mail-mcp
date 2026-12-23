@@ -2,7 +2,8 @@
 
 - [x] 1.1 The server uses its own grants only when that loses none：`OwnGrants.decide`（純函式）與啟動時的兩次 spawn
 - [x] 1.2 The report says whose states it shows：`--print-tcc-path` 多一行 `Responsible process:`
-- [x] 1.3 授權指引改為授權這個二進位檔，並印出目前的負責程序
+- [x] 1.3 `--check-installs` 以各自的授權執行其他安裝
+- [x] 1.4 授權指引改為授權這個二進位檔，並印出目前的負責程序
 
 ## 2. 文件
 

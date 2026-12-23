@@ -52,11 +52,11 @@ enum InstallCheck {
         let note: String
     }
 
-    static let note = "The states are the ones macOS gives to the run that read them. Full Disk Access and "
-        + "Accessibility are judged for the process macOS holds responsible for that run (often the app that "
-        + "started it); Automation is each binary's own grant. A server started by Claude Code or Claude "
-        + "Desktop can see different states: call check_fda, check_automation and check_accessibility "
-        + "through that server to read its own."
+    static let note = "The states are each install's own permissions (#772), except when CHE_MAIL_OWN_GRANTS=never "
+        + "makes the running binary read those of the app that started it. A server can run with other "
+        + "ones: it keeps the permissions of the app that started it when its own would lose one, and "
+        + "versions without #772 always do. Call check_fda, check_automation and check_accessibility "
+        + "through that server to read the ones it has."
 
     // MARK: Running
 

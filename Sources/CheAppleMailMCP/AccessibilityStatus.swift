@@ -93,9 +93,7 @@ enum AccessibilityStatus {
              (/mcp in Claude Code, or quit and reopen Claude Desktop): it chooses whose
              grants to use when it starts.
 
-        When it starts, the server uses its own grants if that adds a permission and
-        loses none (#772). If the app that starts it has Full Disk Access and this
-        server does not, give the server that one too.
+        \(FullDiskAccessHelp.ownGrantsNote)
 
         Without Accessibility, GUI-based composing calls are refused before
         composition starts. Use open_mailto instead: zero TCC permission,

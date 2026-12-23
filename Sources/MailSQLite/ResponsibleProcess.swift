@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// The process macOS judges Full Disk Access and Accessibility for (#772).
+/// The process macOS judges Full Disk Access, Accessibility and Automation for (#772).
 ///
 /// It is not the parent process. The same `~/bin/CheAppleMailMCP` was measured on one Mac under three
 /// different ones: itself (a Claude Code background session), Claude Code, and the terminal's host app.
@@ -45,7 +45,7 @@ public struct ResponsibleProcess: Equatable {
     public static func sentence(_ process: ResponsibleProcess?) -> String {
         guard let process else { return "macOS did not say which process it checks for this server." }
         return process.isSelf
-            ? "macOS checks this server's own grant: \(process.path)"
-            : "macOS currently checks the grant of the app that started this server: \(process.path)"
+            ? "macOS checks this server's own grant: \(DisplayText.escaped(process.path))"
+            : "macOS currently checks the grant of the app that started this server: \(DisplayText.escaped(process.path))"
     }
 }
