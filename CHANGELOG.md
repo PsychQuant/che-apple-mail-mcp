@@ -32,9 +32,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   becoming an unthreaded draft in Mail's editor. Not yet run against a real Mail
   store (#480); the rows for a reply inside a longer thread and the look of the
   draft in Mail's conversation view were not observed.
+- The server uses its own permissions when that adds one and loses none
+  ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)). macOS
+  checks Full Disk Access and Accessibility for the process it holds responsible,
+  which was the server, Claude Code or the terminal's host app depending on how a
+  session was started, so a grant that worked in one session was refused in
+  another. At start-up the server now reads both sets of grants and, when its own
+  are better, replaces itself in place as its own responsible process. One entry
+  for `CheAppleMailMCP` in each list then serves every session. When switching
+  would lose a permission it stays and says on stderr which one to add.
+  `CHE_MAIL_OWN_GRANTS` accepts `auto`, `always` and `never`. This relies on two
+  undocumented system calls; without them the server runs as before.
+- `--print-tcc-path` names the process macOS checks.
 
 ### Changed
 
+- `check_fda`, `check_accessibility`, `--check-fda` and the setup window say to
+  grant this server and which process macOS checks right now. They used to say to
+  grant the terminal, which does nothing for a background session (#772). The
+  setup window shows this binary's own grants.
 - The HTML of plain and Markdown drafts escapes `<`, `>` and `&`, and a `"` in a
   link's address, scalar by scalar. The output differs only where one of these
   stands next to a combining scalar, which was left unescaped before

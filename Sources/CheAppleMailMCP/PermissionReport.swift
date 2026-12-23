@@ -103,6 +103,8 @@ struct PermissionReport {
     let fda: FDAStatus.Probe
     let automation: AutomationStatus.State
     let accessibility: AccessibilityStatus.Probe
+    /// The process macOS checks Full Disk Access and Accessibility for (#772); nil when it cannot be read.
+    var responsible: ResponsibleProcess?
 
     // MARK: decision table
 
@@ -232,6 +234,10 @@ struct PermissionReport {
         lines.append("CheAppleMailMCP \(version) — permission check (--print-tcc-path)")
         lines.append("")
         lines.append("Binary: \(Self.escapedForDisplay(binaryPath))")
+        if let responsible {
+            lines.append("Responsible process: \(Self.escapedForDisplay(responsible.path))"
+                + (responsible.isSelf ? " (this binary)" : ""))
+        }
         lines.append("")
         lines.append("These are the states macOS gives to this run. A server that Claude Code or "
             + "Claude Desktop starts can see different ones, because Full Disk Access and "
@@ -281,6 +287,7 @@ struct PermissionReport {
                          version: AppVersion.current,
                          fda: FDAStatus.probe(),
                          automation: AutomationStatus.probe(),
-                         accessibility: AccessibilityStatus.probe())
+                         accessibility: AccessibilityStatus.probe(),
+                         responsible: ResponsibleProcess.current())
     }
 }

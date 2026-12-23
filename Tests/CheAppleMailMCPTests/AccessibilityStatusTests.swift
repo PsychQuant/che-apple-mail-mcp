@@ -1,4 +1,5 @@
 import XCTest
+import MailSQLite
 @testable import CheAppleMailMCP
 
 final class AccessibilityStatusTests: XCTestCase {
@@ -17,6 +18,9 @@ final class AccessibilityStatusTests: XCTestCase {
         XCTAssertTrue(text.contains("open_mailto"), text)
         XCTAssertTrue(text.contains("no attachments"), text)
         XCTAssertTrue(text.contains("save or send"), text)
+        // #772: grant this binary, and say which process macOS checks.
+        XCTAssertTrue(text.contains(FullDiskAccessHelp.binaryPath()), text)
+        XCTAssertTrue(text.contains(ResponsibleProcess.sentence(.current())), text)
     }
     func testGrantedReportSeparatesPreflightRefusalFromRuntimeFailure() {
         let text = AccessibilityStatus.report(for: .granted)

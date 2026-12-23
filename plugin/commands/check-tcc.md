@@ -102,5 +102,5 @@ JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地
 
 在表的下面寫一段，不能省略：
 
-- 這些狀態是 macOS 給**這次執行**的。Full Disk Access 與 Accessibility 由 macOS 對負責這次執行的程序判定，通常是啟動它的 app，只有二進位檔是自己的負責程序時才是它自己。這個指令從 Claude Code 的 Bash 執行，所以兩個安裝的這兩欄看到的都是這次執行的環境，不一定是 Claude Desktop 啟動的伺服器看到的。Automation 是每個二進位檔自己的授權。
+- 這些狀態是 macOS 給**這次執行**的。Full Disk Access 與 Accessibility 由 macOS 對負責這次執行的程序判定，通常是啟動它的 app，只有二進位檔是自己的負責程序時才是它自己。含 #772 的版本啟動時會比較兩邊的授權，換成自己的授權會多得到一項、又一項都不少時就換，這時兩欄是二進位檔自己的狀態。這個指令從 Claude Code 的 Bash 執行，所以兩個安裝的這兩欄看到的都是這次執行的環境，不一定是 Claude Desktop 啟動的伺服器看到的。Automation 是每個二進位檔自己的授權。
 - 要知道**執行中的伺服器**自己看到什麼，透過那個伺服器呼叫 `check_fda`、`check_automation`、`check_accessibility`。

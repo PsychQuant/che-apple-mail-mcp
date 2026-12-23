@@ -1,16 +1,9 @@
 import XCTest
 @testable import MailSQLite
 
-/// #211 made the FDA-denied failure loud but pinned the wrong target (the MCP
-/// binary). macOS TCC grants Full Disk Access to the **responsible process** —
-/// for a Claude-Code-spawned server in a terminal that is the terminal app, not
-/// the binary (#214, root-caused via `launchctl procinfo`). #214 verify also
-/// proved there is no reliable in-process API to resolve the exact responsible
-/// app (`responsibility_get_pid_responsible_for_pid` returns self for terminal-
-/// and CLI-launched processes), so the message names the likely candidates
-/// (terminal first, binary as direct-launch fallback) in a single deterministic
-/// block. These tests pin that contract so a future edit can't regress it back
-/// to "grant the binary".
+/// The advice in the FDA-denied text: grant this binary (#772), say which process macOS checks right now,
+/// and mention the other permission a switch to the binary's own grants must not lose. #211 named the
+/// binary when that did nothing, #214 the terminal, which is wrong for a background session.
 final class FullDiskAccessHelpTests: XCTestCase {
 
     func testGuidanceContainsSettingsDeepLink() {
@@ -21,32 +14,27 @@ final class FullDiskAccessHelpTests: XCTestCase {
         )
     }
 
-    func testGuidanceNamesTheResponsibleProcessMechanism() {
-        // The core #214 fix: the message must explain that TCC grants FDA to the
-        // responsible process (the app that launched this server), not the binary.
-        let msg = FullDiskAccessHelp.guidance(reason: "x").lowercased()
-        XCTAssertTrue(
-            msg.contains("responsible process"),
-            "guidance must name the 'responsible process' mechanism; got: \(msg)"
-        )
-        XCTAssertTrue(
-            msg.contains("terminal"),
-            "guidance must point at the launching app (terminal); got: \(msg)"
-        )
+    func testGuidanceSaysToGrantThisBinaryAndWhichProcessIsChecked() {
+        let msg = FullDiskAccessHelp.guidance(reason: "x")
+        XCTAssertTrue(msg.contains("Add and enable \(FullDiskAccessHelp.binaryPath())"), msg)
+        XCTAssertTrue(msg.contains("responsible process"), msg)
+        XCTAssertTrue(msg.contains(ResponsibleProcess.sentence(.current())), msg)
+        XCTAssertTrue(msg.contains("/mcp"), "the choice is made at start-up, so it must say to reconnect; got: \(msg)")
+        XCTAssertTrue(msg.contains("Accessibility"), msg)
     }
 
-    func testGuidanceNamesBothTerminalAndBinaryDeterministically() {
-        // Single deterministic message (no SPI branch): it must always carry both
-        // the responsible-process/terminal target AND the binary direct-launch
-        // fallback AND the deep-link — so a regression to either-only is caught.
-        let msg = FullDiskAccessHelp.guidance(reason: "Test reason.")
-        XCTAssertTrue(msg.contains("Privacy_AllFiles"), "must keep deep-link; got: \(msg)")
-        XCTAssertTrue(msg.lowercased().contains("responsible process"),
-                      "must name the responsible-process mechanism; got: \(msg)")
-        XCTAssertTrue(msg.lowercased().contains("terminal"),
-                      "must name the terminal as the launching app; got: \(msg)")
-        XCTAssertTrue(msg.contains(FullDiskAccessHelp.binaryPath()),
-                      "must name the binary as the direct-launch fallback; got: \(msg)")
+    func testResponsibleProcessSentence() {
+        let app = ResponsibleProcess(pid: 7, path: "/Applications/Host.app/Contents/MacOS/Host", isSelf: false)
+        XCTAssertTrue(ResponsibleProcess.sentence(app).contains("the app that started this server: \(app.path)"))
+        let itself = ResponsibleProcess(pid: 7, path: "/b/CheAppleMailMCP", isSelf: true)
+        XCTAssertTrue(ResponsibleProcess.sentence(itself).contains("this server's own grant: /b/CheAppleMailMCP"))
+        XCTAssertTrue(ResponsibleProcess.sentence(nil).contains("did not say"))
+    }
+
+    func testTheResponsibleProcessOfThisTestRunIsFound() throws {
+        let process = try XCTUnwrap(ResponsibleProcess.current())
+        XCTAssertTrue(process.path.hasPrefix("/"), process.path)
+        XCTAssertEqual(process.isSelf, process.pid == getpid())
     }
 
     func testBinaryPathIsNonEmpty() {
@@ -61,17 +49,17 @@ final class FullDiskAccessHelpTests: XCTestCase {
         XCTAssertTrue(s.contains("already"), "suffix should address the already-granted case; got: \(s)")
     }
 
-    func testUnavailableSuffixIsActionableResponsibleProcessFirstAndKeepsBinary() {
+    func testUnavailableSuffixSaysToGrantThisBinary() {
         let s = FullDiskAccessHelp.unavailableSuffix()
         XCTAssertTrue(s.contains("Privacy_AllFiles"), "suffix must carry the deep-link; got: \(s)")
         XCTAssertTrue(s.contains("Full Disk Access"), "suffix must name Full Disk Access; got: \(s)")
         XCTAssertTrue(
-            s.lowercased().contains("app running this server"),
-            "suffix must point at the app running this server (responsible process); got: \(s)"
+            s.contains("reconnect"),
+            "suffix must say to reconnect, because the choice is made at start-up; got: \(s)"
         )
         XCTAssertTrue(
             s.contains(FullDiskAccessHelp.binaryPath()),
-            "suffix must keep the binary path for the direct-launch / Claude Desktop case; got: \(s)"
+            "suffix must name the binary to grant; got: \(s)"
         )
     }
 

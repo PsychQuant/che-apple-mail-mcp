@@ -27,13 +27,19 @@ public enum RunMode: Equatable {
     /// `--direct-transport-forget <message-id>` (#742): remove an unknown entry
     /// from the record of sent drafts.
     case forgetDirectTransportSend(messageID: String)
+    /// `--own-grants` alone (#772): print the three grant states this run sees as one line, for
+    /// `OwnGrants.probeOwn`. Internal: the server starts it, not a user.
+    case ownGrants
     /// A direct-transport flag without its value, or both at once.
     case usageError(String)
+
+    static let ownGrantsFlag = "--own-grants"
 
     /// Parse from raw `argv` (argv[0] is the binary path; flags follow). `--setup`
     /// wins over `--check-fda` if both are somehow present (GUI is the richer path).
     public static func parse(_ arguments: [String]) -> RunMode {
         let words = Array(arguments.dropFirst())
+        if words == [ownGrantsFlag] { return .ownGrants }
         let credential = words.firstIndex(of: "--direct-transport-set-credential")
         let forget = words.firstIndex(of: "--direct-transport-forget")
         if credential != nil && forget != nil {
