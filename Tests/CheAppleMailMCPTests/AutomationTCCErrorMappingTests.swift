@@ -1,4 +1,5 @@
 import XCTest
+import MailSQLite
 @testable import CheAppleMailMCP
 
 /// #288 — -1743 (Automation TCC denied) maps to actionable guidance at the
@@ -14,11 +15,10 @@ final class AutomationTCCErrorMappingTests: XCTestCase {
                       "raw error stays first — guidance appends, never replaces")
         XCTAssertTrue(desc.contains("Privacy & Security → Automation"),
                       "must name the exact System Settings path")
-        // Empirically corrected model (#288 evidence 2026-07-21): the signed
-        // binary is its OWN TCC subject — osascript working in the shell does
-        // not imply the binary is authorized.
-        XCTAssertTrue(desc.contains("OWN Automation grant"),
-                      "must state the binary holds its own grant, separate from the terminal")
+        // #288, corrected in #772: macOS checks the responsible process, so the
+        // text names it — osascript working in the shell says nothing about it.
+        XCTAssertTrue(desc.contains(ResponsibleProcess.sentence(.current())),
+                      "must name the process macOS checks")
         XCTAssertTrue(desc.contains("does NOT mean this binary is"),
                       "must pre-empt the osascript-works-so-TCC-is-fine misdiagnosis")
         XCTAssertTrue(desc.contains("tccutil reset AppleEvents"),

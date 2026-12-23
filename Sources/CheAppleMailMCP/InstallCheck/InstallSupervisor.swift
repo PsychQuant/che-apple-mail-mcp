@@ -181,6 +181,11 @@ enum InstallSupervisor {
             && posix_spawnattr_setsigmask(&attributes, &noSignals) == 0
             && posix_spawnattr_setflags(&attributes, Int16(flags)) == 0
         guard configured else { return .failed("could not configure the spawn") }
+        // #772: the install is judged for its own grants, which is what its report is for, and a file found
+        // on disk never runs with the grants of this binary. Without the call it is not run.
+        guard OwnGrants.disclaim(&attributes) else {
+            return .failed("this macOS cannot run it under its own permissions")
+        }
 
         let argv = cStrings([path] + arguments)
         defer { freeCStrings(argv) }

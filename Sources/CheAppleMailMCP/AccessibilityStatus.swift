@@ -1,4 +1,5 @@
 import Foundation
+import MailSQLite
 #if canImport(ApplicationServices)
 import ApplicationServices
 #endif
@@ -11,9 +12,8 @@ import ApplicationServices
 /// scripting. macOS exposes a real query API here — `AXIsProcessTrusted()` — so,
 /// unlike FDA, we can report the grant directly rather than probing a side effect.
 ///
-/// Like FDA, the grant attaches to the process that LAUNCHED this server (the
-/// terminal / Claude Desktop), not the binary itself — the guidance names
-/// candidates, it never guesses.
+/// Like FDA, the grant is checked for the responsible process, which is not always
+/// this binary; `OwnGrants` makes it this binary when that gains a permission (#772).
 enum AccessibilityStatus {
 
     enum Probe: Equatable {
@@ -50,7 +50,7 @@ enum AccessibilityStatus {
     }
 
     /// Caption under the Accessibility row of the setup window.
-    static let setupNote = "Lets compose_email / create_draft send through Mail's native path so the body isn't shown as a quote on mobile (#175). Grant it to whatever LAUNCHED this server (terminal / Claude Desktop). Without it, the GUI compose paths fail with a named reason (no fallback to the removed legacy path, #304). The opt-in direct-write create_draft path does not need it, but it applies only when a call meets its conditions."
+    static let setupNote = "Lets compose_email / create_draft send through Mail's native path so the body isn't shown as a quote on mobile (#175). Grant it to this binary (the path above). Without it, the GUI compose paths fail with a named reason (no fallback to the removed legacy path, #304). The opt-in direct-write create_draft path does not need it, but it applies only when a call meets its conditions."
 
     /// Pure formatter shared by the tool and its tests; the probe stays at the caller.
     static func report(for probe: Probe) -> String {
@@ -84,14 +84,16 @@ enum AccessibilityStatus {
     /// Guidance text naming the candidates to grant (mirrors `FullDiskAccessHelp`).
     static func guidance() -> String {
         return """
-        To enable the wrapper-free compose path (#175), grant Accessibility to the app that LAUNCHED this server:
+        To enable the wrapper-free compose path (#175), grant Accessibility to this server.
+        \(ResponsibleProcess.sentence(.current()))
 
           1. Open  System Settings ▸ Privacy & Security ▸ Accessibility
-          2. Add (and enable) whichever launched this MCP server:
-             • your terminal (Ghostty / Terminal / iTerm) — for Claude Code
-             • Claude.app — for Claude Desktop
-             (macOS can't tell us which one automatically — add whichever applies.)
-          3. Re-run check_accessibility to confirm.
+          2. Add (and enable)  \(FullDiskAccessHelp.binaryPath())
+          3. Re-run check_accessibility. If it is still denied, reconnect the server
+             (/mcp in Claude Code, or quit and reopen Claude Desktop): it chooses whose
+             grants to use when it starts.
+
+        \(FullDiskAccessHelp.ownGrantsNote)
 
         Without Accessibility, GUI-based composing calls are refused before
         composition starts. Use open_mailto instead: zero TCC permission,

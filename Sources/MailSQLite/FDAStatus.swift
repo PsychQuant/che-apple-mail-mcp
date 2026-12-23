@@ -6,11 +6,9 @@ import Darwin
 /// Functional probe of whether this process can actually read Apple Mail's
 /// Envelope Index — the reliable signal for **Full Disk Access** status. macOS
 /// exposes no query API for the FDA grant itself (#213), so the only honest
-/// signal is "can we read the file?". We deliberately do NOT try to *name* the
-/// responsible process to grant — there is no reliable in-process API for that
-/// (#214: `responsibility_get_pid_responsible_for_pid` returns self). The probe
-/// reports status only; the *guidance* (which app to grant) lives in
-/// `FullDiskAccessHelp` and names candidates, it never guesses.
+/// signal is "can we read the file?". The probe reports status only; the
+/// *guidance* (what to grant, and which process macOS checks) lives in
+/// `FullDiskAccessHelp` and `ResponsibleProcess` (#772).
 public enum FDAStatus {
 
     /// Result of the read probe.

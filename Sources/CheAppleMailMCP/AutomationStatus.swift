@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import MailSQLite
 import CoreServices
 
 /// #293 — Automation-TCC probe, the third axis of the check_* family
@@ -10,10 +11,12 @@ import CoreServices
 /// a NON-PROMPTING status read (same discipline as `AccessibilityStatus`
 /// deliberately avoiding the prompting variant).
 ///
-/// Attribution model (#288, empirically verified): the signed binary holds
-/// its OWN Automation grant — this probe only tells the truth because it is
-/// issued BY the binary itself; a shell `osascript` probe would report the
-/// terminal's grant, not ours.
+/// Attribution (#288, corrected in #772): macOS checks the process it holds
+/// responsible, as for Full Disk Access. #288 saw this binary refused while a
+/// shell `osascript` was allowed and concluded that the binary always has its
+/// own grant; #772 measured the same binary as not-determined under one host
+/// and granted when it was its own responsible process. Only a probe issued BY
+/// this process says what it may do.
 enum AutomationStatus {
 
     enum State: Equatable {
@@ -121,9 +124,9 @@ enum AutomationStatus {
                 + "Run any AppleScript-backed Mail tool (e.g. get_mail_app_info — NOT "
                 + "open_mailto, which uses LaunchServices and sends no Apple Events) and "
                 + "macOS will show the "
-                + "authorization prompt; click OK there. Note: the prompt names THIS "
-                + "binary / its host, not your terminal (#288 — the binary holds its "
-                + "own grant)."
+                + "authorization prompt; click OK there. The prompt names the process macOS "
+                + "checks, which need not be your terminal (#288, #772). "
+                + ResponsibleProcess.sentence(.current())
         case .targetNotRunning:
             return "⚠️ Mail.app is not running — the Automation permission check needs "
                 + "a live target process. Open Mail.app, then run check_automation again. "

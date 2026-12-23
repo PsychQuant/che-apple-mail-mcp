@@ -24,20 +24,6 @@ struct PermissionReport {
             case .accessibility: return "Accessibility"
             }
         }
-
-        /// Whose grant macOS checks. Full Disk Access and Accessibility go to the
-        /// responsible process (#214, `FullDiskAccessHelp`, `AccessibilityStatus`);
-        /// the signed binary holds its own Automation grant (#288, `AutomationStatus`).
-        var judgedFor: String {
-            switch self {
-            case .fullDiskAccess, .accessibility:
-                return "the process macOS holds responsible for this run, often the app that "
-                    + "started it (a terminal, Claude.app), and this binary only when it is its own "
-                    + "responsible process"
-            case .automation:
-                return "this binary's own grant"
-            }
-        }
     }
 
     enum GrantState: Equatable {
@@ -103,6 +89,8 @@ struct PermissionReport {
     let fda: FDAStatus.Probe
     let automation: AutomationStatus.State
     let accessibility: AccessibilityStatus.Probe
+    /// The process macOS checks Full Disk Access and Accessibility for (#772); nil when it cannot be read.
+    var responsible: ResponsibleProcess?
 
     // MARK: decision table
 
@@ -232,17 +220,21 @@ struct PermissionReport {
         lines.append("CheAppleMailMCP \(version) — permission check (--print-tcc-path)")
         lines.append("")
         lines.append("Binary: \(Self.escapedForDisplay(binaryPath))")
+        if let responsible {
+            lines.append("Responsible process: \(Self.escapedForDisplay(responsible.path))"
+                + (responsible.isSelf ? " (this binary)" : ""))
+        }
         lines.append("")
         lines.append("These are the states macOS gives to this run. A server that Claude Code or "
-            + "Claude Desktop starts can see different ones, because Full Disk Access and "
-            + "Accessibility are judged for the process macOS holds responsible for the run. "
+            + "Claude Desktop starts can see different ones, because all three are judged for the "
+            + "process macOS holds responsible for the run: often the app that started it, and this "
+            + "binary only when it is its own responsible process. "
             + "To read a running server's own states, call check_fda, check_automation and "
             + "check_accessibility through that server.")
         lines.append("")
         lines.append("Grants:")
         for grant in Grant.allCases {
             lines.append("  \(grant.name): \(state(grant).word) [\(code(grant))] — \(detail(grant)).")
-            lines.append("    Judged for: \(grant.judgedFor).")
         }
         lines.append("")
         lines.append("Compose paths:")
@@ -258,20 +250,8 @@ struct PermissionReport {
         return lines.joined(separator: "\n")
     }
 
-    /// #817: control characters, U+0085, U+2028 and U+2029 (and the backslash, so the result is
-    /// unambiguous) written as `\u{XXXX}`, so a path never breaks the report into extra lines.
-    static func escapedForDisplay(_ text: String) -> String {
-        var shown = ""
-        for scalar in text.unicodeScalars {
-            if scalar.value < 0x20 || (0x7F...0x9F).contains(scalar.value) || scalar.value == 0x2028
-                || scalar.value == 0x2029 || scalar == "\\" {
-                shown += String(format: "\\u{%04X}", scalar.value)
-            } else {
-                shown.unicodeScalars.append(scalar)
-            }
-        }
-        return shown
-    }
+    /// #817: a path never breaks the report into extra lines.
+    static func escapedForDisplay(_ text: String) -> String { DisplayText.escaped(text) }
 
     // MARK: live
 
@@ -281,6 +261,7 @@ struct PermissionReport {
                          version: AppVersion.current,
                          fda: FDAStatus.probe(),
                          automation: AutomationStatus.probe(),
-                         accessibility: AccessibilityStatus.probe())
+                         accessibility: AccessibilityStatus.probe(),
+                         responsible: ResponsibleProcess.current())
     }
 }

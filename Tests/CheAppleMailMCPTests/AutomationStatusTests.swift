@@ -48,7 +48,8 @@ final class AutomationStatusTests: XCTestCase {
         XCTAssertNotNil(tool, "check_automation must be registered (#293)")
         let desc = tool?.description ?? ""
         XCTAssertTrue(desc.contains("Non-prompting"), "must advertise the no-side-effect probe contract")
-        XCTAssertTrue(desc.contains("OWN grant"), "must carry the #288 attribution warning")
+        XCTAssertTrue(desc.contains("#288, #772") && desc.contains("holds responsible"),
+                      "must say whose permission macOS checks")
         XCTAssertTrue(desc.contains("open_mailto"), "must point at the zero-TCC fallback (#287)")
     }
 }

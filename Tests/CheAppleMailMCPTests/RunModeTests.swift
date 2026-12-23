@@ -30,6 +30,12 @@ final class RunModeTests: XCTestCase {
         XCTAssertEqual(RunMode.parse(["bin", "--verbose", "--whatever"]), .server)
     }
 
+    /// #772: internal, and only as the whole command line.
+    func testOwnGrantsFlagIsTheWholeCommandLine() {
+        XCTAssertEqual(RunMode.parse(["bin", "--own-grants"]), .ownGrants)
+        XCTAssertEqual(RunMode.parse(["bin", "--own-grants", "--setup"]), .setup)
+    }
+
     // spec-example: permission-check / Flag wins over setup
     func testPrintTCCPathWinsOverSetup() {
         XCTAssertEqual(RunMode.parse(["bin", "--setup", "--print-tcc-path"]), .printTCCPath)

@@ -3507,16 +3507,14 @@ final class GuiChildAccounting: @unchecked Sendable {
 /// Automation-axis sibling of `FullDiskAccessHelp`. Centralized so the text
 /// cannot drift between tools.
 ///
-/// Attribution model (empirically corrected 2026-07-21, see #288): the signed
-/// MCP binary holds its OWN Automation grant — its TCC identity is keyed to
-/// the binary's signing identity (the #211 FDA lesson, Automation axis), NOT
-/// to the terminal app that spawned it. On the incident machine, shell
-/// `osascript` controlled Mail fine (the terminal's grant) while this binary
-/// still got -1743 — two separate TCC subjects.
+/// Attribution (#288, corrected in #772): macOS checks the process it holds
+/// responsible for this server, which can be this binary, Claude Code or the
+/// terminal's host app. #288 saw this binary get -1743 while `osascript` in a
+/// shell controlled Mail: two responsible processes, two grants.
 enum AutomationHelp {
-    static let guidance = """
-        Mail Automation permission is not granted TO THIS BINARY. Note: the MCP \
-        binary holds its OWN Automation grant, separate from your terminal's — \
+    static var guidance: String { """
+        Mail Automation permission is not granted TO THIS BINARY as it runs now. \
+        \(ResponsibleProcess.sentence(.current())) \
         `osascript` working in your shell does NOT mean this binary is \
         authorized. To fix: System Settings → Privacy & Security → Automation → \
         find the entry for this binary / its host (Claude Desktop extension: \
@@ -3528,7 +3526,7 @@ enum AutomationHelp {
         NOW: the open_mailto tool opens a cite-block-free compose window via \
         LaunchServices (no Apple events; attachments must be dragged in \
         manually).
-        """
+        """ }
 }
 
 /// #720 test seam: when set, `MailController.decodeQuotedPrintable` reports once

@@ -21,7 +21,10 @@ signal(SIGPIPE, SIG_IGN)
 // Parse the launch mode BEFORE starting the stdio server so the onboarding
 // flags (--setup / --check-fda, #213) divert cleanly and the default MCP stdio
 // path stays byte-for-byte untouched.
-switch RunMode.parse(CommandLine.arguments) {
+let runMode = RunMode.parse(CommandLine.arguments)
+// #772: may replace this process with itself, so it comes before anything is opened or read from stdin.
+OwnGrants.applyAtStartUp(mode: runMode)
+switch runMode {
 case .server:
     do {
         try publishWrapperRuntimeState(version: AppVersion.current)
@@ -62,6 +65,11 @@ case .forgetDirectTransportSend(let messageID):
         messageID: messageID, records: SendRecordStore(directory: ClassificationPolicyStore.defaultDirectory))
     Diagnostics.emit(outcome.message + "\n")
     exit(outcome.status)
+case .ownGrants:
+    // Ends by itself if the server that started it is gone and a permission service does not answer.
+    alarm(10)
+    guard let reading = OwnGrants.Reading.live() else { exit(1) }
+    print(reading.line)
 case .usageError(let message):
     Diagnostics.emit(message + "\n")
     exit(64)

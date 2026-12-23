@@ -350,7 +350,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 |------|------|
 | `check_fda` | 檢查「完整磁碟取用權限」狀態，並讓 server 立刻重試開啟自己的 index reader；回報 server 實際的 SQLite 快速路徑狀態（已開啟／剛恢復／仍不可用） |
 | `check_accessibility` | 檢查「輔助使用」權限（wrapper-free 撰寫／回覆 GUI 路徑） |
-| `check_automation` | 檢查「自動化」權限（對 Mail 的 Apple Events）— 非觸發式 probe、四態各配補救指引（#293）；binary 自持授權、osascript 可用 ≠ binary 已授權（#288） |
+| `check_automation` | 檢查「自動化」權限（對 Mail 的 Apple Events）— 非觸發式 probe、四態各配補救指引（#293）；macOS 看的是伺服器的負責程序，osascript 可用 ≠ binary 已授權（#288、#772） |
 | `get_mail_log_events` | 唯讀查詢 Mail 自己的 unified log，找出事件鏈在哪一步斷掉（例如：草稿存檔 → 進佇列 → 通知引擎 → IMAP `APPENDUID` 回條，[#465](https://github.com/PsychQuant/che-apple-mail-mcp/issues/465)）。`detail=brief`（預設）只回靜態事件模板、整數參數，以及 `[帳號 - 信箱]` 形式那幾行的帳號代號，只要模板是編譯期字串（Mail 自己的都是），就不含帳號名稱、主旨或 Message-ID；`detail=detailed` 另附原始訊息，**內含帳號識別資訊與來信內容，不要貼進公開 issue**。窗口上限 60 分鐘，時間必須帶 UTC 偏移；續查用 `since=next_start`、`offset=next_offset` 加同一個 `until` 與 `events`。`events` 只保留 `event` 與所給名稱完全相等的事件：可以是模板、`imap.append_uid_received` 或 `<template withheld>`（被收回的模板不能用原文選取，也沒有子字串比對），簡短與詳細模式都可用；回應不回傳這些值，只回報 `event_filter_count`（[#466](https://github.com/PsychQuant/che-apple-mail-mcp/issues/466)）。查不到任何事件不代表動作沒發生。同時最多兩次讀取，第三次回 `status: unavailable`、`reason: busy` 且不啟動讀取（[#467](https://github.com/PsychQuant/che-apple-mail-mcp/issues/467)）。僅在 macOS 27.2／Mail 16.0 驗證過；需要 admin 群組的使用者 |
 
 </details>
@@ -436,7 +436,7 @@ open "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation
 ```
 
 1. 找到 **CheAppleMailMCP** 並啟用 **Mail.app** 的權限
-2. 如果使用 Claude Code，也要加入 **Terminal** 或 **iTerm**
+2. 清單裡沒有的話，執行 `~/bin/CheAppleMailMCP --setup`，按 Automation 旁的 **Check**：要由這個程式自己提出要求，macOS 才會加入這一項
 
 ### 步驟 4：重新啟動 Claude
 

@@ -140,7 +140,18 @@ final class PermissionReportTests: XCTestCase {
         let text = report().text
         XCTAssertFalse(text.contains("not this binary"), text)
         XCTAssertEqual(text.components(separatedBy: "this binary only when it is its own responsible process").count - 1,
-                       2, text)
+                       1, text)
+    }
+
+    // spec-example: permission-check / Report names the responsible process
+    func testReportNamesTheResponsibleProcess() {
+        var r = report()
+        XCTAssertFalse(r.text.contains("Responsible process:"), r.text)
+        r.responsible = ResponsibleProcess(pid: 7, path: "/Applications/H\nost", isSelf: false)
+        XCTAssertTrue(r.text.contains("\nResponsible process: /Applications/H\\u{000A}ost\n"), r.text)
+        r.responsible = ResponsibleProcess(pid: 7, path: "/b/CheAppleMailMCP", isSelf: true)
+        XCTAssertTrue(r.text.contains("\nResponsible process: /b/CheAppleMailMCP (this binary)\n"), r.text)
+        XCTAssertNotNil(InstallCheck.parseReport(r.text), "--check-installs must still read the report")
     }
 
     // spec-example: permission-check / Report names the check tools
@@ -150,7 +161,8 @@ final class PermissionReportTests: XCTestCase {
             XCTAssertTrue(text.contains("check_fda"), text)
             XCTAssertTrue(text.contains("check_automation"), text)
             XCTAssertTrue(text.contains("check_accessibility"), text)
-            XCTAssertTrue(text.contains("this binary's own grant"), text)
+            XCTAssertTrue(text.contains("all three are judged for the process macOS holds responsible"), text)
+            XCTAssertFalse(text.contains("own grant"), "Automation is not always this binary's own: \(text)")
             XCTAssertTrue(text.contains("/opt/test/CheAppleMailMCP"), text)
         }
     }

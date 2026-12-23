@@ -12,9 +12,10 @@ import SwiftUI
 /// but this runloop only *starts* under --setup — the stdio MCP path never enters
 /// it. (#213)
 ///
-/// The window names *candidates* (terminal / Claude Desktop / binary), it does
-/// NOT claim to auto-name the exact responsible app — there is no reliable
-/// in-process API for that (#214). The functional probe is the source of truth.
+/// The window runs as its own responsible process (`OwnGrants`, #772), so the states it
+/// shows are this binary's own and turn green when this binary is granted. With
+/// CHE_MAIL_OWN_GRANTS=never, or when the switch fails, they are those of the app that
+/// started it.
 enum SetupWindow {
     @MainActor
     static func run() {
@@ -130,7 +131,7 @@ struct SetupView: View {
                         .font(.caption).foregroundColor(.secondary)
                 }
             }
-            Text("macOS grants Full Disk Access to the app that LAUNCHED this server — your terminal (Ghostty / Terminal / iTerm) for Claude Code, or Claude Desktop. If you run the binary directly, grant the binary below. macOS can't tell us which one automatically, so add whichever launched this server.")
+            Text("Add the binary below, and give it all three permissions in this window. When the server starts it uses its own permissions if that adds one and loses none, so it then works in every terminal and background session. Any program you run can start this binary and use what you grant it. Claude Desktop runs its own copy; open the setup window of that copy to grant it.")
                 .font(.caption).foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
