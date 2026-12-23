@@ -21,6 +21,9 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+## [6.2.0] - 2026-12-23
+
+- `binary_version` 6.1.0 → 6.2.0, so the plugin ships the binary that uses its own permissions when that adds one and loses none ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)), and that has reply drafts and attachments on the opt-in direct write. The full list is the server CHANGELOG's [6.2.0].
 - `rules/compose-wrapper-free.md` names reply drafts on the opt-in direct write of `create_draft` ([#478](https://github.com/PsychQuant/che-apple-mail-mcp/issues/478)): what such a draft carries, that only the direct write creates it, and that a write which could not be fully undone takes no other path. It describes a server newer than 6.1.0.
 - `rules/compose-wrapper-free.md` names attachments on the opt-in direct write ([#479](https://github.com/PsychQuant/che-apple-mail-mcp/issues/479)): file names that are not ASCII can be attached there, and files in `~/Library` and hidden folders of the home directory are refused. It describes a server newer than 6.1.0.
 
