@@ -959,6 +959,8 @@ class ArchiveExportPathSopTests(unittest.TestCase):
         self.assertIn('`status: "error"`', items[2])
         self.assertIn("`draft_status_unknown`", items[2])
         self.assertIn("以下為 fallback 路徑，只用於 Step 5.0 列出的三種情形", self.per_email)
+        naming = next(line for line in self.batch.split("\n") if line.startswith("**伺服器命名能力檢查（mail#340）**"))
+        self.assertIn("視同 batch 整批失敗，走 Step 5.1", naming)
 
     def test_no_place_still_sends_a_small_run_to_the_per_email_path(self):
         for gone in ("< 5 封延遲可接受", "（< 5 封 / enriched", "待歸檔 ≥ 5 封且非 enriched"):
@@ -968,23 +970,51 @@ class ArchiveExportPathSopTests(unittest.TestCase):
         self.assertIn("待歸檔 ≥ 1 封且非 enriched", task)
         # every remaining count of five is the confirmation gate, its skip list, or the report examples
         allowed = ("Step 4.5", "過濾後的待歸檔清單 **≥ 5 封**", "- 待歸檔清單 < 5 封 且 沒有 false-positive flag",
-                   "新歸檔: 5 封", "`略過: 無`", "實測 5 封")
+                   "新歸檔: 5 封", "direction 重判: 5 封", "`略過: 無`", "實測 5 封")
         for line in self.text.split("\n"):
             if re.search(r"(?<![0-9])5 封", line):
                 with self.subTest(line=line[:80]):
                     self.assertTrue(any(word in line for word in allowed))
 
+    def direction_rule(self):
+        return between(self.batch, "`direction_inferred: true` 消費規則", "**版本邊界**：binary **< v2.26.0**")
+
     def test_a_doubtful_direction_is_corrected_in_the_file_the_batch_wrote(self):
-        rule = next(line for line in self.batch.split("\n") if "`direction_inferred: true` 消費規則" in line)
+        rule = self.direction_rule()
         self.assertNotIn("逐封改走 Step 5.1", rule)
         self.assertIn("只改該檔 frontmatter 的 `direction` 一行（就地改，不重打整檔）", rule)
         self.assertIn("不重抓內文、不另寫一份", rule)
+
+    def test_every_inferred_direction_is_judged_again_whatever_the_corpus(self):
+        # one sent mail is never a mixed corpus, so a mixed-only rule left it `received`
+        rule = self.direction_rule()
+        self.assertIn("**每一個帶此欄位的 item 都要重判，不論 corpus 有幾封、看起來是單向還是混合向**", rule)
+        self.assertNotRegex(rule, r"混合向 corpus 且|混合向時|只有混合")
+        self.assertIn("`email_addresses` 聯集", rule)
+        self.assertIn("相符而檔案寫的是 `received` → 改成 `sent`", rule)
+        self.assertIn("不相符，或聯集是空的 → 維持檔案原值", rule)
+        self.assertIn("已經是 `sent` 的不改回 `received`", rule)
+
+    def test_the_inferred_field_is_not_described_as_exchange_only(self):
+        rule = self.direction_rule()
+        self.assertIn("身分快照不存在或已過期", rule)          # README "Export identity cache": every item carries it then
+        self.assertIn("已比對到自己地址而寫成 `sent` 的也帶", rule)
+        field = next(line for line in self.batch.split("\n") if line.startswith("- `direction_inferred: true`"))
+        self.assertIn("每一個都要重判", field)
+
+    def test_step_7_reports_the_second_judgement(self):
+        step7 = sop_section("### Step 7: 輸出報告")
+        self.assertIn("direction 重判: 5 封(伺服器標 direction_inferred),改正 1 封為 sent", step7)
+        self.assertIn("`direction 重判` 一行（#718）只在有 item 帶 `direction_inferred: true` 時顯示", step7)
+        self.assertIn("direction 無法重判: N 封", step7)
 
     def test_the_subject_source_exists_when_the_preview_was_skipped(self):
         # a run under five mails usually skips the Step 4.5 preview, so the slice comes from the Step 4 list
         note = next(line for line in self.batch.split("\n") if "`id→subject` preview slice 必須保留" in line)
         self.assertIn("略過預覽時", note)
         self.assertIn("Step 4 待歸檔清單", note)
+        phase0 = next(line for line in self.text.split("\n") if line.startswith("- `subject` = **Step 4.5 preview**"))
+        self.assertIn("略過預覽時取自 Step 4 待歸檔清單", phase0)
 
     def test_the_confirmation_gate_is_unchanged(self):
         gate = between(self.text, "### Step 4.5:", "### Step 5: ")

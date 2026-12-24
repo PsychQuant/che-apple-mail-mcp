@@ -1482,7 +1482,9 @@ batch_export_emails_markdown(
 
 > **為什麼不能由 mailbox 推導（歷史教訓，mail#316）**：Gmail 寄出信存於 `[Gmail]/全部郵件`——All Mail 是**雙向超集**，mailbox 名稱結構上不攜帶 direction 資訊。舊版 SOP 的「依 mailbox 拆兩批」在 All-Mail 來源的 corpus 上把自寄信全標 `received`（實測 5 封 thread 3 封誤標、且為 frozen frontmatter 持久化）。**任何**「從信所在 mailbox 導 direction」的做法（含 per-email fallback）都同樣錯——正確依據只有 sender identity。
 
-> **`direction_inferred: true` 消費規則（fail-open 揭露）**：own-addresses 聯集為空（如全 EWS 帳號——地址不在本機 mapping）時，工具整批回退到舊 mailbox-label 行為，並在**每個** written manifest item 標 `direction_inferred: true`（negative-only：identity 判定成功的 item **無**此欄位）。SOP 消費：偵測到任一 item 帶此欄位 → 在 **Step 7 報告揭露**「該批 direction 為 mailbox-label 推測、非 sender-identity 判定」；混合向 corpus 且出現此欄位時，direction 不可信，逐封以 Step 5.1 的 sender-identity 規則在 client 端重判；檔案已由批次寫出，所以只改該檔 frontmatter 的 `direction` 一行（就地改，不重打整檔），不重抓內文、不另寫一份（#718）。
+> **`direction_inferred: true` 消費規則（fail-open 揭露）**：伺服器對身分資料不夠確定的 written manifest item 標 `direction_inferred: true`（negative-only：身分資料完整且判定成功的 item **無**此欄位）。有兩種來源：(a) 身分快照不存在或已過期，只有本機的主要地址可用，這時**每個** written item 都帶，已比對到自己地址而寫成 `sent` 的也帶，小批次很常見；(b) 該信所在帳號的地址不明（例如 Exchange 帳號的地址不在本機 mapping）或寄件人解析不出地址，`direction` 回退到 mailbox label，而本 SOP 不帶 `mailbox`，所以寫成 `received`。
+>
+> SOP 消費（#718）：**每一個帶此欄位的 item 都要重判，不論 corpus 有幾封、看起來是單向還是混合向**，只有一封也一樣，含 `skip_partial` 補呼叫的 manifest。重判用 Step 5.1 的 sender-identity 規則：拿 `written_path` 檔案 frontmatter 的 `sender` 比對 Step 3 `list_accounts` 結果的全帳號 `email_addresses` 聯集（不分大小寫）。相符而檔案寫的是 `received` → 改成 `sent`；不相符，或聯集是空的 → 維持檔案原值。已經是 `sent` 的不改回 `received`：伺服器比對過 `From` 的每個地址，frontmatter 只留一個。檔案已由批次寫出，所以只改該檔 frontmatter 的 `direction` 一行（就地改，不重打整檔），不重抓內文、不另寫一份。重判的封數與改正的封數記下來，在 **Step 7 報告揭露**。
 
 > **版本邊界**：binary **< v2.26.0** 無 per-email 判定（`mailbox` 參數 substring 標整批、manifest 無 `direction_inferred` 鍵）→ 必須沿用舊「依 direction 拆兩批」紀律（見本檔 git history 的舊版 Step 5.0），或先升級 binary。偵測法：manifest item 全無 `direction_inferred` 且 binary 版本 < 2.26.0。
 
@@ -1503,7 +1505,7 @@ batch_export_emails_markdown(
 - **`draft_status_unknown`（#580，必須在下一條 `status:"error"` 規則之前先分類）**：帶 `skip_drafts: true` 時，伺服器判不出草稿狀態的信會回 `status:"error"`，且 `error` 字串以 `draft_status_unknown:` 開頭（沒有獨立的 code 欄位）。這類 item **絕不**走 Step 5.1 補抓（那會把選項要攔下的信匯出），也**絕不**用 `get_email_headers` 缺少 `com.apple.mail-draft` 之類的訊號判為非草稿而放行（缺席不能證明不是草稿）。處置：留在歸檔之外，Step 7 報告只列 id／數量，**不引用 `error` 原文**（它可能帶查詢錯誤，見 Trust boundary）。`get_email_headers` 的 `X-Uniform-Type-Identifier` 只能把它標成「確認是草稿」，不能把它標成「確認不是草稿」。
 - 其餘 `status: "error"` item（**不含**上一條）**恆無** `written_path`；`message_id` **視錯誤階段而定**（write-error / filename-escape-error 兩 branch 仍帶 `message_id`，fetch-error 則無）→ 該 id 一律 (a) 在 Step 7 報告揭露、(b) 走 **Step 5.1 fallback** 補抓（`draft_status_unknown` 除外，見上一條）（refetch 會自 live email 重取 message_id）；不得當成已寫。
 - `status: "skipped"`（dedup 命中）item 通常**無新** `written_path`。
-- `direction_inferred: true`（binary v2.26.0+，mail#316）為**條件性**欄位：只在 fail-open 回退時出現於 written item（見上方消費規則）；缺席 = sender-identity 判定成功（或 binary 過舊，鍵不存在——以版本邊界區分）。
+- `direction_inferred: true`（binary v2.26.0+，mail#316）為**條件性**欄位：只在身分資料不完整或 fail-open 回退時出現於 written item，每一個都要重判（見上方消費規則）；缺席 = 以完整身分資料判定成功（或 binary 過舊，鍵不存在——以版本邊界區分）。
 - manifest **不帶** `date`／`subject`／`thread_key`。故 Step 6 index / Step 8.5 Phase 0 若要這些欄位：`date`／`thread_key` 取自**寫出的 md frontmatter**（工具已寫入這兩個 frozen 欄位）；`subject` **不在** frontmatter（只在 body `Subject:` 行）→ 取自 **Step 4.5 preview** 的 `id→subject`（乾淨，非 body-line heuristic）。manifest 只提供「哪個 id → 哪個 message_id → 哪個 written_path」的骨架。
   > **`id→subject` preview slice 必須保留到 Step 8.5 Phase 0**：這份 Step 4.5 preview 狀態須保留至 Phase 0（4.5→8.5），即使批次命名已交由伺服器處理。Step 4.5 略過預覽時（例如待歸檔 1 到 4 封），同一份 `id→subject` 直接取自 Step 4 待歸檔清單的搜尋列，一樣保留到 Phase 0。若 agent 未保留、Phase 0 取不到某 id 的乾淨 subject → **fallback 讀該 md 的 body `Subject:` 行**（即 Phase 1 的 heuristic），而非寫空 subject。
 - **Step 8.5 本次由 plugins#110 改為兩 phase**：Phase 0 消費本 run manifest 做機械化 reconciliation（乾淨、零 body-heuristic），Phase 1 仍全量重掃 `${output_dir}` frontmatter 收斂歷史孤兒——manifest 消費是**本次已落地**的能力。
@@ -1990,6 +1992,8 @@ mailbox 欄位讀不到: 1 筆
 草稿狀態不明(未歸檔): 1 封(draft_status_unknown)
 草稿檢查不可用: 3 封(is_draft 為 null,已歸檔,改用 mailbox 名稱 drop-set)
 
+direction 重判: 5 封(伺服器標 direction_inferred),改正 1 封為 sent
+
 Thread 索引: 2 new threads, 3 existing threads updated
   - "Meeting notes": 3 new messages (total 5)
   - "Report feedback": 2 new messages (total 2, new thread)
@@ -2022,6 +2026,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `日期讀不出而保留: N 封` 一行（#600）只在 `dedup_strategy` 是 `last_archived` 或 `both` 且 N 大於 0 時顯示，數字是 Step 4.1 因信件日期讀不出來而保留的信；`last_archived` 下它們每次執行都會重抓。
 `草稿排除` 與 `草稿狀態不明` 兩行（#580）只在數量大於 0 時顯示；前者取自 manifest 的 `drafts_skipped` 加上 Step 5.1 逐信檢查排除的數量，後者是 `draft_status_unknown` item 的數量，只列 id，不引用 `error` 原文。草稿排除能力檢查沒過（舊 binary）時改印一行揭露，見 Step 5.0。
 `草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
+`direction 重判` 一行（#718）只在有 item 帶 `direction_inferred: true` 時顯示，改正 0 封也顯示：數字是 Step 5.0 重判的封數與改成 `sent` 的封數。`list_accounts` 的結果可能沒有別名，所以沒改正的信裡，用別名寄出的仍會記成 `received`；聯集是空的時候，這一行改寫成「direction 無法重判: N 封(沒有可用的自己的地址),維持伺服器的推測值」。
 Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
 
 ### Step 8: 覆蓋率稽核（Coverage Audit）（v2.4.0+）
