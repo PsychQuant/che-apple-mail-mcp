@@ -4,11 +4,16 @@
 This reads headings and keywords only. It is not `spectra validate` and does not claim to accept or reject the same
 files; it catches a spec whose Requirements section holds no requirement, which is what #678 reported."""
 from pathlib import Path
+import os.path
 import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 SPECS = ROOT / "openspec/specs"
+SOP = ROOT / "plugin/commands/archive-mail.md"
+# A list of the limits the version accepts, not of what it does; it uses neither SHALL nor MUST. Closed: any other
+# requirement without one of the words is reported.
+NO_KEYWORD = {("smart-mailboxes", "Limits this version accepts")}
 
 
 def without_blocks(text):
@@ -23,18 +28,17 @@ def split_at(marker, text):
     return list(zip((title.strip() for title in parts[1::2]), parts[2::2]))
 
 
-def structure_problems(text):
+def structure_problems(text, spec="sample"):
     sections = split_at("## ", without_blocks(text))
     problems = [f"no `## {name}` section" for name in ("Purpose", "Requirements")
                 if name not in [title for title, _ in sections]]
     requirements = split_at("### Requirement:", "".join(body for title, body in sections if title == "Requirements"))
     if not requirements:
         return problems + ["no `### Requirement:` under `## Requirements`"]
-    # Per spec, not per requirement: smart-mailboxes "Limits this version accepts" is a list of accepted limits and
-    # uses neither word.
-    if not any(re.search(r"\b(SHALL|MUST)\b", body) for _, body in requirements):
-        problems.append("no requirement uses SHALL or MUST")
     for title, body in requirements:
+        statement = body.split("#### Scenario:", 1)[0]
+        if (spec, title) not in NO_KEYWORD and not re.search(r"\b(SHALL|MUST)\b", statement):
+            problems.append(f"requirement without SHALL or MUST: {title}")
         scenarios = split_at("#### Scenario:", body)
         if not scenarios:
             problems.append(f"requirement without a `#### Scenario:`: {title}")
@@ -68,7 +72,7 @@ class OpenSpecStructureTests(unittest.TestCase):
         self.assertIn("archive-mail-attachments", [path.name for path in folders])
         for folder in folders:
             with self.subTest(spec=folder.name):
-                self.assertEqual(structure_problems((folder / "spec.md").read_text(encoding="utf-8")), [])
+                self.assertEqual(structure_problems((folder / "spec.md").read_text(encoding="utf-8"), folder.name), [])
 
     def test_the_check_reports_each_missing_part(self):
         self.assertEqual(structure_problems(GOOD), [])
@@ -80,6 +84,11 @@ class OpenSpecStructureTests(unittest.TestCase):
                                                   "no `### Requirement:`"),
             "no purpose": (GOOD.replace("## Purpose", "## About"), "no `## Purpose`"),
             "no SHALL or MUST": (GOOD.replace("SHALL", "can"), "SHALL or MUST"),
+            "SHALL only in a scenario": (GOOD.replace("tool SHALL do", "tool does").replace("it does\n", "it SHALL\n"),
+                                         "SHALL or MUST: One"),
+            "one of two requirements without SHALL": (
+                GOOD + GOOD.split("## Requirements\n")[1].replace("One", "Two").replace("SHALL", "can"),
+                "SHALL or MUST: Two"),
             "no scenario": (GOOD.replace("#### Scenario:", "#### Case:"), "without a `#### Scenario:`"),
             "no THEN": (GOOD.replace("**THEN**", "then"), "**WHEN** and **THEN**"),
         }
@@ -88,6 +97,21 @@ class OpenSpecStructureTests(unittest.TestCase):
                 problems = structure_problems(text)
                 self.assertEqual(len(problems), 1, problems)
                 self.assertIn(expected, problems[0])
+
+    def test_the_attachment_link_example_is_what_the_shipped_recipe_writes(self):
+        # The link depends on the folder of the Markdown file, so the scenario has to name both folders.
+        block = re.search(r"<!-- archive-mail-path-recipe:start -->\s*```python\n(.*?)\n```", SOP.read_text(encoding="utf-8"),
+                          re.S).group(1)
+        recipe = {"__name__": "path_recipe"}
+        exec(compile(block, "archive-mail.md:path", "exec"), recipe)
+        spec = (SPECS / "archive-mail-attachments/spec.md").read_text(encoding="utf-8")
+        steps = dict(split_at("#### Scenario:", spec))["A name with spaces and an ampersand"]
+        name, email, folder = re.search(r"attachment `([^`]+)` of the email `([^`]+/[^`]+\.md)` is saved to `([^`]+)/`",
+                                        steps).groups()
+        safe = recipe["safe_leaf"](name)
+        self.assertIn(f"named `{safe}`", steps)
+        url = recipe["relative_link_url"](os.path.relpath(f"{folder}/{safe}", os.path.dirname(email)))
+        self.assertIn(f"`[{recipe['markdown_label'](safe)}]({url})`", steps)
 
 
 if __name__ == "__main__":

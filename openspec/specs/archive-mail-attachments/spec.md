@@ -108,11 +108,11 @@ This requirement does not say what a partial `attachment_routing` does to the su
 
 The name of a saved file SHALL come from the `safe_leaf` recipe in `plugin/commands/archive-mail.md`: visible characters (spaces, `&`, CJK text, emoji) stay as they are, and the recipe normalises the name to Unicode NFC, removes control characters, `/`, `\` and leading dots, trims surrounding whitespace, and cuts the name to 200 bytes of UTF-8. An attachment whose name is empty after that SHALL be named after `attachment-` and the first 12 hexadecimal digits of the SHA-256 of its original name. A name that is still empty, `.` or `..`, or still holds a separator or a control character, SHALL be replaced with `unnamed`. When the target folder already holds that name and the run has no record that the same source wrote it, the workflow SHALL add `-2`, `-3` and so on before the extension and SHALL NOT overwrite the other file; a retry for the same source SHALL use the same path again.
 
-Percent-encoding SHALL be applied only to the URL of a Markdown link, once, by `relative_link_url` from the unencoded relative path, keeping `/` and the unreserved characters. It SHALL NOT be applied to the name on disk. The text shown for a link SHALL be the safe filename passed through `markdown_label`, which escapes ASCII punctuation, so that a sender cannot plant a link through an attachment's name.
+Percent-encoding SHALL be applied only to the URL of a Markdown link, once, by `relative_link_url` from the unencoded path relative to the folder of the email's Markdown file, keeping `/` and the unreserved characters. It SHALL NOT be applied to the name on disk. The text shown for a link SHALL be the safe filename passed through `markdown_label`, which escapes ASCII punctuation, so that a sender cannot plant a link through an attachment's name.
 
 #### Scenario: A name with spaces and an ampersand
 
-- **WHEN** the attachment `Figures & Tables20260408.docx` of the email `2026-04-08_Re--Analysis-plan.md` is saved
+- **WHEN** the attachment `Figures & Tables20260408.docx` of the email `correspondence/2026-04-08_Re--Analysis-plan.md` is saved to `correspondence/attachments/2026-04-08_Re--Analysis-plan/`
 - **THEN** the file on disk is named `Figures & Tables20260408.docx`
 - **AND** its link reads `[Figures \& Tables20260408\.docx](attachments/2026-04-08_Re--Analysis-plan/Figures%20%26%20Tables20260408.docx)`
 
@@ -129,7 +129,7 @@ Percent-encoding SHALL be applied only to the URL of a Markdown link, once, by `
 ---
 ### Requirement: Attachment block placement in Markdown
 
-After saving an email's attachments, the workflow SHALL insert an attachment block into its Markdown, after the signature and before the thread quote. The thread quote SHALL be taken to start at the first line that matches `差出人:`, `寄件者:`, `From:` or `On .* wrote:`; when there is none, the block SHALL go at the end of the body.
+After saving an email's attachments, the workflow SHALL insert an attachment block into its Markdown, after the signature and before the thread quote. The thread quote SHALL be taken to start at the first line of the email's own body that matches `差出人:`, `寄件者:`, `From:` or `On .* wrote:`; the frontmatter and the header the archive template writes above the body (the simple template writes a `From:` line there) SHALL NOT be looked at. When no line of the body matches, the block SHALL go at the end of the body.
 
 The block SHALL have up to two sections: `Inline images:` with one `![label](url)` line per image, then `Attachments:` with one `[label](url) (size KB)` line per file. A section with nothing to list SHALL be left out, and an email with neither SHALL get no block, apart from the case in Requirement: Reply without attachments emits cross-reference.
 
@@ -140,8 +140,8 @@ The block SHALL have up to two sections: `Inline images:` with one `![label](url
 
 #### Scenario: An original email without a quote
 
-- **WHEN** an email with one attachment has no line that matches the quote patterns
-- **THEN** the `Attachments:` section is the last thing in the body
+- **WHEN** an email with one attachment has no line in its body that matches the quote patterns, and the file's header holds `From: Ada`
+- **THEN** the `Attachments:` section is the last thing in the body, and the header is unchanged
 
 #### Scenario: Inline images and attachments together
 
@@ -203,7 +203,7 @@ The run report SHALL state how many attachments were downloaded, how many of the
 ---
 ### Requirement: Coverage audit checks saved attachments on disk
 
-After the report, the workflow SHALL compare, for every newly archived email, the number of attachments `list_attachments` gives with the files on disk, and the number of inline `cid:` images in the HTML body with the files under `{email_md_stem}/inline/`. It SHALL warn when files are missing, naming separately the attachments whose destination was refused in this run, the inline images that have only a note, and the inline images that have neither a file nor a note. It SHALL also read each file's size and warn about every file of 0 bytes, whether or not the numbers match.
+After the report, the workflow SHALL compare, for every newly archived email, the number of attachments `list_attachments` gives with the files on disk, and the number of inline `cid:` images in the HTML body with the files under `{email_md_stem}/inline/`. It SHALL warn when files are missing, naming separately the attachments whose destination was refused in this run, the inline images that have only a note, and the inline images that have neither a file nor a note. An inline image that reuses the file this run saved for the same cid in the same thread SHALL count as saved, although the file stands under another email's folder. It SHALL also read each file's size and warn about every file of 0 bytes, whether or not the numbers match.
 
 #### Scenario: The number matches but a file is empty
 
@@ -214,3 +214,8 @@ After the report, the workflow SHALL compare, for every newly archived email, th
 
 - **WHEN** an email has two attachments, one saved and one refused with `destination_rejected`
 - **THEN** the audit says that one attachment was not saved because its destination was rejected, and does not also warn that one is missing
+
+#### Scenario: A repeated signature image is not reported as missing
+
+- **WHEN** a reply repeats `cid:A1`, which this run already saved for an earlier email of the same thread, and the reply has no `inline/` folder
+- **THEN** the audit counts that image as saved and gives no warning for it
