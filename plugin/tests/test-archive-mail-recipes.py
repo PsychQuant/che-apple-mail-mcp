@@ -997,7 +997,7 @@ class ArchiveSentRowsSopTests(unittest.TestCase):
     def test_excluding_sent_is_described_where_it_is_configured(self):
         self.assertIn("scoped 的列同樣套 drop-set，(b) 也不套用", self.paragraph("> **`exclude_mailboxes` 排除了 Sent 匣的帳號**"))
         row = next(line for line in (PLUGIN / "CLAUDE.md").read_text().split("\n") if line.startswith("| `exclude_mailboxes` |"))
-        self.assertIn("排除 `Sent` 時，收件人搜尋不歸檔該帳號的寄出信", row)
+        self.assertIn("排除 `Sent` 時，收件人搜尋不歸檔該帳號 Sent 匣的寄出信（它底下的子信箱要另寫條目）", row)
 
     def test_the_recipe_inputs_are_described_once(self):
         rule = self.paragraph("> 傳入值：`special` 是該帳號的")
