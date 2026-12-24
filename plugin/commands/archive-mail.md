@@ -36,8 +36,8 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_c
 | `exclude_mailboxes` | search 跳過(垃圾郵件 / 草稿等);`Inbox`/`Drafts`/`Sent`/`Trash`/`Junk` 會展開成該帳號實名(#594)|
 | `sender_includes` | Layer 2 post-fetch: keep thread 若任一 message sender 含 substring(v2.20.0+, #84)|
 | `sender_excludes` | Layer 2 post-fetch: drop thread 若任一 message sender 含 substring(v2.20.0+, #84)|
-| `recipient_includes` | Layer 2 post-fetch: keep thread 若任一 message recipient 含 substring(v2.20.0+, #84)|
-| `recipient_excludes` | Layer 2 post-fetch: drop thread 若任一 message recipient 含 substring(v2.20.0+, #84)|
+| `recipient_includes` | Layer 2 post-fetch: keep thread 若任一 message 的 To 含 substring(v2.20.0+, #84;只比對 To,不含 Cc／Bcc;有搜尋列沒帶 `to` 的 thread 不丟,#663)|
+| `recipient_excludes` | Layer 2 post-fetch: drop thread 若任一 message 的 To 含 substring(v2.20.0+, #84;只比對 To,不含 Cc／Bcc,#663)|
 | `subject_includes` | Layer 2 post-fetch: keep thread 若任一 message bare subject 含 substring(v2.20.0+, #76)|
 | `subject_excludes` | Layer 2 post-fetch: drop thread 若任一 message bare subject 含 substring(v2.20.0+, #76)|
 | `distributed_archives` | YAML 清單:分派去向的 archive 目錄(不限 symlink、不限在 `output_dir` 底下)。Step 2.1 把這些目錄的 `message_id` 併入 capture 層 dedup set,支援 capture-then-distribute 工作流(v2.38.0+, #285)|

@@ -1291,6 +1291,11 @@ class ArchiveRecipientAxisTests(unittest.TestCase):
                     self.assertEqual((kept, reasons, undecided), (1, [], 1))
                     self.assertIn("kept 1 threads the recipient filters could not decide (search rows without To)", report)
 
+    def test_a_cc_on_the_row_is_never_read_in_place_of_a_missing_to(self):
+        row = dict(self.fallback(), cc=[self.ANN])
+        self.assertEqual(self.refine([row], recipient_excludes=[self.ANN])[:3], (1, [], 1))
+        self.assertEqual(self.refine([row], recipient_includes=[self.BOB])[:3], (1, [], 1))
+
     def test_an_empty_to_is_known_and_is_judged(self):
         self.assertEqual(self.refine([self.full([])], recipient_includes=[self.ANN])[:3], (0, ["recipient_includes"], 0))
 
@@ -1317,6 +1322,11 @@ class ArchiveRecipientAxisTests(unittest.TestCase):
                      "| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |"):
             with self.subTest(word=word):
                 self.assertIn(word, section)
+        rows = [line for line in DOCUMENT.read_text().split("\n") if line.startswith("| `recipient_")]
+        self.assertEqual(len(rows), 2)                                  # the field table at the top of the command
+        for line in rows:
+            with self.subTest(line=line[:30]):
+                self.assertIn("只比對 To,不含 Cc／Bcc", line)
         guide = (DOCUMENT.parents[1] / "CLAUDE.md").read_text()
         for line in guide.split("\n"):
             if line.startswith(("| `recipient_includes`", "| `recipient_excludes`", "- **比對內容**")):
