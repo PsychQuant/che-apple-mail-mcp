@@ -119,6 +119,15 @@ for key, entry in new_threads:
     del entry.participants_set
 ```
 
+**每封信排在哪裡（#644、#685）**：
+
+- 時區已知的值依 UTC 時刻排；RFC 的 `-0000` 就是 UTC 時刻。
+- 只有日期的值排在那一天的開頭；沒有時區的值依寫明的日期與時刻排。
+- 整個值被拒、但仍讀得出日期與時刻的 RFC 寫法（例如時區是裸 `CST`、`KST`，或時刻後面接 `PM`）也依寫明的日期與時刻排，與真正時刻的差距不超過那個時區的 offset；沒寫時刻的排在那一天的開頭。
+- 其餘排在最後：讀不出是哪一天的值、ISO 開頭但整個值被拒的（例如 `2026-06-30T10:00:00 CST`），以及年份 1 或 9999 帶 offset、換算成 UTC 會超出範圍的值。
+
+只有日期、沒有時區或時區不明的值，一天之內的先後無法從歸檔還原（歸檔只存寄件人寫的日期）。
+
 ### Step 5: 寫入新的 `.threads.json`
 
 ```json
@@ -132,7 +141,7 @@ for key, entry in new_threads:
 
 **頂層加 `rebuilt_from` 欄位**，記錄這次是從 frontmatter 重建的（而非 archive-mail 增量維護）。方便區分。
 
-`unreadable_dates` 只進 Step 6 的報告，不寫進 `.threads.json`：thread entry 的欄位不變，這些信仍在 `messages` 裡；讀得出日期的依那一天排，連日期都讀不出的排在該 thread 最後。只有日期、沒有時區或時區不明的值，一天之內的先後無法從歸檔還原（歸檔只存寄件人寫的日期）；時區名稱讀不懂的值（例如裸 `CST`）依它寫明的那一天排，排在那一天的開頭；RFC 的 `-0000` 依 UTC 時刻排（#644）。
+`unreadable_dates` 只進 Step 6 的報告，不寫進 `.threads.json`：thread entry 的欄位不變，這些信仍在 `messages` 裡，位置依 Step 4 的規則。
 
 ### Step 6: 輸出報告
 
@@ -158,10 +167,12 @@ Backup: .threads.json.bak.20260422_150109
 Issues:
   ⚠️ 2024-07-14_Old-email.md: missing frontmatter (legacy md, needs backfill)
   ⚠️ 2024-07-14_Another-old.md: missing thread_key
-  ⚠️ 2024-07-14_Odd-date.md: date unreadable (placed by its day if one can be read, otherwise last in its thread; kept)
+  ⚠️ 2024-07-14_Odd-date.md: date unreadable (placed by the day and time written if they can be read; otherwise, or if its UTC time is outside years 1-9999, last in its thread; kept)
 
 ═══════════════════════════════════════════
 ```
+
+每個 thread 括號裡的起迄日期取自 `thread_bounds` 給的 `first_message`／`last_message`，不取排序後的第一封與最後一封（排在頭尾的可能是日期讀不出、只依寫明的日期與時刻擺放的信）；值是 `null` 時寫 `unknown`。
 
 ### Step 7: 比對新舊 index（可選 sanity check）
 

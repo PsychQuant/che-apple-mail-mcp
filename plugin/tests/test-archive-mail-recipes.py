@@ -992,14 +992,85 @@ class ArchiveThreadOrderTests(unittest.TestCase):
             ordered, unreadable = self.dates["thread_order"](list(perm))
             self.assertEqual([m["date"] for m in ordered], [jan, cst, kst, dec])
             self.assertEqual(unreadable, ["b.md", "c.md"])
-        got, unreadable = self.order("garbage", "2026-07-01T00:00:00Z")
-        self.assertEqual((got, unreadable), (["2026-07-01T00:00:00Z", "garbage"], ["f0.md"]))
+        late, junk = {"date": "2026-07-01T00:00:00Z", "file": "b.md"}, {"date": "garbage", "file": "a.md"}
+        for perm in itertools.permutations([junk, late]):
+            self.assertEqual(self.dates["thread_order"](list(perm)), ([late, junk], ["a.md"]))
+        for first, second in (("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00Z"),
+                              ("2026-06-30T10:00:00Z", "Tue, 30 Jun 2026 10:00:00 -0000")):
+            tied = [{"date": first, "file": "a.md"}, {"date": second, "file": "b.md"}]   # equal keys: file name decides
+            for perm in itertools.permutations(tied):
+                self.assertEqual(self.dates["thread_order"](list(perm)), (tied, []))
         key = self.dates["thread_sort_key"]
         self.assertEqual(key("Tue, 30 Jun 2026 10:00:00 -0000", "x")[:3], key("2026-06-30T10:00:00Z", "x")[:3])
-        self.assertEqual(self.order("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00Z")[1], [])
-        self.assertEqual(key(cst, "x"), key("2026-06-30", "x"))   # placed like a date-only value of that day
+        self.assertEqual(key(cst, "x"), key("2026-06-30T10:00:00", "x"))   # placed like a zone-less value (#685)
         self.assertEqual(key("2026-06-30", "x"), (0, "2026-06-30", "00:00:00", "x"))           # unchanged
         self.assertEqual(key("2026-06-30T10:00:00", "x"), (0, "2026-06-30", "10:00:00", "x"))  # naive: unchanged
+
+    def test_a_refused_zone_reply_stays_after_its_parent(self):
+        # #685: 20:00 US Central is 02:00Z the next day; the start of its written day put the reply before the parent
+        parent = {"date": "2026-06-30T15:00:00Z", "file": "b.md"}
+        reply = {"date": "Tue, 30 Jun 2026 20:00:00 CST", "file": "a.md"}
+        for perm in itertools.permutations([parent, reply]):
+            self.assertEqual(self.dates["thread_order"](list(perm)), ([parent, reply], ["a.md"]))
+
+    def test_shapes_the_day_reader_reads_and_the_parser_refuses(self):
+        # spec-example: archive-mail-thread-order / shapes placed by their written day and clock
+        for value, day, clock in [
+                ("Tue, 30 Jun 2026 10:00:00 CST", "2026-06-30", "10:00:00"),              # refused zone name
+                ("Tue, 30 Jun 2026 10:00:00 PM", "2026-06-30", "22:00:00"),               # AM/PM
+                ("Tue, 30 Jun 2026 12:05 a.m. CST", "2026-06-30", "00:05:00"),
+                ("Tue, 30 Jun 2026 12:05 PM", "2026-06-30", "12:05:00"),
+                ("Tue, 30 Jun 2026 22:00:00 PM", "2026-06-30", "22:00:00"),               # already a 24-hour clock
+                ("Tue, 30 Jun 2026 10:00:00 PMST", "2026-06-30", "10:00:00"),             # a zone name, not PM
+                ("Tue, 30 Jun 2026 10:00:00 +0800 (CS", "2026-06-30", "10:00:00"),        # truncated comment
+                ("Tue, 30 Jun 2026 10:00:00+0800", "2026-06-30", "10:00:00"),             # glued offset
+                ("Tue, 30 Jun 2026 10:00:00 +9900", "2026-06-30", "10:00:00"),            # out-of-range offset
+                ("Tue, 30 Jun 2026 10.30 KST", "2026-06-30", "10:30:00"),
+                ("June 30, 2026", "2026-06-30", "00:00:00"),                              # no clock: start of the day
+                ("June 30, 2026 10:00 PM", "2026-06-30", "22:00:00"),
+                ("Tue, 30 Jun 26 10:00:00 KST", "2026-06-30", "10:00:00"),                # two- and three-digit years
+                ("Tue, 30 Jun 126 10:00:00 KST", "2026-06-30", "10:00:00"),
+                ("Tue Jun 30 10:00:00 CST 2026", "2026-06-30", "10:00:00"),               # asctime with a zone name
+                ("Tue Jun 30 10:00:00 PM 2026", "2026-06-30", "22:00:00"),
+                # The only bare number after the clock is the year, as in to_ymd and in the strict asctime form, even
+                # where the sender may have meant an offset without its sign. One rule for the day, so it sorts first.
+                ("Tue Jun 30 10:00:00 CST 0800", "0800-06-30", "10:00:00")]:
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value))
+                self.assertEqual(self.dates["to_ymd"](value), day)
+                self.assertEqual(self.dates["thread_sort_key"](value, "x"), (0, day, clock, "x"))
+                self.assertEqual(self.dates["thread_order"]([{"date": value, "file": "a.md"}])[1], ["a.md"])
+                self.assertEqual(self.dates["thread_bounds"]([{"date": value, "file": "a.md"}]),
+                                 {"first_message": None, "last_message": None})
+
+    def test_values_with_no_position_sort_last(self):
+        # spec-example: archive-mail-thread-order / values that sort last
+        for value in ["garbage", "", None, 5, "2026-06-30T10:00:00 CST", "2026-06-30 10:00:00 PM",
+                      "0001-01-01T00:00:00+08:00", "Fri, 31 Dec 9999 23:59:59 -0800",
+                      "Tue, 30 Jun 2026 24:00:00 KST", "Tue Jun 30 10:00:00 CST"]:
+            with self.subTest(value=value):
+                self.assertEqual(self.dates["thread_sort_key"](value, "x"), (1, "", "", "x"))
+
+    def test_the_unreadable_list_follows_the_returned_order(self):
+        # spec-example: archive-mail-thread-order / the unreadable list follows the order
+        msgs = [{"date": d, "file": f} for d, f in (("Wed, 1 Jul 2026 09:00:00 KST", "a.md"), ("garbage", "b.md"),
+                ("2026-06-30T12:00:00Z", "c.md"), ("Tue, 30 Jun 2026 10:00:00 CST", "d.md"))]
+        for perm in itertools.permutations(msgs):
+            ordered, unreadable = self.dates["thread_order"](list(perm))
+            self.assertEqual([m["file"] for m in ordered], ["d.md", "c.md", "a.md", "b.md"])
+            self.assertEqual(unreadable, ["d.md", "a.md", "b.md"])
+
+    def test_each_position_is_computed_once(self):
+        dates, calls = recipe("date"), []
+        original = dates["_thread_position"]
+        dates["_thread_position"] = lambda value: calls.append(value) or original(value)
+        msgs = [{"date": "Tue, 30 Jun 2026 10:00:00 CST", "file": "a.md"}, {"date": "2026-07-01", "file": "b.md"},
+                {"date": "garbage", "file": "c.md"}]
+        for name in ("thread_order", "thread_bounds"):
+            with self.subTest(name=name):
+                calls.clear()
+                dates[name](msgs)
+                self.assertCountEqual(calls, [m["date"] for m in msgs])
 
     def test_bounds_ignore_day_placed_values(self):
         # spec-example: archive-mail-thread-order / bounds ignore day-placed values
@@ -1049,7 +1120,8 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
         self.assertNotIn("entry.unreadable_dates", rebuild)
         self.assertIn("report.unreadable_dates.extend(unreadable)", rebuild)
         self.assertIn("`unreadable_dates` 只進 Step 6 的報告，不寫進 `.threads.json`", rebuild)
-        self.assertIn("date unreadable (placed by its day if one can be read, otherwise last in its thread; kept)", rebuild)
+        self.assertIn("date unreadable (placed by the day and time written if they can be read; otherwise, or if its "
+                      "UTC time is outside years 1-9999, last in its thread; kept)", rebuild)
         self.assertNotIn("sorted last in its thread", rebuild)
 
     def test_rebuild_and_view_state_the_day_limit(self):
@@ -1058,7 +1130,27 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
             text = (self.ROOT / name).read_text()
             with self.subTest(name=name):
                 self.assertIn("一天之內的先後無法從歸檔還原", text)
-                self.assertIn("依它寫明的那一天排", text)
+                self.assertIn("依寫明的日期與時刻排", text)
+                self.assertNotIn("依它寫明的那一天排", text)
+                # what still sorts last (#685): no day, ISO-prefixed but refused, UTC conversion overflow
+                self.assertIn("`2026-06-30T10:00:00 CST`", text)
+                self.assertIn("年份 1 或 9999 帶 offset", text)
+
+    def test_the_rebuild_rules_sit_under_step_4_where_the_order_is_made(self):
+        text = (self.ROOT / "archive-mail-rebuild-threads.md").read_text()
+        step = text[text.index("### Step 4:"):text.index("### Step 5:")]
+        self.assertIn("依寫明的日期與時刻排", step)
+
+    def test_the_time_span_comes_from_the_bounds_not_from_the_order(self):
+        view = (self.ROOT / "archive-mail-view.md").read_text()
+        view = view[view.index("### Step 5:"):view.index("### Step 6:")]
+        rebuild = (self.ROOT / "archive-mail-rebuild-threads.md").read_text()
+        rebuild = rebuild[rebuild.index("### Step 6:"):rebuild.index("### Step 7:")]
+        for name, text in (("view", view), ("rebuild", rebuild)):
+            with self.subTest(name=name):
+                line = next(line for line in text.split("\n") if "`thread_bounds`" in line)
+                for needle in ("`first_message`／`last_message`", "不取排序後的第一封與最後一封", "`unknown`"):
+                    self.assertIn(needle, line)
 
     def test_rebuild_and_view_name_the_recipe_and_the_stop_outcome(self):
         for name in ("archive-mail-rebuild-threads.md", "archive-mail-view.md"):
@@ -1437,6 +1529,11 @@ class ArchiveWatermarkTests(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     self.dates["watermark_instant"](text, None)
+
+    def test_the_unknown_offset_docstring_agrees_that_the_clock_is_utc(self):
+        doc = " ".join(self.dates["_is_unknown_offset"].__doc__.split())
+        self.assertIn("the clock is UTC and only the sender's local offset is unknown", doc)
+        self.assertNotIn("not UTC", doc)
 
     def test_unreadable_boundary_raises_and_unreadable_mail_is_kept(self):
         with self.assertRaises(ValueError):

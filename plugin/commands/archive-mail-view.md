@@ -115,7 +115,13 @@ fi
 對選定的 thread entry：
 
 1. 從 `messages` 陣列讀取所有 `file` 路徑
-2. 依時序排序（asc，最早的在前）：用 `archive-mail.md` 日期 recipe 的 `thread_order`（#556），**不可**對 `date` 字串排序。日期讀不出來的信在輸出末尾列出檔名，不丟掉：讀得出日期的依那一天排，連日期都讀不出的排在最後。只有日期、沒有時區或時區不明的值，一天之內的先後無法從歸檔還原（歸檔只存寄件人寫的日期）；時區名稱讀不懂的值（例如裸 `CST`）依它寫明的那一天排，排在那一天的開頭；RFC 的 `-0000` 依 UTC 時刻排（#644）。
+2. 依時序排序（asc，最早的在前）：用 `archive-mail.md` 日期 recipe 的 `thread_order`（#556），**不可**對 `date` 字串排序。`thread_order` 列為讀不出的信在輸出末尾列出檔名，不丟掉。每封信排在哪裡（#644、#685）：
+   - 時區已知的值依 UTC 時刻排；RFC 的 `-0000` 就是 UTC 時刻。
+   - 只有日期的值排在那一天的開頭；沒有時區的值依寫明的日期與時刻排。
+   - 整個值被拒、但仍讀得出日期與時刻的 RFC 寫法（例如時區是裸 `CST`、`KST`，或時刻後面接 `PM`）也依寫明的日期與時刻排，與真正時刻的差距不超過那個時區的 offset；沒寫時刻的排在那一天的開頭。
+   - 其餘排在最後：讀不出是哪一天的值、ISO 開頭但整個值被拒的（例如 `2026-06-30T10:00:00 CST`），以及年份 1 或 9999 帶 offset、換算成 UTC 會超出範圍的值。
+
+   只有日期、沒有時區或時區不明的值，一天之內的先後無法從歸檔還原（歸檔只存寄件人寫的日期）。
 3. 對每個 md 檔：
    - `Read` 該檔
    - 解析 YAML frontmatter 取得 `message_id` / `sender` / `direction` / `date` / `in_reply_to`
@@ -201,7 +207,8 @@ To：Ada 與 Cleo
 1. **去 quote**：每則 message 只顯示自己的新文字，不重複 thread 歷史（歷史由時序本身呈現）
 2. **附件跨引用**：每則附件連結用相對路徑指向 `../attachments/...`，從 `.threads/` 子目錄回查
 3. **可重生成**：view 是 derived 資料，`.threads.json` 或 md 改動後可重跑覆蓋
-4. **Summary 區塊**：可選。如果使用者想要，可以呼叫 AI 讀完整 thread 後生成 1-2 段 narrative 摘要
+4. **Time span 的來源**：起迄與天數（Step 6 的天數也是）取自同一批 `messages` 的 `thread_bounds`，也就是 `first_message`／`last_message`，不取排序後的第一封與最後一封（排在頭尾的可能是日期讀不出、只依寫明的日期與時刻擺放的信）；值是 `null` 時寫 `unknown`
+5. **Summary 區塊**：可選。如果使用者想要，可以呼叫 AI 讀完整 thread 後生成 1-2 段 narrative 摘要
 
 ### Step 6: 輸出報告
 
