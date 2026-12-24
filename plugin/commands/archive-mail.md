@@ -229,7 +229,7 @@ TaskCreate(subject="resolve_filter_and_paths",
            description="Step 1 引數解析(ARGS_RAW → POSITIONAL + NO_CONFIRM,未知旗標具名停止) + 1.6: filter + output_dir. 計算 .claude/.mail/state/archives/{slug} 路徑。Auto-migrate legacy .email_index.json / .threads.json / .claude/emails.md。")
 
 TaskCreate(subject="registered_archive_route",
-           description="Step 1.3: 只讀比對全域 registry；已登錄則保留本次 filter 範圍，轉入 archive-mail-tree 並由其完成，不繼續 legacy 寫入。未登錄沿用現有流程。")
+           description="Step 1.3: 只讀比對全域 registry；已登錄則轉入 archive-mail-tree 並由其完成，不繼續 legacy 寫入：零參數涵蓋整棵登錄樹，帶 filter 維持該 filter 的範圍（#884）。未登錄沿用現有流程。")
 
 TaskCreate(subject="load_participant_identity",
            description="Step 1.4: 在消歧義之前讀全域 identity.yaml 與 workspace aliases，保留全域優先及衝突／格式警告；workspace 條目原樣使用、不丟棄（沒有 identity 檔時的例外見 Step 1.4 第 4 項）；不寫入身份檔、不新增確認授權。")
@@ -536,7 +536,12 @@ fi
 python3 "<plugin-root>/scripts/archive_registry.py" match --workspace "/absolute/workspace" --output-dir "/absolute/output"
 ```
 
-`registered: false` 時沿用以下既有流程，不建立 registry。`registered: true` 時確認 registry 的 config_file 與本次選取的 config 相同，將 target_id、原 filter／範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。不可因登錄而默默擴張成整棵樹的搜尋範圍。
+`registered: false` 時沿用以下既有流程，不建立 registry。`registered: true` 時確認 registry 的 config_file 與本次選取的 config 相同，將 target_id、範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。範圍只有兩種（#884）：
+
+- `POSITIONAL` 為空（零參數，含只給 `--no-confirm`）：範圍是整棵登錄樹，從根目標開始，每個目標用自己的 config；不另外詢問要不要擴大範圍。`NO_CONFIRM` 照常適用，涵蓋整棵樹的那一次預覽。
+- `POSITIONAL` 有 filter：保留這個 filter 的範圍，不搜尋其他目標的 config。
+
+`reason: registry_absent`，而 config 設了 `distributed_archives` 時，在 Step 7 報告加一行：這個工作區有相關的歸檔目標，但還沒有登錄表，所以這次只收了本目標；可用 `/archive-mail-registry` 建立登錄表，之後零參數就會一併收。不另做替代流程。
 
 helper 非零 exit（例如 registry 壞掉或路徑歸屬衝突）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
 
@@ -655,7 +660,7 @@ Error: last_archived in '${CONFIG_FILE}' must be a date (YYYY-MM-DD), or a date 
 | `last_archived` | skip | filter received-date `>` last_archived | skip | 唯讀稽核：scan md + date audit in memory, write no index, no rebuild-threads (#545) |
 | `both` | load | union: not-in-index AND date `>` last_archived | append (索引 still maintained) | Phase 0 + Phase 1, write index |
 
-表中的 skip 只適用**未登錄**的 target。已登錄的 target 在 Step 1.3 交給 `archive-mail-tree`，那條流程需要每個 target 的 index（缺少或損壞就停止），而且即使本地設 `last_archived` 也照做 registry 去重（`archive-mail-tree.md` 第 1 節第 1、4 項）；本地的 `dedup_strategy` 不會讓它略過 index。
+表中的 skip 只適用**未登錄**的 target。已登錄的 target 在 Step 1.3 交給 `archive-mail-tree`，那條流程需要每個 target 的 index（缺少或損壞時，零參數執行略過該 target 並扣住它的信，其餘情況停止），而且即使本地設 `last_archived` 也照做 registry 去重（`archive-mail-tree.md` 第 1 節第 1、4 項）；本地的 `dedup_strategy` 不會讓它略過 index。
 
 **Auto-migrate from legacy paths**(silent,只在新位置不存在時觸發):
 

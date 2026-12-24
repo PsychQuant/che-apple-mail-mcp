@@ -28,7 +28,7 @@ Apple Mail MCP server for macOS,加上 Foresay-derived confirmation protocol + I
 ### Commands
 - `/archive-mail` — 歸檔指定聯絡人的郵件到 Markdown(v2.7.0+ 加入 confirmation phases、v2.8.0+ 用 `.claude/.mail/` namespace)
 - `/archive-mail-registry` — 全域目標清單／檢查／歷史快照／分派規劃及復原
-- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後按已確認目的地分派
+- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後按各目標 config 的認領結果分派；已登錄目標的零參數 `/archive-mail` 也走這條，涵蓋整棵樹（#884）
 - `/archive-mail-view` — 從 `threads.json` 生成 thread 聚合視圖
 - `/archive-mail-rebuild-threads` — 從 per-email md 重建 thread index
 - `/archive-mail-migrate`(v2.8.0+)— 一次性把舊 archive 的 indices + config 搬到 `.claude/.mail/` namespace

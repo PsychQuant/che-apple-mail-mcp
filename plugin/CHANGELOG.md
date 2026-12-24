@@ -21,6 +21,14 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING** `/archive-mail` without arguments in a registered target now covers the whole registered tree ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Each target is searched with its own configuration and receives its own mail, after one preview for the whole tree and without a question about widening the scope. Before, only the current target was searched, so mail of a related folder was missed until someone ran the command there. A run with a filter keeps its scope. A target owns a message when its own `filters` or `subject_keywords` select it and it passes the target's refinement fields; the date bound no longer decides ownership. Mail that two sibling targets select stays in the intake above them. Unregistered targets behave as before, and the report now says when a registry would help.
+
+### Added
+
+- `archive_registry.py snapshot` and `plan` take `--skip-unreadable` ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). One target with a broken index used to stop the whole tree. With the flag it is left out and named in `skipped_targets`, and new mail that belongs to it is planned as `withheld` instead of falling into the intake above, where it could be archived twice. The root and any target without its configuration file still stop the command. `archive_distribution.py execute` accepts such a plan and refuses it as stale when the set of skipped targets has changed.
+
 ## [6.2.0] - 2026-12-23
 
 - `binary_version` 6.1.0 → 6.2.0, so the plugin ships the binary that uses its own permissions when that adds one and loses none ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)), and that has reply drafts and attachments on the opt-in direct write. The full list is the server CHANGELOG's [6.2.0].

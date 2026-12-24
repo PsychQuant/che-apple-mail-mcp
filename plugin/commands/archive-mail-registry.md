@@ -1,6 +1,6 @@
 ---
 description: "列出歸檔目標、檢查組織階層與 index 歷史，或依已確認計畫執行／恢復分派"
-argument-hint: "[list | validate | snapshot <target-id> | plan <target-id> <candidates.json> | execute <plan.json> <manifest.json> | resume <job-id>]"
+argument-hint: "[list | validate | snapshot <target-id> | plan <target-id> <candidates.json> [--skip-unreadable] | execute <plan.json> <manifest.json> | resume <job-id>]"
 allowed-tools: Read, Write, Glob, Bash(python3:*)
 ---
 
@@ -21,8 +21,8 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 
 - `list` 顯示全部目標的用途、filter 軸、parent/root、路徑與失效項目。
 - `validate` 檢查完整登錄；失效時為非零 exit 與 JSON error，不當成空登錄。
-- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效即停止；不相關樹的問題仍可由 list 看見。
-- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。
+- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效即停止；不相關樹的問題仍可由 list 看見。加上 `--skip-unreadable` 時（plan 同），讀不到的非根目標改列在 `skipped_targets`（目標與原因），其他目標照常；根目標讀不到或任何目標缺 config 檔仍停止。整棵樹的零參數歸檔用這個旗標（#884）。
+- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。命中被略過的目標、或目的地是被略過的目標時，動作是 `withheld`（附 `skipped_target_ids`），executor 不寫它，manifest 也不得包含它。
 
 候選 JSON 格式：
 
@@ -30,7 +30,7 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 [{"message_id":"<message@example.invalid>","matched_target_ids":["project-a"]}]
 ```
 
-`matched_target_ids` 來自**已確認的分類判準**；`filter_axis` 只是說明，不是可執行搜尋語法，也不等同信件歸屬。沒有可靠分類時用空陣列，不猜一個下層。
+`matched_target_ids` 依 `archive-mail-tree.md` 第 2 節的判準，由每個目標自己的 config 決定；`filter_axis` 只是說明，不是可執行搜尋語法，也不等同信件歸屬。沒有目標認領時用空陣列，不猜一個下層。
 
 ## 登錄格式
 
@@ -63,7 +63,7 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 }
 ```
 
-所有路徑為絕對路徑，父子關係明確宣告。父節點的 output_dir 就是其 intake，不要求目錄恰好叫 intake。`attachment_roots` 可選，用於確實位於 workspace／output 外的附件目錄；不填代表沒有額外目錄。每個目標的 index 所在目錄須不同，確保 threads.json 不互相覆寫；config／output／index 不得共用同一實體路徑（包含大小寫、symlink 與 hard link 別名）。新目標必須先有使用者明確初始化的 config、output 目錄與 `{"version":"1.0","emails":{}}` index；遺失舊 index 不可自動補空檔。
+所有路徑為絕對路徑，父子關係明確宣告。父節點的 output_dir 就是其 intake，不要求目錄恰好叫 intake。`attachment_roots` 可選，用於確實位於 workspace／output 外的附件目錄；不填代表沒有額外目錄。每個目標的 index 所在目錄須不同，確保 threads.json 不互相覆寫；config／output／index 不得共用同一實體路徑（包含大小寫、symlink 與 hard link 別名）。新目標必須先有使用者明確初始化的 config、output 目錄與 `{"version":"1.0","emails":{}}` index；遺失舊 index 不可自動補空檔。index 裡 `file` 含 `..` 的舊分派紀錄不合格式，會讓整個目標被判定讀不到；登錄前先改成原檔名加 `distributed_to`。
 
 修改登錄時先顯示具體差異，依本次使用者授權寫入，再 validate。只讀命令不會建立上述目錄。
 

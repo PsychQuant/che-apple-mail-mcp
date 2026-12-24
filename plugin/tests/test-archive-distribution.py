@@ -359,6 +359,65 @@ d.execute(sys.argv[2],json.load(open(sys.argv[3])),json.load(open(sys.argv[4])))
         self.assertEqual(sentinel.read_text(),'keep')
         self.assert_complete()
 
+    # --- #884: a plan with skipped targets ------------------------------------------------------------------
+    def skipping_plan(self):
+        """The tree gains `broken`, whose index is not JSON; one message is captured, one is withheld."""
+        directory = self.base / 'broken'
+        directory.mkdir(); (directory / 'mail').mkdir()
+        (directory / 'config.yaml').write_text('filters: []\n')
+        (directory / 'index.json').write_text('{')
+        data = json.loads(self.registry.read_text())
+        data['targets'].append(dict(id='broken', parent_id='root', workspace=str(directory),
+            config_file=str(directory/'config.yaml'), output_dir=str(directory/'mail'),
+            index_file=str(directory/'index.json'), purpose='broken', filter_axis='test'))
+        self.registry.write_text(json.dumps(data))
+        r = Registry.load(self.registry)
+        return r.plan(r.snapshot('root', skip_unreadable=True), [
+            {'message_id':'<m@example.invalid>','matched_target_ids':['child']},
+            {'message_id':'<held@example.invalid>','matched_target_ids':['broken']}])
+
+    def test_skipped_target_does_not_stop_the_others(self):
+        plan = self.skipping_plan()
+        result = execute(self.registry, plan, self.manifest)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(set(result['reconcile_targets']), {'root', 'child'})
+        self.assertIn('<m@example.invalid>', self.state('child'))
+        for tid in ('root', 'child'):
+            self.assertNotIn('<held@example.invalid>', self.state(tid))
+        self.assertEqual((self.base/'broken/index.json').read_text(), '{')
+        self.assertEqual(list((self.base/'broken/mail').iterdir()), [])
+        self.assertEqual(resume(self.registry, result['job_id'])['phase'], 'complete')
+
+    def test_changed_set_of_skipped_targets_is_a_stale_plan(self):
+        plan = self.skipping_plan()
+        (self.base/'broken/index.json').write_text('{"version":"1.0","emails":{}}')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+        (self.base/'broken/index.json').write_text('{')
+        (self.base/'child/index.json').write_text('{')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_withheld_message_cannot_enter_through_the_manifest_or_a_forged_plan(self):
+        plan = self.skipping_plan()
+        held = json.loads(json.dumps(self.manifest))
+        held['messages'][0]['message_id'] = '<held@example.invalid>'
+        with self.assertRaises(RegistryError):
+            execute(self.registry, plan, held)
+        for forged in [
+            {**plan, 'items': [plan['items'][0], {**plan['items'][1], 'skipped_target_ids': ['child']}]},
+            {**plan, 'items': [plan['items'][0], {**plan['items'][1], 'skipped_target_ids': []}]},
+            {**plan, 'items': [plan['items'][0], {**plan['items'][0], 'message_id': '<held@example.invalid>', 'destination_target_id': 'broken'}]},
+            {**plan, 'skipped_targets': 'broken'},
+            {**plan, 'skipped_targets': []},
+        ]:
+            with self.subTest(forged=forged):
+                with self.assertRaises(RegistryError):
+                    execute(self.registry, forged, self.manifest)
+                self.assertFalse((self.base/'root/mail/mail.md').exists())
+
     def test_unclassified_message_remains_in_intake(self):
         r=Registry.load(self.registry)
         self.plan=r.plan(r.snapshot('root'),[{'message_id':'<m@example.invalid>','matched_target_ids':[]}])

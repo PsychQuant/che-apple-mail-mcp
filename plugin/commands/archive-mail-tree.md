@@ -14,8 +14,12 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 
 ## 1. 範圍、搜尋與歷史
 
-1. 用 registry helper 的 snapshot 讀取所選目標的整個組織樹。缺少／損壞 index 即停止，不以空歷史繼續。保留 JSON 快照、index 指紋及 locations 至本輪結束。
-2. 本命令未另限 filter 時，各目標依自己 config 的 filters 搜尋，因為父層 filter 不保證包含子層。從原 `/archive-mail <filter> <output>` 轉入時，**保留原本已授權的 filter／範圍**，不默默搜尋其餘所有 config。需要擴大 corpus 時先顯示範圍並取得使用者同意。
+1. 用 registry helper 的 snapshot 讀取所選目標的整個組織樹，保留 JSON 快照、index 指紋及 locations 至本輪結束。不以空歷史代替讀不到的 index。
+   - 範圍是整棵樹時（下一項），snapshot 與 plan 都帶 `--skip-unreadable`：讀不到的目標列在 `skipped_targets`，其他目標照收。根目標讀不到，或任何目標的 config 檔不在時，指令仍會失敗，就停止。
+   - 帶 filter 的執行不帶這個旗標，任何目標讀不到即停止。
+2. 範圍只有兩種（#884）：
+   - 本命令未另限 filter，或從零參數 `/archive-mail` 轉入：範圍是整棵樹，各目標依自己 config 的 filters 搜尋，因為父層 filter 不保證包含子層；不另外詢問要不要擴大範圍。
+   - 本命令另限了 filter，或從 `/archive-mail <filter> <output>` 轉入：**保留這個 filter 的範圍**，不搜尋其他目標的 config。
 3. 搜尋、sender/recipient 判斷、refinement、false-positive scan、草稿處理及 Message-ID 正規化沿用 `archive-mail.md` Steps 1.4、1.5、3–4 的程序；以每個目標自己的 config 和共同 identity alias 結果執行。這是引用程序，**不要遞迴呼叫 /archive-mail**。這條流程不經過 archive-mail.md 的 Step 1.6／2：Step 1.5 規定的順序（Step 1.6 解析 `${THREADS_FILE}`、legacy auto-migrate）對已登錄的 target 換成 registry 綁定的路徑，也就是**該目標** registry `index_file` 同目錄的 `threads.json`（§5 的同一份綁定）；這裡不搬、不寫那個位置的任何檔。Step 1.5 讀它的 participants 之前，先對當下的檔案跑 archive-mail.md 的 `load_threads_index`，沒有回報錯誤才讀（#558）。回報 `threads_error` 時印同一行 `⚠ threads_error: <名稱>` 並停止：不問消歧義、不搜尋、不寫任何檔；請使用者執行 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registry index_file 所在目錄>`（§5 的同一份綁定），不自動執行。
 4. 各層候選以真實 Message-ID 去重，再排除 snapshot.history 的全部鍵（包含 tombstone），即使 local 設 `last_archived` 也必須做 registry 去重。date-only 策略仍可作額外篩選，不能取代已知 ID 歷史。
 5. 樹內目標由 registry index 負責；`distributed_archives` 若解析到樹內 output，略過重複掃描。樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告。不從 distributed_archives 反向建立 parent。
@@ -23,9 +27,18 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 
 ## 2. 目的地預覽
 
-為每個新 Message-ID 寫 candidates JSON；matched_target_ids 只放已確認分類判準命中的目標，沒把握放 `[]`。同名 collaborator 或 filter 命中不是自動歸屬證據。以 helper plan 產生 plan.json。
+為每個新 Message-ID 寫 candidates JSON。`matched_target_ids` 放所有認領這封信的目標，沒有就放 `[]`。判準如下（#884）：
 
-預覽必須逐項列出信件、發現來源、capture root、最後目的地與判斷理由。跨支線歧義留共同祖先 intake，無匹配留 root intake。先依既有 confirmation-protocol 取得這份 corpus／目的地映射的授權；先前只批准單一 workspace 的動作，不能當成額外子樹寫入授權。沒有新信則報告既有位置／去重結果後結束，不呼叫 execute。
+- 對各目標搜尋結果的聯集，逐封用**每個**目標自己的 config 判定。目標 T 認領一封信，要同時成立兩件事：T 的 `filters` 或 `subject_keywords` 依 `archive-mail.md` Step 3 的規則選中它（含 thread 擴展），而且它通過 T 的 Step 4.0 refinement。被 T 的 `subject_excludes` 擋下的信，T 不認領；另一個目標選中它就由那個目標認領。
+- `last_archived` 只決定搜尋範圍，不是歸屬判準：比 T 的界線舊、由別的目標搜到的信，仍照上一條判定。
+- 同名 collaborator 不算認領，只看 config 判準。使用者在預覽裡明確指定的目的地也算認領。
+- `skipped_targets` 裡的目標也要參與判定；它的 output_dir 讀得到時，頂層 Markdown frontmatter 的 `message_id`（唯讀，讀法同 `archive-mail.md` Step 2.1）也算它認領。planner 會把這些信標成 `withheld`，不寫進任何目標。漏掉這一步，它的信會被根目標當成沒人認領的新信收走。
+
+以 helper plan 產生 plan.json。兩個互不為祖先的目標都認領時，planner 留在共同祖先 intake。
+
+預覽必須逐項列出信件、發現來源、capture root、最後目的地與判斷理由。跨支線歧義留共同祖先 intake，無匹配留 root intake。列出每個目標各收幾封、留在 intake 的信、被略過的目標與扣住的封數。
+
+整棵樹只預覽一次，門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次。零參數執行的授權涵蓋整棵樹；帶 filter 的執行若會寫進其他 workspace，先前只批准單一 workspace 的動作不能當成額外子樹寫入授權。沒有新信則報告既有位置／去重結果後結束，不呼叫 execute。
 
 ## 3. 完整 staging（尚未寫入歸檔目標）
 
@@ -61,10 +74,10 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 
 依 registry command 的 execute 呼叫套用 plan + manifest。執行器會自行建立 intake 副本與 index，複製並驗證目的地本文／附件／index，寫入來源 distributed_to tombstone，再清除可證明為本輪建立且未修改的 intake 副本。未知或歧義項的目標是 intake，本來就不清除。
 
-同樹 busy 即等待既有工作；stale plan 即重新 snapshot／plan／預覽。已有未完成 journal 時只 resume 同一 job，不重跑 capture。若 scope index 被外部修改，保留現有副本與 journal，先核對變動；不可竄改指紋或刪掉 journal 來假裝新工作。不要並行舊版歸檔寫入。
+同樹 busy 即等待既有工作；stale plan（含略過的目標在預覽後修好或又壞了一個）即重新 snapshot／plan／預覽。已有未完成 journal 時只 resume 同一 job，不重跑 capture。若 scope index 被外部修改，保留現有副本與 journal，先核對變動；不可竄改指紋或刪掉 journal 來假裝新工作。不要並行舊版歸檔寫入。
 
 ## 5. 最終 reconcile 與報告
 
 遍歷 executor 回傳的 `reconcile_targets`，逐一使用該目標的 config、output_dir 與 index_file，引用原 Step 5.7／6／8.5：重建 threads、核對 Markdown→index 與 index→檔案（#559，唯讀回報）、保留來源 tombstone、更新日期 audit／last_updated。registry 明確 index_file 為權威，不從另一個 slug 猜新 index。threads.json 位於該 index 同目錄。呼叫 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registered-index-parent>`，不可省略 --index-dir 回到另一個 slug 推導位置。後續 Step 6／8.5 的 INDEX_FILE、THREADS_FILE 均使用這份明確綁定。
 
-只有所有 gate 完成才回報成功。報告包含捕捉數、每個目的地數量、留 intake 的未分類／歧義信、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。executor 的 complete 不等於整個 archive workflow 已成功。
+只有所有 gate 完成才回報成功。報告逐一列出每個目標收了幾封（0 封也列）、留 intake 的未分類／歧義信與原因、被略過的目標（目標、原因、扣住幾封；index 讀不到，所以扣住的信裡可能有早已歸檔的）、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。executor 的 complete 不等於整個 archive workflow 已成功。

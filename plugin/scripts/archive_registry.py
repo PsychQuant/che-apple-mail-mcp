@@ -159,36 +159,51 @@ class Registry:
         return [{**self.targets[tid], "root_id": self.ancestors(tid)[-1],
                  "errors": self.path_errors(tid)} for tid in sorted(self.targets)]
 
-    def snapshot(self, tid):
+    def _target_history(self, key):
+        """The index digest of one target and the location of each of its messages; RegistryError when unreadable."""
+        errors = self.path_errors(key)
+        if errors:
+            raise RegistryError("; ".join(errors))
+        target = self.targets[key]
+        index, digest = read_json(target["index_file"])
+        if (not isinstance(index, dict) or index.get("version") != "1.0"
+                or not isinstance(index.get("emails"), dict)):
+            raise RegistryError(f"{key}: index requires version 1.0 and emails mapping")
+        locations = {}
+        for mid, entry in index["emails"].items():
+            if not _message_id(mid) or not isinstance(entry, dict):
+                raise RegistryError(f"{key}: invalid Message-ID or index entry")
+            filename = entry.get("file")
+            if (not isinstance(filename, str) or not filename or "\x00" in filename
+                    or Path(filename).is_absolute() or ".." in Path(filename).parts):
+                raise RegistryError(f"{key}: index file must be a relative contained path")
+            output = Path(target["output_dir"])
+            path = (output / filename).resolve()
+            if not path.is_relative_to(output):
+                raise RegistryError(f"{key}: index file escapes output_dir")
+            locations[mid] = {"target_id": key, "file": filename,
+                              "state": "present" if path.is_file() else "historical_index_only"}
+        return digest, locations
+
+    def snapshot(self, tid, skip_unreadable=False):
+        """History of the whole tree. With skip_unreadable, an unreadable target other than the root is named in
+        skipped_targets and contributes nothing. The root is never skipped, because every new message is captured
+        there; nor is a target without its configuration file, because its mail could not be told apart (#884)."""
         root, scope = self.component(tid)
-        history, fingerprints = {}, {}
+        history, fingerprints, skipped = {}, {}, []
         for key in scope:
-            errors = self.path_errors(key)
-            if errors:
-                raise RegistryError("; ".join(errors))
-            target = self.targets[key]
-            index, digest = read_json(target["index_file"])
-            if (not isinstance(index, dict) or index.get("version") != "1.0"
-                    or not isinstance(index.get("emails"), dict)):
-                raise RegistryError(f"{key}: index requires version 1.0 and emails mapping")
+            try:
+                digest, locations = self._target_history(key)
+            except (RegistryError, OSError, RuntimeError) as error:
+                if not skip_unreadable or key == root or not Path(self.targets[key]["config_file"]).is_file():
+                    raise
+                skipped.append({"target_id": key, "reason": str(error)})
+                continue
             fingerprints[key] = digest
-            for mid, entry in index["emails"].items():
-                if not _message_id(mid) or not isinstance(entry, dict):
-                    raise RegistryError(f"{key}: invalid Message-ID or index entry")
-                filename = entry.get("file")
-                if (not isinstance(filename, str) or not filename or "\x00" in filename
-                        or Path(filename).is_absolute() or ".." in Path(filename).parts):
-                    raise RegistryError(f"{key}: index file must be a relative contained path")
-                output = Path(target["output_dir"])
-                path = (output / filename).resolve()
-                if not path.is_relative_to(output):
-                    raise RegistryError(f"{key}: index file escapes output_dir")
-                present = path.is_file()
-                history.setdefault(mid, []).append({
-                    "target_id": key, "file": filename,
-                    "state": "present" if present else "historical_index_only",
-                })
-        return {"root_id": root, "target_ids": scope, "registry_sha256": self.digest,
+            for mid, location in locations.items():
+                history.setdefault(mid, []).append(location)
+        return {"root_id": root, "target_ids": [key for key in scope if key in fingerprints],
+                "skipped_targets": skipped, "registry_sha256": self.digest,
                 "index_sha256": fingerprints, "history": history,
                 "unique_message_ids": len(history),
                 "historical_index_only": sum(location["state"] == "historical_index_only"
@@ -199,6 +214,7 @@ class Registry:
         if snapshot["registry_sha256"] != self.digest:
             raise RegistryError("snapshot belongs to a different registry")
         _, scope = self.component(root)
+        skipped = {row["target_id"] for row in snapshot["skipped_targets"]}
         if not isinstance(candidates, list):
             raise RegistryError("candidates must be an array")
         items, seen = [], set()
@@ -226,10 +242,16 @@ class Registry:
                 else:
                     destination = next(key for key in chains[0] if all(key in chain for chain in chains))
                     reason = "ambiguous_intake"
+            # Without this, the root intake would take the mail of a target whose history is unknown (#884).
+            held = sorted(skipped & set(matches)) or sorted(skipped & {destination})
+            if held:
+                items.append({"message_id": mid, "action": "withheld", "skipped_target_ids": held})
+                continue
             items.append({"message_id": mid, "action": "capture", "capture_target_id": root,
                           "destination_target_id": destination, "reason": reason})
         return {"root_id": root, "registry_sha256": self.digest,
-                "index_sha256": snapshot["index_sha256"], "items": items,
+                "index_sha256": snapshot["index_sha256"], "skipped_targets": snapshot["skipped_targets"],
+                "items": items,
                 "execution_status": "planning_only"}
 
 
@@ -245,6 +267,8 @@ def main(argv=None):
     for name in ("snapshot", "plan"):
         sub = commands.add_parser(name)
         sub.add_argument("--target", required=True)
+        sub.add_argument("--skip-unreadable", action="store_true",
+                         help="leave out unreadable targets other than the root and withhold their mail")
         if name == "plan":
             sub.add_argument("--candidates", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -278,7 +302,7 @@ def main(argv=None):
                 raise RegistryError("; ".join(errors))
             result = {"valid": True, "target_count": len(registry.targets)}
         else:
-            result = registry.snapshot(args.target)
+            result = registry.snapshot(args.target, skip_unreadable=args.skip_unreadable)
             if args.command == "plan":
                 candidates, _ = read_json(args.candidates)
                 result = registry.plan(result, candidates)

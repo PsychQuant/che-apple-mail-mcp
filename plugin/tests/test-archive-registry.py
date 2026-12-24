@@ -183,6 +183,86 @@ class ArchiveRegistryTests(unittest.TestCase):
         with self.assertRaisesRegex(RegistryError,'index directories'):
             Registry(self.data)
 
+    # --- #884: an unreadable target is left out together with its mail ---------------------------------------
+    def broken(self, tid, text='{'):
+        (self.base / tid / 'index.json').write_text(text)
+
+    def test_strict_snapshot_is_unchanged_and_names_no_skipped_target(self):
+        registry = Registry.load(self.registry_path)
+        self.assertEqual(registry.snapshot('leaf')['skipped_targets'], [])
+        self.broken('a')
+        with self.assertRaises(RegistryError):
+            registry.snapshot('leaf')
+
+    def test_skip_leaves_out_only_the_unreadable_target_and_its_partial_history(self):
+        cases = {
+            'not json': lambda: self.broken('a'),
+            'wrong shape': lambda: self.broken('a', '{"version":"1.0","emails":[]}'),
+            'missing index': lambda: (self.base / 'a/index.json').unlink(),
+            'missing output': lambda: (self.base / 'a/output').rmdir(),
+            # the first entry is fine, the second is not: none of the history of `a` counts
+            'one bad entry': lambda: self.index('a', {'<ok@example.invalid>': {'file': 'ok.md'},
+                                                      '<bad@example.invalid>': {'file': '../elsewhere/bad.md'}}),
+        }
+        for name, damage in cases.items():
+            with self.subTest(name):
+                self.tearDown(); self.doCleanups(); self.setUp()
+                self.index('b', {'<b@example.invalid>': {'file': 'b.md'}})
+                registry = Registry.load(self.registry_path)
+                damage()
+                snapshot = registry.snapshot('leaf', skip_unreadable=True)
+                self.assertEqual([row['target_id'] for row in snapshot['skipped_targets']], ['a'])
+                self.assertTrue(snapshot['skipped_targets'][0]['reason'].strip())
+                self.assertEqual(snapshot['target_ids'], ['b', 'leaf', 'root'])
+                self.assertEqual(set(snapshot['index_sha256']), {'b', 'leaf', 'root'})
+                self.assertEqual(set(snapshot['history']), {'<b@example.invalid>'})
+
+    def test_root_and_configuration_files_are_never_skipped(self):
+        registry = Registry.load(self.registry_path)
+        (self.base / 'a/config.yaml').unlink()
+        with self.assertRaisesRegex(RegistryError, 'config_file'):
+            registry.snapshot('root', skip_unreadable=True)
+        (self.base / 'a/config.yaml').write_text('filters: []\n')
+        self.broken('root')
+        with self.assertRaises(RegistryError):
+            registry.snapshot('root', skip_unreadable=True)
+
+    def test_mail_of_a_skipped_target_is_withheld(self):
+        self.data['targets'].append({**self.data['targets'][3], 'id': 'leaf2'})
+        directory = self.base / 'leaf2'
+        directory.mkdir(); (directory / 'output').mkdir()
+        (directory / 'config.yaml').write_text('filters: []\n')
+        self.index('leaf2', {})
+        self.data['targets'][-1].update(workspace=str(directory), config_file=str(directory / 'config.yaml'),
+                                        output_dir=str(directory / 'output'), index_file=str(directory / 'index.json'))
+        self.save_registry()
+        self.index('b', {'<known@example.invalid>': {'file': 'known.md'}})
+        self.broken('a')
+        registry = Registry.load(self.registry_path)
+        plan = registry.plan(registry.snapshot('root', skip_unreadable=True), [
+            self.candidate('<one@example.invalid>', ['a']), self.candidate('<two@example.invalid>', ['a', 'b']),
+            self.candidate('<three@example.invalid>', ['b']), self.candidate('<known@example.invalid>', ['a']),
+            self.candidate('<common@example.invalid>', ['leaf', 'leaf2']), self.candidate('<leaf@example.invalid>', ['leaf']),
+            self.candidate('<none@example.invalid>', [])])
+        self.assertEqual([row['action'] for row in plan['items']],
+                         ['withheld', 'withheld', 'capture', 'already_archived', 'withheld', 'capture', 'capture'])
+        for row in plan['items']:
+            if row['action'] == 'withheld':
+                self.assertEqual(row, {'message_id': row['message_id'], 'action': 'withheld', 'skipped_target_ids': ['a']})
+        self.assertEqual(plan['items'][5]['destination_target_id'], 'leaf')
+        self.assertEqual([row['target_id'] for row in plan['skipped_targets']], ['a'])
+
+    def test_cli_skip_unreadable_flag(self):
+        self.broken('a')
+        candidates = self.base / 'candidates.json'
+        candidates.write_text(json.dumps([self.candidate('<one@example.invalid>', ['a'])]))
+        for extra in [['snapshot', '--target', 'root'], ['plan', '--target', 'root', '--candidates', str(candidates)]]:
+            command = [sys.executable, str(SCRIPT), '--registry', str(self.registry_path), *extra]
+            self.assertEqual(subprocess.run(command, capture_output=True).returncode, 2)
+            result = subprocess.run(command + ['--skip-unreadable'], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout)['skipped_targets'][0]['target_id'], 'a')
+
     def test_cli_match_missing_unregistered_registered_and_corrupt(self):
         command=[sys.executable,str(SCRIPT),'--registry',str(self.registry_path),'match',
                  '--workspace',str(self.base/'root'),'--output-dir',str(self.base/'root/output')]
@@ -212,6 +292,44 @@ class ArchiveRegistryTests(unittest.TestCase):
         self.assertEqual(run.stdout.strip(),str(custom/'threads.json'))
         self.assertTrue(custom.is_dir())
         self.assertFalse((self.base/'.claude').exists())
+
+    # --- #884: the command files state the scope rules the scripts rely on ----------------------------------
+    @staticmethod
+    def section(name, start, end):
+        text = (SCRIPT.parents[1] / 'commands' / name).read_text(encoding='utf-8')
+        return text.split(start, 1)[1].split(end, 1)[0]
+
+    def test_zero_arguments_cover_the_tree_and_a_filter_does_not(self):
+        entry = self.section('archive-mail.md', '### Step 1.3:', '### Step 1.4:')
+        self.assertRegex(entry, r'`POSITIONAL` 為空[^\n]*整棵登錄樹[^\n]*不另外詢問')
+        self.assertRegex(entry, r'`POSITIONAL` 有 filter[^\n]*保留[^\n]*不搜尋其他目標的 config')
+        self.assertIn('--no-confirm', entry)
+        self.assertRegex(entry, r'registry_absent[^\n]*distributed_archives[^\n]*/archive-mail-registry')
+        scope = self.section('archive-mail-tree.md', '## 1. ', '## 2. ')
+        self.assertIn('--skip-unreadable', scope)
+        self.assertRegex(scope, r'零參數[^\n]*各目標依自己 config[^\n]*不另外詢問')
+
+    def test_ownership_is_decided_by_each_configuration_not_by_the_date_bound(self):
+        rule = self.section('archive-mail-tree.md', '## 2. ', '## 3. ')
+        for phrase in ['`filters`', '`subject_keywords`', '`subject_excludes`', '`last_archived` 只決定搜尋範圍',
+                       '同名 collaborator', 'withheld', '共同祖先 intake']:
+            self.assertIn(phrase, rule)
+
+    def test_one_preview_and_a_report_for_each_target(self):
+        rule = self.section('archive-mail-tree.md', '## 2. ', '## 3. ')
+        self.assertRegex(rule, r'整棵樹只預覽一次[^\n]*門檻')
+        report = self.section('archive-mail-tree.md', '## 5. ', '\x00')
+        for phrase in ['逐一列出每個目標', '被略過的目標', '扣住']:
+            self.assertIn(phrase, report)
+
+    def test_the_old_scope_rule_is_gone(self):
+        plugin = SCRIPT.parents[1]
+        for name in ['commands/archive-mail.md', 'commands/archive-mail-tree.md', 'commands/archive-mail-registry.md',
+                     'README.md', 'CLAUDE.md']:
+            text = (plugin / name).read_text(encoding='utf-8')
+            for old in ['默默擴張成整棵樹', '需要擴大 corpus 時先顯示範圍', '已登錄則保留本次 filter 範圍',
+                        '辨識已登錄目標並保留原 filter 限制', 'filter 命中不是自動歸屬證據']:
+                self.assertNotIn(old, text, name)
 
     def test_cli_reads_only_and_reports_json_errors(self):
         before = {str(p): p.read_bytes() for p in self.base.rglob('*') if p.is_file()}

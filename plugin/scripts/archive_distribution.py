@@ -258,16 +258,27 @@ def _check_attachment_links(markdown, stage, markdown_path, attachment_path, can
             raise RegistryError('noncanonical attachment link; use a plain URL-encoded inline link')
 
 
+def _planned_snapshot(registry, root, plan):
+    """The snapshot the plan was made from, or RegistryError when the tree or its skipped targets changed (#884)."""
+    skipped = plan.get('skipped_targets', [])
+    if not isinstance(skipped, list) or any(not isinstance(row, dict) or not isinstance(row.get('target_id'), str)
+                                            for row in skipped):
+        raise RegistryError('plan skipped_targets must be an array of targets')
+    current = registry.snapshot(root, skip_unreadable=bool(skipped))
+    if (plan.get('registry_sha256') != registry.digest or plan.get('index_sha256') != current['index_sha256']
+            or {row['target_id'] for row in skipped} != {row['target_id'] for row in current['skipped_targets']}):
+        raise RegistryError('stale plan; re-plan before capture')
+    return current
+
+
 def _prepare(registry, plan, manifest, job, job_id):
     root = plan['root_id']
-    current = registry.snapshot(root)
-    if (plan.get('registry_sha256') != registry.digest
-            or plan.get('index_sha256') != current['index_sha256']):
-        raise RegistryError('stale plan; re-plan before capture')
+    current = _planned_snapshot(registry, root, plan)
+    skipped = {row['target_id'] for row in current['skipped_targets']}
     items = plan.get('items')
     if not isinstance(items, list):
         raise RegistryError('plan items must be an array')
-    actions = {}
+    actions, withheld = {}, set()
     for item in items:
         if not isinstance(item, dict) or not _message_id(item.get('message_id')):
             raise RegistryError('invalid plan Message-ID')
@@ -275,12 +286,20 @@ def _prepare(registry, plan, manifest, job, job_id):
             if item['message_id'] not in current['history']:
                 raise RegistryError('plan claims unknown ID is already archived')
             continue
+        if item.get('action') == 'withheld':
+            held = item.get('skipped_target_ids')
+            if not isinstance(held, list) or not held or any(key not in skipped for key in held):
+                raise RegistryError('withheld item must name skipped targets')
+            withheld.add(item['message_id'])
+            continue
         mid = item.get('message_id')
         destination = item.get('destination_target_id')
         if (item.get('action') != 'capture' or item.get('capture_target_id') != root
                 or destination not in current['target_ids'] or mid in current['history'] or mid in actions):
             raise RegistryError('invalid or stale capture item')
         actions[mid] = destination
+    if withheld & set(actions):
+        raise RegistryError('a message cannot be both withheld and captured')
     if not isinstance(manifest, dict) or set(manifest) != {'stage_root', 'messages'}:
         raise RegistryError('manifest requires stage_root and messages')
     stage = Path(manifest['stage_root']).resolve(strict=True)
@@ -591,9 +610,7 @@ def execute(registry_path, plan, manifest, checkpoint=lambda phase, job: None):
                     if previous_state['phase'] not in {'complete', 'aborted_preparation'}:
                         raise RegistryError('unfinished distribution; resume job ' + previous.name)
         # Reject stale plans before creating a journal or any archive file.
-        current = registry.snapshot(root)
-        if plan.get('registry_sha256') != registry.digest or plan.get('index_sha256') != current['index_sha256']:
-            raise RegistryError('stale plan; re-plan before capture')
+        _planned_snapshot(registry, root, plan)
         job_id = uuid.uuid4().hex
         job = journals / job_id
         with parent_at(journals, job_id, create=True) as (fd, name):
