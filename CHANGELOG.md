@@ -887,7 +887,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   found a directory this write created and has not yet written into it, the
   cleanup can remove it first. Two related gaps are tracked in
   [#666](https://github.com/PsychQuant/che-apple-mail-mcp/issues/666).
-- **A signed or fullwidth digit pair is no longer decoded as a hex escape**
+- **A signed digit pair is no longer decoded as a hex escape**
   ([#641](https://github.com/PsychQuant/che-apple-mail-mcp/issues/641)). The
   quoted-printable decoders and the percent decoder read the two characters after
   `=` or `%` with `UInt8(_, radix: 16)`, which accepts a leading sign, so `=+5`
