@@ -73,12 +73,21 @@ Run:
 The script will:
 
 1. Sanity-check the working tree, tag absence, and CHANGELOG entry
-2. Extract release notes from CHANGELOG.md's `[X.Y.Z]` section
-3. Build a **universal** (arm64 + x86_64) binary into `.build/dist/`
-4. Confirm with you before any destructive / remote operation
-5. **Sign + notarize** the binary (Developer ID), unless `SKIP_CODESIGN=1` or no `DEVELOPER_ID` is set
-6. Create git tag `vX.Y.Z`, push to origin
-7. Create GitHub release and upload the signed binary + `.sha256`
+2. Check that `mcpb/manifest.json` matches the tag and the registered tools, and
+   run the repository guards (`NoTrackedBuildArtifactsTests`, `ManifestVersionTests`)
+3. **Check the live-check tracking issues** with `swift run LiveChecksTool open-issues`
+   ([#816](https://github.com/PsychQuant/che-apple-mail-mcp/issues/816)): every issue
+   named by a latest row of `docs/live-checks.csv` that is not `passed` must be open.
+   It needs the network and `gh`. If it stops the release, reopen the issue it names,
+   or point that row at an open issue, commit and push, then run the script again.
+   "Could not be read" means the lookup failed: fix `gh` or the network first
+4. Check that `AppVersion.current` in `Version.swift` equals the tag
+5. Extract release notes from CHANGELOG.md's `[X.Y.Z]` section
+6. Build a **universal** (arm64 + x86_64) binary into `.build/dist/`
+7. Confirm with you before any destructive / remote operation
+8. **Sign + notarize** the binary (Developer ID), unless `SKIP_CODESIGN=1` or no `DEVELOPER_ID` is set
+9. Create git tag `vX.Y.Z`, push to origin
+10. Create GitHub release and upload the signed binary + `.sha256`
 
 For a signed release, export `DEVELOPER_ID` + `NOTARY_PROFILE` and prefer
 `make release-signed VERSION=vX.Y.Z` (sets `REQUIRE_CODESIGN=1` so it refuses to
