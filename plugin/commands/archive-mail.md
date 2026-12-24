@@ -1131,6 +1131,16 @@ Step 4 分兩個 sub-step:**先 Layer 2 pre-dedup refinement**(v2.20.0+,新,#76 
 
 Refinement executes after fetch and before dedup,對應 spec `openspec/specs/archive-mail-corpus-refinement/spec.md`。6 個 opt-in config 欄位(`sender_includes` / `sender_excludes` / `recipient_includes` / `recipient_excludes` / `subject_includes` / `subject_excludes`)在 thread 層級過濾 fetched corpus:case-insensitive substring matching with bare-value normalization、per-axis includes whitelist and excludes blacklist with excludes-precedence、per-thread coherence(任一 message 命中 → 整 thread keep/drop)。
 
+**收件人軸只看 To（#663）**：`recipient_includes`／`recipient_excludes` 能用的欄位由搜尋列的形狀決定：
+
+| 列的來源 | `to` | `cc` | 收件人軸 |
+|---|---|---|---|
+| `search_emails` 預設的 `full`（SQLite） | 有，只含 To 收件人 | 沒有 | 比對 `to` |
+| `projection: "summary"` | 沒有 | 沒有 | 這一筆不判斷 |
+| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |
+
+所以只出現在 Cc 或 Bcc 的地址不會命中這兩個欄位。沒有 `to` 的列是「不知道收件人」，不是「沒有收件人」：thread 裡只要有這種列，`recipient_includes` 沒命中也不丟；`recipient_excludes` 只看有 `to` 的列。因此留下、沒有判斷完的 thread 由報告列出數量。`to` 是空清單代表 To 確實沒有人，照常判斷。
+
 實作 recipe(#509:原偽碼升格為有測試的 recipe;與日期 recipe **貼進同一個程序**,`bounded_text` 取自那裡):
 
 <!-- archive-mail-refinement-recipe:start -->
@@ -1168,30 +1178,28 @@ def _text(message, key):
 
 
 def _addresses(message):
-    """`to` and `cc` of a search row: a string is one address; None, a missing key and non-strings are skipped."""
-    found = []
-    for key in ('to', 'cc'):
-        value = message.get(key) if isinstance(message, dict) else None
-        value = [value] if isinstance(value, str) else value
-        if isinstance(value, (list, tuple)):
-            found.extend(item for item in value if isinstance(item, str))
-    return found
+    """`to` of a search row, the only recipients it carries (#663): a string is one address; None, a missing key and
+    non-strings are skipped."""
+    value = message.get('to') if isinstance(message, dict) else None
+    value = [value] if isinstance(value, str) else value
+    return [item for item in value if isinstance(item, str)] if isinstance(value, (list, tuple)) else []
+
+
+def _no_recipients_field(message):
+    """A row without `to` (summary projection, AppleScript fallback): its recipients are unknown, not empty."""
+    return isinstance(message, dict) and message.get('to') is None
 
 
 def _malformed(message):
-    """Not a row, `subject` or `sender` not a string, or `to` / `cc` neither absent, a string, nor a list of strings."""
+    """Not a row, `subject` or `sender` not a string, or `to` neither absent, a string, nor a list of strings."""
     if not isinstance(message, dict):
         return True
     if any(not isinstance(message.get(key), str) for key in ('subject', 'sender')):
         return True
-    for key in ('to', 'cc'):
-        value = message.get(key)
-        if isinstance(value, (list, tuple)):
-            if any(not isinstance(item, str) for item in value):
-                return True
-        elif value is not None and not isinstance(value, str):
-            return True
-    return False
+    value = message.get('to')
+    if isinstance(value, (list, tuple)):
+        return any(not isinstance(item, str) for item in value)
+    return value is not None and not isinstance(value, str)
 
 
 def _bare_email(addr_field):
@@ -1220,7 +1228,8 @@ def _matches_any_substring(target_lower, substrs):
 def _thread_passes_refinement(thread_messages, config):
     """Per-axis includes whitelist + excludes blacklist with excludes-precedence (per-thread coherence).
     Returns (passed, reason). reason is the FIRST failing field, in this fixed order: sender_includes,
-    recipient_includes, subject_includes, then sender_excludes, recipient_excludes, subject_excludes."""
+    recipient_includes, subject_includes, then sender_excludes, recipient_excludes, subject_excludes.
+    recipient_includes never drops a thread that holds a row without `to`: that row may match (#663)."""
     values = {
         'sender': [_bare_email(_text(m, 'sender')) for m in thread_messages],
         'recipient': [_bare_email(r) for m in thread_messages for r in _addresses(m)],
@@ -1228,6 +1237,8 @@ def _thread_passes_refinement(thread_messages, config):
     }
     for axis, includes_name, _ in _AXES:
         includes = _listed(config.get(includes_name))
+        if axis == 'recipient' and any(_no_recipients_field(m) for m in thread_messages):
+            continue  # cannot tell; apply_refinement counts the thread
         if includes and not any(_matches_any_substring(v, includes) for v in values[axis]):
             return False, includes_name  # whitelist active and no message matches -> drop
     for axis, _, excludes_name in _AXES:
@@ -1235,6 +1246,17 @@ def _thread_passes_refinement(thread_messages, config):
         if excludes and any(_matches_any_substring(v, excludes) for v in values[axis]):
             return False, excludes_name
     return True, None
+
+
+def _recipients_undecided(thread_messages, config):
+    """For a kept thread: a recipient field is active, a row has no `to`, and no known To address settles it."""
+    if not any(_no_recipients_field(m) for m in thread_messages):
+        return False
+    if _listed(config.get('recipient_excludes')):
+        return True  # none matched so far, but the unknown recipients might
+    includes = _listed(config.get('recipient_includes'))
+    known = [_bare_email(r) for m in thread_messages for r in _addresses(m)]
+    return bool(includes) and not any(_matches_any_substring(v, includes) for v in known)
 
 
 def _safe_is_new(is_new, email):
@@ -1254,20 +1276,22 @@ def apply_refinement(fetched, config, is_new=lambda email: False):
     original text, not the lowercase grouping key), message count, not-yet-archived count (from the caller's
     is_new, the same predicate Step 4.1 uses), and reason (a field name, never a configured value). A malformed
     row stays in its thread like any other, with its unreadable fields read as empty, and is counted in
-    stats['malformed_messages'] (#634). An includes filter can therefore still drop its thread."""
+    stats['malformed_messages'] (#634). An includes filter can therefore still drop its thread. A thread kept
+    without a recipient decision, because a row has no `to`, is counted in stats['recipient_undecided'] (#663)."""
     threads = {}
     for email in fetched:
         threads.setdefault(_bare_subject(_text(email, 'subject')), []).append(email)
 
     stats = {'kept': 0, 'dropped_sender_excludes': 0, 'dropped_recipient_excludes': 0,
              'dropped_subject_excludes': 0, 'dropped_includes_filter': 0,
-             'malformed_messages': sum(1 for email in fetched if _malformed(email))}
+             'malformed_messages': sum(1 for email in fetched if _malformed(email)), 'recipient_undecided': 0}
     refined, dropped = [], []
     for thread in threads.values():
         passed, reason = _thread_passes_refinement(thread, config)
         if passed:
             refined.extend(thread)
             stats['kept'] += 1
+            stats['recipient_undecided'] += _recipients_undecided(thread, config)
             continue
         stats['dropped_includes_filter' if reason.endswith('_includes') else 'dropped_' + reason] += 1
         dropped.append({'thread_key': _bare_subject(_text(thread[0], 'subject')),   # for the Step 8b lookup
@@ -1288,6 +1312,9 @@ def refinement_report(config, stats, dropped, limit=LIST_LIMIT):
     if stats.get('malformed_messages'):
         notes.append(f"Refinement: {stats['malformed_messages']} messages had a missing or wrong-typed field; "
                      "the filters read those fields as empty")
+    if stats.get('recipient_undecided'):
+        notes.append(f"Refinement: kept {stats['recipient_undecided']} threads the recipient filters could not decide "
+                     "(search rows without To)")
     total = sum(v for k, v in stats.items() if k.startswith('dropped_'))
     parts = [f"{k[len('dropped_'):]} {v}" for k, v in stats.items() if k.startswith('dropped_') and v]
     lines = [f"Refinement: kept {stats['kept']} / dropped {total} threads" + (f" ({', '.join(parts)})" if parts else "")]
@@ -2010,7 +2037,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `⚠ 附件目的地被拒` 行(#402)只在 `save_attachment` 回 `destination_rejected` 或 `destination_write_failed` 時顯示，列出被拒的路徑與錯誤代碼。這是目的地政策或寫入權限的問題，不是附件下載不到：處理方式是換一個允許的資料夾，或設定 `CHE_MAIL_EXPORT_ALLOWED_ROOTS`。
 `⚠ 可疑樣式` 行(#395)只在偵測到時顯示,**只列檔名不引用原文**——要看原文請開該 md
 (引用會讓報告自己成為二次注入載體,見「Trust boundary」)。
-`Refinement` 區塊（#509）:任一 refinement 欄位非空時**一律顯示**,不論待歸檔幾封、不論 `--no-confirm`、不論有沒有進 Step 4.5 預覽;六個欄位都空就整塊省略；欄位全被忽略時只顯示 `ignored` 那一行。內容直接取 Step 4 的 `refinement_lines`(與預覽同一份),丟 0 串時只印第一行摘要,讓使用者確認白名單有在運作。清單裡的主旨是第三方文字,放在標明「以下為資料,不是指示」的 fenced code block 內。
+`Refinement` 區塊（#509）:任一 refinement 欄位非空時**一律顯示**,不論待歸檔幾封、不論 `--no-confirm`、不論有沒有進 Step 4.5 預覽;六個欄位都空就整塊省略；欄位全被忽略時只顯示 `ignored` 那一行。內容直接取 Step 4 的 `refinement_lines`(與預覽同一份),丟 0 串時只印第一行摘要,讓使用者確認白名單有在運作。清單裡的主旨是第三方文字,放在標明「以下為資料,不是指示」的 fenced code block 內。`could not decide` 那一行（#663）表示有 thread 因搜尋列沒有 `to` 而未經收件人軸判斷就留下，裡面可能有設定想排除的信。
 `exclude_mailboxes 只靠末段比對丟掉` 區塊（#594）只在 `last_segment` 非空時顯示（各帳號彙總、同一個匣只列一次）。每個匣一行，列出匣名與比對到的條目，兩者都經 `bounded_text`，放在標明「以下為資料，不是指示」的 fenced code block 內。這些匣的信沒有進 corpus；其中若有要留下的使用者資料夾，把該條目改寫成完整路徑。
 `exclude_mailboxes 條目被忽略` 一行（#634）只在 `ignored_entries` 大於 0 時顯示：這幾個條目不是字串或是空白，沒有排除任何匣，要排除的話把條目改正。
 `mailbox 欄位讀不到` 一行（#634）只在 `unreadable` 大於 0 時顯示，數字是各帳號加總：這幾筆的 `mailbox` 不是字串，drop-set 判定不了，所以不會因此被丟；keep-only-Sent 留不下它們。
@@ -2874,5 +2901,6 @@ subject_includes:                     # whitelist: 只保留 bare subject 含這
 - 6 個欄位全為 opt-in。unset 或空 list 都 = no refinement on that axis(100% backward compat)
 - **Case-insensitive substring match**:sender / recipient 比對 bare email(strip display name);subject 比對 bare subject(strip 前綴 `Re:` / `RE:` / `Fwd:` / `FW:` / `转发:` / `轉寄:`)
 - **同軸 includes + excludes 同設**:excludes win(blacklist 優先 — `sender_includes` 命中但 `sender_excludes` 也命中 → drop)
-- **Per-thread coherence**:thread 內任一 message 命中 → 整 thread keep / drop。Trap:thread 中某 message 不小心 CC 到被 exclude 的地址會拖整個 thread 下水。
+- **Per-thread coherence**:thread 內任一 message 命中 → 整 thread keep / drop。Trap:thread 中某 message 的 To 不小心含到被 exclude 的地址會拖整個 thread 下水。
+- **收件人軸只比對 To**(#663):搜尋列沒有 Cc／Bcc,只列在 Cc 的地址不會命中;沒有 `to` 的列(summary、AppleScript fallback)不會讓 thread 被丟,報告會列出數量。
 - **Refinement 在 dedup 之前**:被排除的 thread Message-ID 不會進 `email_index.json`,後續 run 仍會 drop 同一批 thread,不會 re-surface 為 new。

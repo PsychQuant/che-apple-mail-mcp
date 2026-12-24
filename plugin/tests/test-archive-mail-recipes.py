@@ -1097,7 +1097,8 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         _, stats, _ = self.run_refine([self.mail("Hello")], {"subject_includes": ["zzz"]})
         self.assertEqual(stats["dropped_includes_filter"], 1)
         self.assertEqual(set(stats), {"kept", "dropped_sender_excludes", "dropped_recipient_excludes",
-                                      "dropped_subject_excludes", "dropped_includes_filter", "malformed_messages"})
+                                      "dropped_subject_excludes", "dropped_includes_filter", "malformed_messages",
+                                      "recipient_undecided"})
 
     def test_first_failing_field_is_reported_in_a_fixed_order(self):
         config = {"sender_includes": ["zzz"], "subject_excludes": ["hello"]}
@@ -1182,20 +1183,20 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         self.assertEqual(len(kept), 1)    # read as characters this would have matched the h
 
     def test_to_and_cc_of_any_shape_do_not_raise(self):
-        for value, passes in ((None, False), ("b@x.test", True), (["b@x.test"], True), (3, False),
+        for value, passes in ((None, True), ("b@x.test", True), (["b@x.test"], True), (3, False),
                               ([None, 3, "b@x.test"], True)):
             with self.subTest(value=value):
                 message = self.mail("Hello")
-                message["to"], message["cc"] = value, value
+                message["to"], message["cc"] = value, value   # None is a row without `to`: not judged (#663)
                 kept, _, _ = self.run_refine([message], {"recipient_includes": ["b@x"]})
                 self.assertEqual(len(kept), 1 if passes else 0)
 
     def test_missing_or_wrong_typed_fields_are_counted_and_the_mail_stays(self):
         rows = [{"to": []}, {"subject": None, "sender": None}, "not a row", {"subject": 3, "sender": "a@x.test"},
-                dict(self.mail("Bad cc"), cc=3), dict(self.mail("Bad to"), to=["a@x.test", 3]),
-                dict(self.mail("Bad cc item"), cc=[None]), self.mail("Hello")]
+                dict(self.mail("Bad to"), to=3), dict(self.mail("Bad to item"), to=["a@x.test", 3]),
+                dict(self.mail("Cc is not read"), cc=3), self.mail("Hello")]
         refined, stats, _ = self.run_refine(rows, {"subject_excludes": ["zzz"]})
-        self.assertEqual((stats["malformed_messages"], len(refined)), (7, 8))
+        self.assertEqual((stats["malformed_messages"], len(refined)), (6, 8))
 
     def test_absent_or_none_to_and_cc_are_not_malformed(self):
         rows = [{"subject": "A", "sender": "a@x.test"}, {"subject": "B", "sender": "a@x.test", "to": None, "cc": None}]
@@ -1221,7 +1222,7 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
 
     def test_tuples_work_like_lists_in_config_and_rows(self):
         self.assertEqual(self.ns["_listed"](("a", " ")), ["a"])
-        self.assertEqual(self.ns["_addresses"]({"to": ("a@x.test",), "cc": ("b@x.test", 5)}), ["a@x.test", "b@x.test"])
+        self.assertEqual(self.ns["_addresses"]({"to": ("a@x.test",), "cc": ("b@x.test", 5)}), ["a@x.test"])
 
     def test_a_config_that_only_has_ignored_entries_says_so(self):
         config = {"subject_includes": [" "]}
@@ -1238,6 +1239,90 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         _, stats, dropped = self.run_refine([{"to": []}], config)
         self.assertEqual(self.ns["refinement_report"](config, stats, dropped)[0],
                          "Refinement: kept 1 / dropped 0 threads")
+
+
+class ArchiveRecipientAxisTests(unittest.TestCase):
+    """#663: the recipient axis reads `to` only, and a row without `to` is unknown, not a mail to nobody."""
+    ANN, BOB = "ann@example.invalid", "bob@example.invalid"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ns = {"__name__": "archive_recipe"}
+        for name in ("date", "refinement"):
+            exec(compile(recipe_code(name), name, "exec"), cls.ns)
+
+    @staticmethod
+    def full(to, subject="Plan"):
+        """formatSearchResultForJSON in Server.swift: `to` holds the To recipients, and there is no `cc` key."""
+        return {"id": "1", "is_draft": False, "subject": subject, "sender": "Cy <cy@example.invalid>",
+                "date_received": "2026-06-30T10:00:00Z", "account_name": "owner", "mailbox": "INBOX", "to": to}
+
+    @staticmethod
+    def summary(subject="Plan"):
+        return {"id": "2", "date": "2026-06-30T10:00:00Z", "sender": "Cy <cy@example.invalid>", "subject": subject,
+                "mailbox": "INBOX", "is_draft": None}
+
+    @staticmethod
+    def fallback(subject="Plan"):
+        return {"id": "3", "subject": subject, "sender": "Cy <cy@example.invalid>", "date_received": "June 30, 2026",
+                "account_name": "owner", "mailbox": "INBOX", "is_draft": None}
+
+    def refine(self, rows, **config):
+        """-> (kept rows, reasons, undecided threads, report)"""
+        refined, stats, dropped = self.ns["apply_refinement"](rows, config, lambda e: True)
+        return (len(refined), [d["reason"] for d in dropped], stats["recipient_undecided"],
+                "\n".join(self.ns["refinement_report"](config, stats, dropped)))
+
+    def test_a_full_row_is_judged_by_its_to(self):
+        for config, kept, reasons in (({"recipient_includes": [self.ANN]}, 1, []),
+                                      ({"recipient_includes": [self.BOB]}, 0, ["recipient_includes"]),
+                                      ({"recipient_excludes": [self.ANN]}, 0, ["recipient_excludes"]),
+                                      ({"recipient_excludes": [self.BOB]}, 1, [])):
+            with self.subTest(config=config):
+                result = self.refine([self.full([self.ANN])], **config)
+                self.assertEqual(result[:3], (kept, reasons, 0))
+                self.assertNotIn("could not decide", result[3])
+
+    def test_a_row_without_to_never_drops_its_thread(self):
+        for name, row in (("summary", self.summary()), ("fallback", self.fallback()), ("null", self.full(None))):
+            for config in ({"recipient_includes": [self.ANN]}, {"recipient_excludes": [self.ANN]}):
+                with self.subTest(row=name, config=config):
+                    kept, reasons, undecided, report = self.refine([row], **config)
+                    self.assertEqual((kept, reasons, undecided), (1, [], 1))
+                    self.assertIn("kept 1 threads the recipient filters could not decide (search rows without To)", report)
+
+    def test_an_empty_to_is_known_and_is_judged(self):
+        self.assertEqual(self.refine([self.full([])], recipient_includes=[self.ANN])[:3], (0, ["recipient_includes"], 0))
+
+    def test_known_rows_still_decide_a_mixed_thread_when_they_can(self):
+        mixed = [self.full([self.ANN]), self.fallback("Re: Plan")]
+        for config, expected in (({"recipient_includes": [self.ANN]}, (2, [], 0)),
+                                 ({"recipient_includes": [self.BOB]}, (2, [], 1)),
+                                 ({"recipient_excludes": [self.ANN]}, (0, ["recipient_excludes"], 0)),
+                                 ({"recipient_excludes": [self.BOB]}, (2, [], 1))):
+            with self.subTest(config=config):
+                self.assertEqual(self.refine(mixed, **config)[:3], expected)
+
+    def test_the_other_axes_still_drop_a_row_without_to(self):
+        result = self.refine([self.fallback()], recipient_includes=[self.ANN], subject_excludes=["plan"])
+        self.assertEqual(result[:3], (0, ["subject_excludes"], 0))
+
+    def test_nothing_is_undecided_when_the_recipient_fields_are_off(self):
+        kept, _, undecided, report = self.refine([self.fallback()], subject_includes=["plan"])
+        self.assertEqual((kept, undecided, report), (1, 0, "Refinement: kept 1 / dropped 0 threads"))
+
+    def test_the_sop_and_the_config_table_say_to_only(self):
+        section = sop_section("#### Step 4.0: Pre-dedup refinement")
+        for word in ("**收件人軸只看 To（#663）**", "| `projection: \"summary\"` | 沒有 | 沒有 | 這一筆不判斷 |",
+                     "| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |"):
+            with self.subTest(word=word):
+                self.assertIn(word, section)
+        guide = (DOCUMENT.parents[1] / "CLAUDE.md").read_text()
+        for line in guide.split("\n"):
+            if line.startswith(("| `recipient_includes`", "| `recipient_excludes`", "- **比對內容**")):
+                with self.subTest(line=line[:30]):
+                    self.assertNotIn("To／Cc", line)
+                    self.assertIn("Cc", line)
 
 
 class ArchiveRefinementSopTests(unittest.TestCase):
