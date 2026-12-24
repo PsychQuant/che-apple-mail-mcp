@@ -134,25 +134,33 @@ def prose_has_install(line):
     text = re.sub(r'(?:(?<!\w)\d+)?&?[<>]+&?', ' -r ', text)
     words = re.sub(r'([();&|]+)', r' \1 ', text).split()  # an operator ends a command
     # `expected` is what may come next once a CLI word was seen. After an option, up to OPTION_VALUES words may
-    # be its value: `--scope local`, or `-p "do it now"`, whose quotes are gone. An operator counts as one, since
-    # it may have stood inside those quotes. An expansion (`$FLAGS`, `$(...)`) may stand for options.
-    expected, values = None, 0
+    # be its value: `--scope local`, or `-p "do it now"`, whose quotes are gone. Such a value may hold a command
+    # word (`--plugin-dir plugin`), so inside it a command word adds to what may come next and takes nothing away.
+    # An operator there costs no word, since it may have stood inside the quotes. A word with an expansion
+    # (`$FLAGS`, `$(...)`, `a$X`) may stand for options.
+    after = {'plugin': ('install', 'marketplace'), 'marketplace': ('add',)}
+    expected, values = set(), 0
     for written in words:
         word = written.lstrip('$')
         if is_literal_cli(word):
-            expected, values = ('install', 'marketplace') if word == '/plugin' else ('plugin',), 0
-        elif expected is None:
-            continue
+            following = after['plugin'] if word == '/plugin' else ('plugin',)
         elif word in expected:
             if word in ('install', 'add'):
                 return True
-            expected, values = ('install', 'marketplace') if word == 'plugin' else ('add',), 0
-        elif written.startswith('$') or re.fullmatch(r'--?\w\S*|--', word):
-            values = OPTION_VALUES
-        elif values:
+            following = after[word]
+        else:
+            if '$' in written or re.fullmatch(r'--?\w\S*|--', word):
+                values = OPTION_VALUES
+            elif not values:
+                expected = set()
+            elif not re.fullmatch(r'[();&|]+', word):
+                values -= 1
+            continue
+        if values:
+            expected.update(following)
             values -= 1
         else:
-            expected = None
+            expected = set(following)
     return False
 
 
