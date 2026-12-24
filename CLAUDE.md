@@ -78,9 +78,11 @@ The script will:
 3. **Check the live-check tracking issues** with `swift run LiveChecksTool open-issues`
    ([#816](https://github.com/PsychQuant/che-apple-mail-mcp/issues/816)): every issue
    named by a latest row of `docs/live-checks.csv` that is not `passed` must be open.
-   It needs the network and `gh`. If it stops the release, reopen the issue it names,
-   or point that row at an open issue, commit and push, then run the script again.
-   "Could not be read" means the lookup failed: fix `gh` or the network first
+   It needs the network and `gh`, and also stops when the CSV itself has problems.
+   If it stops the release, reopen the issue it names, or point that row at an open
+   issue and run `swift run LiveChecksTool page` to write `docs/live-checks.md` again;
+   commit and push, then run the script again. "Could not be read" means the lookup
+   failed: fix `gh` or the network first
 4. Check that `AppVersion.current` in `Version.swift` equals the tag
 5. Extract release notes from CHANGELOG.md's `[X.Y.Z]` section
 6. Build a **universal** (arm64 + x86_64) binary into `.build/dist/`
