@@ -169,11 +169,12 @@ if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_F
     if [[ "$PREVIOUS_SOURCE" == binary ]]; then
         PREVIOUS_VERSION=$(/usr/bin/plutil -extract version_at_spawn raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
         if [[ -n "$PREVIOUS_VERSION" && "$PREVIOUS_VERSION" != "$INSTALLED_VERSION" ]]; then
-            if keep_newer "$PREVIOUS_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM" \
-               && { [[ "$RUNTIME_FILE" -nt "$BINARY" ]] || keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; }; then
-                INSTALLED_VERSION="$PREVIOUS_VERSION"
-            elif [[ "$BINARY" -nt "$RUNTIME_FILE" ]] && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
-                :
+            STANDS=""
+            if [[ "$RUNTIME_FILE" -nt "$BINARY" ]]; then STANDS="$PREVIOUS_VERSION"
+            elif [[ "$BINARY" -nt "$RUNTIME_FILE" ]] || keep_newer "$PREVIOUS_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then STANDS="$INSTALLED_VERSION"
+            fi
+            if keep_newer "$STANDS" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+                INSTALLED_VERSION="$STANDS"
             else
                 echo "$BINARY_NAME: last running image disagrees with version sidecar; revalidating installed binary" >&2
                 INSTALLED_VERSION=""
@@ -443,6 +444,9 @@ if $NEED_DOWNLOAD; then
         # (see THE degraded_pin INVARIANT).
         echo "$BINARY_NAME: transient failure resolving pinned v${DESIRED_VERSION} (HTTP ${CODE:-000}) — keeping installed v${INSTALLED_VERSION:-unknown}, will retry next spawn" >&2
         NEED_DOWNLOAD=false
+        # Still this pin's stand-in, or the next spawn would keep it as a newer
+        # version and never retry (#845). Without a marker the hook still stops it.
+        [[ "$LAST_DEGRADED_PIN" != "$DESIRED_VERSION" ]] || DEGRADED_PIN="$DESIRED_VERSION"
     else
         if [[ "$PIN_TRANSIENT" == true ]]; then
             # Fresh install + transient failure: substituting `latest` for the
@@ -452,6 +456,15 @@ if $NEED_DOWNLOAD; then
         CODE2=$(http_get "https://api.github.com/repos/$REPO/releases/latest" "$META")
         if [[ "$CODE2" == "200" ]]; then
             select_release_assets "$META"
+        fi
+        # The last release can be older than what is installed (#845).
+        LATEST=${URL#*/releases/download/}
+        LATEST=$(decode_asset_component "${LATEST%%/*}" || true)
+        if [[ "$PIN_DEFINITIVE_MISS" == true && "$HAS_BINARY_VERSION" == true && -x "$BINARY" ]] \
+           && keep_newer "$INSTALLED_VERSION" "${LATEST#v}" "$ROLLBACK_FROM"; then
+            echo "$BINARY_NAME: pinned v${DESIRED_VERSION} is unavailable upstream, and the latest release v${LATEST#v} is older than the installed v${INSTALLED_VERSION} — keeping the installed one" >&2
+            write_fallback_marker miss
+            NEED_DOWNLOAD=false
         fi
     fi
 

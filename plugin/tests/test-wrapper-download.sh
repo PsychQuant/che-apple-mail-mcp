@@ -1298,6 +1298,22 @@ write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write
 run_wrapper
 assert "the pin replaces its own fallback" "grep -q PINNED-299 $TEST_DIR/out.txt"
 
+echo "Case 56 (#845): what is said, and a fallback that is older than what is installed"
+records 2.101.0 2.100.0 binary;  assert "both newer, the file is later: the message names the sidecar" "grep -q 'installed v2.101.0 is newer' $TEST_DIR/err.txt"
+reset_state
+write_plugin_json "2.99.0"; seed_installed "FALLBACK-2100" "2.100.0"
+printf '{"pid":1,"started_at":1,"version_at_spawn":"2.100.0","version_source":"binary","degraded_pin":"2.99.0"}\n' > "$RUNTIME"
+printf '503\n' > "$SCEN/api_pinned.code"; run_wrapper
+assert "marker gone, GitHub does not answer: the stand-in runs" "grep -q FALLBACK-2100 $TEST_DIR/out.txt"
+rm "$SCEN/api_pinned.code"; write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha; run_wrapper
+assert "…and the next start asks for the pin again, as the message says" "grep -q PINNED-299 $TEST_DIR/out.txt"
+reset_state
+write_plugin_json "2.101.0"; seed_installed "KEPT-2100" "2.100.0"
+write_api api_latest "2.99.0" yes; write_mock_binary_content "LATEST-299"; write_matching_sha; run_wrapper
+# spec-example: shared-binary-install / the pin is missing and the last release is older
+assert "the pin is missing and the last release is older: the installed one is kept" "grep -q KEPT-2100 $TEST_DIR/out.txt"
+assert "…and the miss is remembered" "grep -q '^2.101.0 [0-9]* miss' $MARKER"
+
 # ============================================================
 echo ""
 echo "============================================="
