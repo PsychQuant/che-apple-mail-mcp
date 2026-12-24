@@ -20,6 +20,7 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 4. 各層候選以真實 Message-ID 去重，再排除 snapshot.history 的全部鍵（包含 tombstone），即使 local 設 `last_archived` 也必須做 registry 去重。date-only 策略仍可作額外篩選，不能取代已知 ID 歷史。
 5. 樹內目標由 registry index 負責；`distributed_archives` 若解析到樹內 output，略過重複掃描。樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告。不從 distributed_archives 反向建立 parent。
 6. 已在 history 的信只回報位置及 index-only 狀態，不重抓補檔。這不阻擋保留「父 filter 沒抓到、child 才發現」且 history 沒有的新信。
+7. Step 4 的程式每個目標各跑一次（archive-mail.md Step 4.1〈怎麼跑〉，要用的 index recipe 在它的 Step 2），`step4-input.json` 這樣填：`index_file` 是該目標的 registry `index_file`；`extended_ids_file` 一行一個 id，放 snapshot.history 的全部鍵，加上第 5 項樹外目錄的 id；`output_dir` 是該目標的 output；本地 `dedup_strategy` 是 `last_archived` 時填 `both`，其餘照填；`last_archived` 取自該目標的 config，先過 archive-mail.md Step 1.6 的界線檢查，沒有就是 `null`。
 
 ## 2. 目的地預覽
 
@@ -67,4 +68,4 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 
 遍歷 executor 回傳的 `reconcile_targets`，逐一使用該目標的 config、output_dir 與 index_file，引用原 Step 5.7／6／8.5：重建 threads、核對 Markdown→index 與 index→檔案（#559，唯讀回報）、保留來源 tombstone、更新日期 audit／last_updated。registry 明確 index_file 為權威，不從另一個 slug 猜新 index。threads.json 位於該 index 同目錄。呼叫 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registered-index-parent>`，不可省略 --index-dir 回到另一個 slug 推導位置。後續 Step 6／8.5 的 INDEX_FILE、THREADS_FILE 均使用這份明確綁定。
 
-只有所有 gate 完成才回報成功。報告包含捕捉數、每個目的地數量、留 intake 的未分類／歧義信、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。executor 的 complete 不等於整個 archive workflow 已成功。
+只有所有 gate 完成才回報成功。報告包含捕捉數、每個目的地數量、留 intake 的未分類／歧義信、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。每個目標 Step 4 的 `refinement_lines`、`reused_id_lines` 與 `dedup_lines` 也照原樣放進報告（顯示規則同 archive-mail.md Step 7）：沒有可用 Message-ID 的信沒有歸檔，只在這裡看得到，所以沒有新信而在第 2 節結束時也要放。executor 的 complete 不等於整個 archive workflow 已成功。

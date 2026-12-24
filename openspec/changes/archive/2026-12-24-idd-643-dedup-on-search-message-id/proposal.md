@@ -10,7 +10,11 @@
 - Step 3d、4.0、4.1 是一個有測試的程序 `step4`，三種 `dedup_strategy` 走同一段程式。
 - 沒有可用 Message-ID 的列不歸檔、不中斷，列進 Step 4.5 預覽與 Step 7 報告。
 - `last_archived` 時，`output_dir` 頂層檔案的 Message-ID 算已歸檔。報告寫出擋下的信、掃描的檔數與時間。
-- Message-ID 相同但寄件地址、日期或主旨不同的信，留一封，其餘列進報告。
+- Message-ID 相同但寄件地址、日期或主旨不同的信，留一封，其餘列進報告；保留的那一封也沒有歸檔時，報告寫出來。
+- `index`／`both`：Message-ID 已歸檔過、但主旨或日期與 index entry 不同的信列進報告。
+- Step 4.1 給一個可以直接執行的指令：輸入是一個 JSON 檔，結果是一個 JSON。Step 2.1 把兄弟歸檔的 id 寫成檔案交給它。
+- Step 8.5 的 `last_archived` 參考值不越過沒有歸檔的信。
+- 已登錄的歸檔（`archive-mail-tree`）說明同一支程式的輸入，報告也列出這些行。
 
 ## Non-Goals
 
@@ -31,4 +35,4 @@
 ## Impact
 
 - Affected specs: `archive-mail-dedup`
-- Affected code: `plugin/commands/archive-mail.md`、`plugin/CLAUDE.md`、`plugin/tests/test-archive-mail-recipes.py`
+- Affected code: `plugin/commands/archive-mail.md`、`plugin/commands/archive-mail-tree.md`、`plugin/CLAUDE.md`、`plugin/tests/test-archive-mail-recipes.py`

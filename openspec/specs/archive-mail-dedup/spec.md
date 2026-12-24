@@ -18,17 +18,42 @@ Every `search_emails` call of `/archive-mail` Step 3 SHALL pass `include_message
 ---
 ### Requirement: One row per Message-ID, and a different mail under the same id is named
 
-`merge_rows` SHALL merge the Step 3 result sets, keeping the first row of each Message-ID. Rows with the same account and `id` SHALL be one row. A dropped row whose bare sender address, received instant and bare subject equal the kept row's SHALL be merged without a report line. A dropped row that differs in any of them SHALL be counted, once per distinct mail, and Step 7 SHALL show the total and at most 20 of them (`id`, subject, and the `id` of the kept row). A row without a usable Message-ID SHALL NOT be merged with a row of another `id`.
+`merge_rows` SHALL merge the Step 3 result sets, keeping the first row of each Message-ID. Rows with the same account and `id` SHALL be one row. A dropped row whose bare sender address, received instant and bare subject equal the kept row's SHALL be merged without a report line. A dropped row that differs in any of them SHALL be counted, once per distinct mail, and Step 7 SHALL show the total and at most 20 of them (`id`, subject, and the `id` of the kept row). When the kept row is not archived by this run either, its line SHALL say so and why (the Message-ID is archived already, or refinement dropped its thread). A row that does not pass the strategy's date boundary SHALL NOT take the place of a row that does, and SHALL NOT be listed. A row without a usable Message-ID SHALL NOT be merged with a row of another `id`.
 
 #### Scenario: A mailer with a constant Message-ID
 
 - **WHEN** two rows share a Message-ID, sender and second, with subjects `Invoice A` and `Invoice B`
 - **THEN** the first is kept and the second is listed in the report
 
+#### Scenario: The kept row is not archived either
+
+- **WHEN** an earlier run under `index` archived `Invoice A`, and this run finds `Invoice B` and then `Invoice A` with the same Message-ID
+- **THEN** the line for `Invoice A` says that the kept `Invoice B` is not archived by this run either, because the Message-ID is archived already
+
+#### Scenario: An older mail with the same id is found first
+
+- **WHEN** a row before the `last_archived` boundary and a different mail after it share a Message-ID that no archived file has
+- **THEN** the mail after the boundary is in `new_emails`
+
+---
+### Requirement: A different mail under an archived Message-ID is reported
+
+Under `index` and `both`, a row left out because its Message-ID is archived SHALL be compared with the index entry of that Message-ID, by bare subject and by date. A row whose subject differs SHALL be listed in the Step 4.5 preview and the Step 7 report, at most 20 with the total, with the archived file's name. A row whose subject does not differ but whose date is more than two days away SHALL be counted in one line. Such a row, or one whose entry has nothing to compare, SHALL be listed when the same run also found a different mail under that Message-ID. None of these rows SHALL be archived.
+
+#### Scenario: The archived mail is no longer in the results
+
+- **WHEN** the index entry of a Message-ID has the subject `Invoice A`, and the run finds only `Invoice B` with that Message-ID
+- **THEN** `Invoice B` is not archived, and the report lists it with the file name of the archived mail
+
+#### Scenario: The archived mail itself
+
+- **WHEN** the row's bare subject equals the entry's and its received time is within two days of the entry's date
+- **THEN** the report has no line for it
+
 ---
 ### Requirement: A row without a usable Message-ID is held out, not archived
 
-A Message-ID is usable when it is a string that is not blank. `step4` SHALL decide every row without raising, for each `dedup_strategy`. A row that refinement keeps and that passes the strategy's date boundary SHALL be in exactly one of three lists: `held_out` when it has no usable Message-ID (a row that is not an object included), `already` when its Message-ID counts as archived, and `new_emails` otherwise. Only `new_emails` SHALL be archived. The Step 4.5 preview and the Step 7 report SHALL show the number of held-out rows, at most 20 of them with `id`, bounded subject and whether the mail has no Message-ID or it could not be read, in a block marked as data, and, when a held-out row has a readable date, the latest date-only `last_archived` that still finds the earliest of them.
+A Message-ID is usable when it is a string that is not blank. `step4` SHALL decide every row without raising, for each `dedup_strategy`. A row that refinement keeps and that passes the strategy's date boundary SHALL be in exactly one of three lists: `held_out` when it has no usable Message-ID (a row that is not an object included), `already` when its Message-ID counts as archived, and `new_emails` otherwise. Only `new_emails` SHALL be archived. The Step 4.5 preview and the Step 7 report SHALL show the number of held-out rows, at most 20 of them with `id`, bounded subject and whether the mail has no Message-ID or it could not be read, in a block marked as data, and, when a held-out row has a readable date, the latest date-only `last_archived` that still finds the earliest of them (`last_safe_day`). The reference value for `last_archived` that Step 8.5 shows SHALL NOT be later than that day.
 
 #### Scenario: The key is missing or null
 
@@ -49,3 +74,18 @@ Under `index` and `both` the archived Message-IDs SHALL be the index keys and th
 
 - **WHEN** a run under `last_archived` archived a mail whose date cannot be read, and the next run finds the mail again
 - **THEN** the mail is not in `new_emails` on that next run, and the report lists it as already in the top level
+
+---
+### Requirement: Steps 3d, 4.0 and 4.1 run as one program on files
+
+The SOP SHALL give one command that runs the shipped recipes on one JSON input file and prints one JSON result. The program SHALL read the index itself through `load_email_index`, the sibling-archive ids from the file that Step 2.1 writes, and the boundary from the text of `last_archived`. An input key that the strategy needs and that is missing, an unreadable ids file or an unreadable boundary SHALL end the program with a non-zero status and no result; an index error SHALL be the result's `error`. The result SHALL have the new rows whole, the report lines, `last_safe_day`, and separate counts for merged, new, already archived, held-out, before-boundary and refinement-dropped mail. A registered archive SHALL run the same program per target, with the registry's index file and all ids of the tree's history, and its report SHALL show the same lines.
+
+#### Scenario: Two runs under last_archived
+
+- **WHEN** the command runs under `last_archived`, the new mail is written to the top level of `output_dir`, and the command runs again on the same rows
+- **THEN** the second result has no new mail
+
+#### Scenario: Step 2.1 did not write the ids
+
+- **WHEN** the strategy is `index` and the ids file does not exist
+- **THEN** the program ends with a non-zero status, and no mail is taken as new
