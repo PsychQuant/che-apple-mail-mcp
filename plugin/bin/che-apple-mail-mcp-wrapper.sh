@@ -5,6 +5,11 @@
 # - Reads desired version from plugin.json (plugin's intended binary version)
 # - Compares against ~/bin/.CheAppleMailMCP.version sidecar
 # - Re-downloads when plugin has been updated but binary is stale
+# - Keeps an installed binary that is NEWER than the pin (#845): sessions share
+#   the binary, and an older session has an older pin. To withdraw a release,
+#   ship a plugin with the lower `binary_version` and
+#   `"binary_rollback_from": "<withdrawn version>"`: installed versions up to
+#   that one are replaced by the pin, later ones are kept.
 # - Atomic file swap (unique mktemp + mv) so partial or concurrent downloads
 #   never break things (#392: fixed-name .tmp was a TOCTOU window)
 # - Downloads are sha256-verified against the release's own asset list (#392).
@@ -115,6 +120,13 @@ if [[ -f "$PLUGIN_JSON" ]]; then
     fi
 fi
 
+# The highest withdrawn version, when this plugin takes a release back (#845).
+ROLLBACK_FROM=""
+if [[ "$HAS_BINARY_VERSION" == true ]]; then
+    ROLLBACK_FROM=$(grep -oE '"binary_rollback_from":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+        | head -1 | cut -d'"' -f4 || true)
+fi
+
 # Read currently installed version from sidecar (empty string if file missing/unreadable).
 INSTALLED_VERSION=""
 [[ -f "$VERSION_FILE" ]] && INSTALLED_VERSION=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
@@ -137,6 +149,25 @@ if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_F
 fi
 
 # --- helpers ------------------------------------------------------------------
+
+# version_newer A B: A is a higher x.y.z than B. Anything that is not three plain numbers cannot be compared: false.
+# The same function stands in hooks/session-start.sh and bin/che-apple-mail-mcp-wrapper.sh; change both (#845).
+version_newer() {
+    local re='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$' a1 a2 a3
+    [[ "$1" =~ $re ]] || return 1
+    a1=$((10#${BASH_REMATCH[1]})); a2=$((10#${BASH_REMATCH[2]})); a3=$((10#${BASH_REMATCH[3]}))
+    [[ "$2" =~ $re ]] || return 1
+    (( a1 != 10#${BASH_REMATCH[1]} )) && { (( a1 > 10#${BASH_REMATCH[1]} )); return; }
+    (( a2 != 10#${BASH_REMATCH[2]} )) && { (( a2 > 10#${BASH_REMATCH[2]} )); return; }
+    (( a3 > 10#${BASH_REMATCH[3]} ))
+}
+# keep_newer INSTALLED PIN ROLLBACK_FROM: the installed version is newer than the pin and was not withdrawn (#845).
+# Every session shares one binary, and a session keeps the plugin version it started with. Without this, a session
+# with an older pin put its older binary back for all of them.
+keep_newer() {
+    version_newer "$1" "$2" || return 1
+    [[ -z "$3" ]] || version_newer "$1" "$3"
+}
 
 # GET $1, body to $2, with a $3-second ceiling (default META_TIMEOUT).
 # Echoes the HTTP status code ("000" on transport failure).
@@ -329,6 +360,11 @@ fi
 if [[ ! -x "$BINARY" ]]; then
     NEED_DOWNLOAD=true
     REASON="binary not installed"
+elif [[ "$HAS_BINARY_VERSION" == true ]] && [[ "$MARKER_PIN" != "$DESIRED_VERSION" ]] \
+    && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+    # Not with a marker for this very pin: then the newer binary is this pin's own
+    # fallback to the latest release, which has its retry rule below.
+    echo "$BINARY_NAME: installed v${INSTALLED_VERSION} is newer than the v${DESIRED_VERSION} of this session's plugin — keeping it. Restart the session to load the plugin version that belongs to it" >&2
 elif [[ -n "$DESIRED_VERSION" ]] && [[ "$INSTALLED_VERSION" != "$DESIRED_VERSION" ]]; then
     if [[ "$MARKER_PIN" == "$DESIRED_VERSION" ]] && (( NOW - MARKER_EPOCH < RETRY_TTL )); then
         # #392: this pin was definitively missing, or failed verification,

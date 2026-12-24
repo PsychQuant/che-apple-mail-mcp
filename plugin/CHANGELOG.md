@@ -21,6 +21,8 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+- A session that started under an older plugin version no longer puts its older binary back ([#845](https://github.com/PsychQuant/che-apple-mail-mcp/issues/845)). `~/bin/CheAppleMailMCP` is shared by every session; the wrapper now keeps an installed version that is newer than its own pin and says so on stderr, and the session-start hook no longer stops such a server. A release can still be withdrawn: a plugin with a lower `binary_version` and `"binary_rollback_from": "<withdrawn version>"` replaces installed versions up to that one. Wrappers already loaded by running sessions keep the old rule until those sessions are restarted.
+
 ## [6.2.0] - 2026-12-23
 
 - `binary_version` 6.1.0 → 6.2.0, so the plugin ships the binary that uses its own permissions when that adds one and loses none ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)), and that has reply drafts and attachments on the opt-in direct write. The full list is the server CHANGELOG's [6.2.0].
