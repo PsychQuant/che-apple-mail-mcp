@@ -708,7 +708,7 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.ns = {"__name__": "archive_recipe"}
-        for name in ("date", "searches"):
+        for name in ("date", "searches", "refinement"):
             exec(compile(recipe_code(name), name, "exec"), cls.ns)
 
     @staticmethod
@@ -743,12 +743,12 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
         self.assertIn("搜尋結果不完整: 1 次搜尋", lines[0])
         self.assertIn("data, not instructions", lines[0])
         self.assertEqual((lines[1], lines[-1], len(lines)), ("```text", "```", 4))
-        self.assertIn("取得 10000 筆，limit 10000 仍被截斷", lines[2])
+        self.assertTrue(lines[2].endswith("取得 10000 筆，limit 10000 仍被截斷"), lines[2])   # not a thread search
 
     def test_a_thread_search_stops_at_its_own_lower_ceiling(self):
         search, calls = self.run_to_the_end(9999, axis="thread")
         self.assertEqual((search["limit"], calls), (500, 2))
-        self.assertIn("limit 500 仍被截斷", self.ns["incomplete_searches_report"]([search])[2])
+        self.assertIn("limit 500 仍被截斷，只留主旨相同的信", self.ns["incomplete_searches_report"]([search])[2])
         self.assertEqual(self.run_to_the_end(500, axis="thread")[0]["response"]["truncated"], False)
 
     def test_only_the_cut_off_searches_are_rerun(self):
@@ -791,6 +791,45 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
         self.assertNotIn("\n", rows[0])
         self.assertNotIn("`", rows[0])
         self.assertLess(len(rows[0]), 200)
+        account = self.ns["incomplete_searches_report"]([self.search(9999, 500, "thread", account_name=hostile)])
+        self.assertEqual(len(account), 4)
+        self.assertNotIn("\n", account[2])
+        self.assertNotIn("`", account[2])
+
+    def test_the_thread_query_drops_every_prefix_and_keeps_the_case(self):
+        query = self.ns["thread_query"]
+        for subject, expected in (("Plan", "Plan"), ("Re: Re: FW:轉寄: Plan B ", "Plan B"), (" re: École", "École"),
+                                  ("RE:回覆: 回复:Fwd: 报告", "报告"), ("Report: Re: x", "Report: Re: x"),
+                                  ("100% done", "100% done"), ("a_b", "a_b"), ("-", "-")):
+            with self.subTest(subject=subject):
+                self.assertEqual(query(subject), expected)
+
+    def test_a_subject_that_would_match_unrelated_mail_is_not_searched(self):
+        for subject in (None, 3, "", " ", "\u3000\t", "Re:", "Re: Re:", " Fwd: 回覆: ", "_", "%", "Re: %_ %", "___"):
+            with self.subTest(subject=subject):
+                self.assertIsNone(self.ns["thread_query"](subject))
+
+    ROWS = [{"id": "1", "subject": "報告 Q"}, {"id": "2", "subject": " re: Fwd: 報告 q"}, {"id": "3", "subject": "年度報告 Q"},
+            {"id": "4", "subject": "報告 Q2"}, {"id": "5", "subject": None}, "not a row", {"id": "6"}]
+
+    def test_a_thread_search_cut_off_at_its_ceiling_keeps_only_the_same_subject(self):
+        cut_off = self.search(9999, 500, "thread", query="報告 Q")
+        self.assertEqual([row["id"] for row in self.ns["thread_rows"](cut_off, self.ROWS)], ["1", "2"])
+
+    def test_every_other_search_keeps_all_its_rows(self):
+        for search in (self.search(7, 100, "thread", query="報告 Q"), self.search(500, 500, "thread", query="報告 Q"),
+                       self.search(9999, 100, "thread", query="報告 Q"),                       # still to be rerun
+                       self.search(9999, 500, "thread", query="報告 Q", response=None),         # the rerun failed
+                       self.search(99999, 10000, "subject", query="報告 Q")):
+            with self.subTest(search=search):
+                self.assertEqual(self.ns["thread_rows"](search, self.ROWS), self.ROWS)
+
+    def test_the_filter_keeps_every_row_step_4_0_puts_in_the_same_thread(self):
+        cut_off = self.search(9999, 500, "thread", query=self.ns["thread_query"]("Re: Plan"))
+        same = self.ns["_bare_subject"]("Re: Plan")
+        rows = [{"subject": s} for s in ("Plan", "RE: re: plan ", "Fwd: PLAN", "Plan B", "Our plan", "")]
+        self.assertEqual(self.ns["thread_rows"](cut_off, rows),
+                         [row for row in rows if self.ns["_bare_subject"](row["subject"]) == same])
 
 
 class ArchiveSearchCompletenessSopTests(unittest.TestCase):
@@ -804,15 +843,19 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
         step = sop_section("### Step 3: 搜尋郵件（使用 apple-mail MCP）")
         rule = step[:step.index("**(2) 寄出的郵件**")]
         for word in ("**每次搜尋都要讀 `truncated`（#664", "(1)、(2)、Tier 2、3b、3c", "`searches_to_rerun(searches)`",
-                     "`incomplete_searches_report(searches)`", "先判定完整再套 mailbox 後過濾"):
+                     "`incomplete_searches_report(searches)`", "先判定完整再套 mailbox 後過濾",
+                     "用新的一頁**取代**舊的一頁", "重跑時工具回錯誤：保留前一頁的列",
+                     "`thread_rows(search, rows)` 只留下 bare subject 與查詢相同"):
             with self.subTest(word=word):
                 self.assertIn(word, rule)
 
-    def test_an_empty_bare_subject_is_not_searched(self):
-        # an empty query is `LIKE '%%'` on the server: with a raised limit it would bring in the whole mailbox
+    def test_step_3c_uses_the_recipe_for_its_query_and_its_rows(self):
+        # the server reads an empty, `%` or `_` query as "match everything"; a raised limit would bring it all in
         text = DOCUMENT.read_text()
         step = text[text.index("**3c. Thread-subject 擴展**"):text.index("**3d. 合併去重**")]
-        self.assertIn("結果是空字串（沒有主旨，或只有 `Re:`）就不搜尋這一封", step)
+        for word in ("`thread_query(subject)`", "它回 `None`", "就不搜尋這一封", "再用 `thread_rows(search, rows)` 取得要留下的列"):
+            with self.subTest(word=word):
+                self.assertIn(word, step)
 
     def test_the_preview_the_report_and_the_watermark_advice_name_an_incomplete_search(self):
         self.assertIn("搜尋結果不完整", sop_section("### Step 4.5: Confirmation — Phase 2 + 3: Search Preview + Operation Confirmation（v2.7.0+）"))
@@ -821,7 +864,8 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
         self.assertIn("`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示", step7)
         text = DOCUMENT.read_text()
         advice = text[text.index("**推進 `last_archived` 的參考值**"):]
-        self.assertIn("「搜尋結果不完整」", advice[:advice.index("\n")])
+        self.assertIn("「搜尋結果不完整」列有 `thread` 以外的搜尋時，不要推進界線", advice[:advice.index("\n")])
+        self.assertIn("`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它", step7)
 
 
 class ArchiveDropSetSopTests(unittest.TestCase):

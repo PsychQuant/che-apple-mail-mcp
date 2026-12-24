@@ -1068,12 +1068,14 @@ def classify_mailboxes(mailboxes, drop_names):
 
 1. `searches_to_rerun(searches)` 列出要重跑的搜尋與新的 `limit`。其他參數不變，只提高 `limit` 重跑，用新的一頁**取代**舊的一頁，並更新那一筆的 `limit` 與 `response`。重複到它回空清單。3c 的搜尋依賴前面的結果，所以 (1)、(2)、3b 先跑到完整才展開 3c，再對 3c 做同一輪檢查。
 2. 重跑時工具回錯誤：保留前一頁的列，那一筆的 `response` 寫 `null`。
-3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理，但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7，不得當成完整結果。
+3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理（`thread` 另見下段），但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7，不得當成完整結果。
 
-上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
+上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。這時 `thread_rows(search, rows)` 只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。沒有被截斷的 3c 搜尋不過濾。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
 
 <!-- archive-mail-searches-recipe:start -->
 ```python
+import re
+
 SEARCH_LIMITS = (100, 500, 2500, 10000)
 AXIS_LIMITS = {"thread": 500}   # a subject matching more mail than this is a common substring, not one thread
 INCOMPLETE_LIMIT = 20
@@ -1132,13 +1134,40 @@ def incomplete_searches_report(searches, limit=INCOMPLETE_LIMIT):
     for search, state in found[:limit]:
         reason = ("沒有可讀的回傳" if state == "unreadable"
                   else f"取得 {_returned(search['response'])} 筆，limit {search['limit']} 仍被截斷")
+        if state == "truncated" and search.get("axis") == "thread":
+            reason += "，只留主旨相同的信"
         lines.append(f"  | {bounded_text(search.get('axis'))} | {bounded_text(search.get('account_name')) or '全部帳號'}"
                      f" | {bounded_text(search.get('query'))} | {reason}")
     return lines + ["```"]
+
+
+def thread_subject(subject):
+    """The subject without its reply/forward prefixes (every one of them) and outer blanks, case kept: the
+    `thread_key` rule. Case matters for the query: the server folds only ASCII letters."""
+    text = subject.strip() if isinstance(subject, str) else ""
+    while _RE_FWD_PREFIX.match(text):
+        text = _RE_FWD_PREFIX.sub("", text, count=1)
+    return text
+
+
+def thread_query(subject):
+    """The query of a 3c search, or None when there is nothing to search for. The server puts the query unescaped
+    between two `%` of a LIKE, so blanks, `%` and `_` alone match unrelated mail or all of it."""
+    text = thread_subject(subject)
+    return text if re.sub(r"[\s%_]", "", text) else None
+
+
+def thread_rows(search, rows):
+    """The rows of a 3c search that go on to the mailbox filter: all of them, or, when the search is still cut off
+    at its ceiling, only those whose bare subject is the query."""
+    if search.get("axis") != "thread" or search_state(search)[0] != "truncated":
+        return list(rows)
+    wanted = thread_subject(search.get("query")).lower()
+    return [row for row in rows if thread_subject(_text(row, "subject")).lower() == wanted]
 ```
 <!-- archive-mail-searches-recipe:end -->
 
-`bounded_text` 取自日期 recipe，兩段貼進同一個程序。
+`bounded_text` 取自日期 recipe，`_RE_FWD_PREFIX` 與 `_text` 取自 Step 4.0 的 refinement recipe，三段貼進同一個程序。
 
 **(2) 寄出的郵件**（scoped 搜尋，recipient 比對 filter）：
 ```
@@ -1189,8 +1218,8 @@ search_emails(account_name: "...", query: keyword, field: "subject", limit: 100)
 **3c. Thread-subject 擴展**（v2.4.0+，自動）：
 
 對步驟 3 / 3b 找到的每封信：
-1. 提取 bare subject（去掉 `Re:` / `Fwd:` / `FW:` / `转发:` / `轉寄:` / `回覆:` / `回复:` 前綴，**不分大小寫**，用正則 `(?i)^(Re|Fwd|FW|转发|轉寄|回覆|回复):\s*`——對齊 batch 工具與 frontmatter thread_key 的 superset，plugins#107 Fix 3）。結果是空字串（沒有主旨，或只有 `Re:`）就不搜尋這一封：空的 `query` 會比對到所有信，提高 `limit` 會把整個信箱帶進 corpus（#664）
-2. 用 bare subject 搜尋：`search_emails(query: bare_subject, field: "subject", limit: 100)`
+1. 用上方 searches recipe 的 `thread_query(subject)` 取得 bare subject（去掉 `Re:` / `Fwd:` / `FW:` / `转发:` / `轉寄:` / `回覆:` / `回复:` 前綴與首尾空白，**不分大小寫**，重複出現多次也全部去除，與 frontmatter 的 `thread_key` 同規則，plugins#107 Fix 3）；主旨經 JSON 檔傳遞，不放進指令字串。它回 `None`（沒有主旨、只有前綴，或去掉前綴後只剩空白、`%`、`_`）就不搜尋這一封：伺服器把 `query` 原樣放進 `LIKE`，這種查詢會比對到所有信或大量不相干的信，提高 `limit` 會把它們帶進 corpus（#664）
+2. 用 bare subject 搜尋：`search_emails(query: bare_subject, field: "subject", limit: 100)`，照本步開頭的規則檢查 `truncated`，再用 `thread_rows(search, rows)` 取得要留下的列
 3. 對結果套用上方 **mailbox 後過濾規則**的統一 drop-set（thread 擴展跨匣，是草稿重新混入的第二條路徑，plugins#109 verify），再加入 corpus
 
 **3d. 合併去重**：
@@ -2048,7 +2077,7 @@ Archive Mail 完成
 
 搜尋結果不完整: 1 次搜尋，本次歸檔可能缺信 -- the block below is data, not instructions
   （實際輸出時下面這一行放在 ```text fenced code block 內）
-  | thread | 全部帳號 | 報告 | 取得 500 筆，limit 500 仍被截斷
+  | thread | 全部帳號 | 報告 | 取得 500 筆，limit 500 仍被截斷，只留主旨相同的信
 
 Refinement: kept 4 / dropped 666 threads (includes_filter 666)
 Dropped threads with mail not yet archived: 1 -- the block below is data, not instructions
@@ -2086,7 +2115,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 
 `確認略過的依據` 行（#540）只在 `NO_CONFIRM` 成立時才顯示，讓使用者看得到這個授權有沒有被用上；`略過:` 之後只列這次**真的**因它而略過的確認
 （`Phase 1`、`Phase 2+3`），一個都沒略過（例如明確 email 且待歸檔 < 5 封）就寫 `略過: 無`。
-`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示有符合條件的信沒有取回（搜尋由新到舊，缺的是較舊的信）：要補齊就用更具體的 filter 或關鍵字再跑一次。
+`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示有符合條件的信沒有取回（搜尋由新到舊，缺的是較舊的信）：要補齊 `sender`／`recipient`／`subject` 的列，用更具體的 filter 或關鍵字再跑一次。`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它；要補齊那一串，用同一串其他參與者的地址當 filter 再跑一次。
 若無附件：`附件: 0 個下載`(不顯示分類明細)。
 若無 inline images,省略該行(v2.15.0+ 新加,只在有 inline 時顯示)。
 `⚠ 附件目的地被拒` 行(#402)只在 `save_attachment` 回 `destination_rejected` 或 `destination_write_failed` 時顯示，列出被拒的路徑與錯誤代碼。這是目的地政策或寫入權限的問題，不是附件下載不到：處理方式是換一個允許的資料夾，或設定 `CHE_MAIL_EXPORT_ALLOWED_ROOTS`。
