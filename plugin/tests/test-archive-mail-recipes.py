@@ -1267,7 +1267,7 @@ class ArchiveMergeRecipeTests(unittest.TestCase):
     def row(ident, message_id="<one@example.invalid>", sender="Ada <ada@example.invalid>",
             date="2026-06-30T10:00:00Z", **extra):
         """A full search_emails row (formatSearchResultForJSON) with include_message_id."""
-        row = {"id": ident, "is_draft": False, "subject": "Plan " + str(ident), "sender": sender, "date_received": date,
+        row = {"id": ident, "is_draft": False, "subject": "Plan", "sender": sender, "date_received": date,
                "account_name": "owner@example.invalid", "mailbox": "INBOX", "to": ["owner@example.invalid"]}
         if message_id is not None:
             row["message_id"] = message_id
@@ -1283,23 +1283,33 @@ class ArchiveMergeRecipeTests(unittest.TestCase):
 
     def test_copies_of_one_mail_in_several_mailboxes_are_merged_without_a_word(self):
         copies = [self.row("1"), self.row("2", mailbox="[Gmail]/全部郵件"),
-                  self.row("3", sender="Ada Q. <ADA@example.invalid>"),            # display name and case are not identity
+                  self.row("3", sender="Ada Q. <ADA@example.invalid>", subject="Re: PLAN"),   # name, case, prefix
                   self.row("4", date="2026-06-30T18:00:00+08:00")]                 # the same instant in another zone
         merged, reused = self.merge(*copies)
         self.assertEqual(([r["id"] for r in merged], reused), (["1"], []))
         far = [self.row("1", date="9999-12-31T23:59:59-08:00"), self.row("2", date="0001-01-01T00:00:00+08:00")]
         self.assertEqual(len(self.merge(*far)[1]), 1)                              # the edge of the calendar does not raise
 
-    def test_another_sender_or_date_under_the_same_message_id_is_recorded(self):
+    def test_another_sender_date_or_subject_under_the_same_message_id_is_recorded(self):
         for name, other in (("sender", self.row("2", sender="Bob <bob@example.invalid>")),
                             ("date", self.row("2", date="2026-07-01T10:00:00Z")),
                             ("one second", self.row("2", date="2026-06-30T10:00:01Z")),
+                            ("subject", self.row("2", subject="Invoice B")),        # a mailer with a constant Message-ID
                             ("unreadable date", self.row("2", date="Tuesday at ten")),
                             ("no date", self.row("2", date=None))):
             with self.subTest(differs=name):
                 merged, reused = self.merge(self.row("1"), other)
                 self.assertEqual([r["id"] for r in merged], ["1"])
-                self.assertEqual(reused, [{"id": "2", "kept_id": "1", "subject": "Plan 2"}])
+                self.assertEqual(reused, [{"id": "2", "kept_id": "1", "subject": other["subject"]}])
+
+    def test_summary_rows_are_compared_by_their_own_date_field(self):
+        def summary(ident, date):
+            row = {**self.row(ident), "date": date}
+            del row["date_received"]
+            return row
+        rows = [summary("1", "2026-06-30T10:00:00Z"), summary("2", "2026-07-01T10:00:00Z"),
+                summary("3", "2026-06-30T18:00:00+08:00")]
+        self.assertEqual([r["id"] for r in self.merge(*rows)[1]], ["2"])
 
     def test_a_dropped_mail_is_counted_once_however_often_it_is_found(self):
         other = dict(sender="bob@example.invalid")
