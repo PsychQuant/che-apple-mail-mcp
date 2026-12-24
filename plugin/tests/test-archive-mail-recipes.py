@@ -1021,6 +1021,10 @@ class ArchiveThreadOrderTests(unittest.TestCase):
                 ("Tue, 30 Jun 2026 12:05 a.m. CST", "2026-06-30", "00:05:00"),
                 ("Tue, 30 Jun 2026 12:05 PM", "2026-06-30", "12:05:00"),
                 ("Tue, 30 Jun 2026 22:00:00 PM", "2026-06-30", "22:00:00"),               # already a 24-hour clock
+                ("Tue, 30 Jun 2026 22:00:00 AM", "2026-06-30", "22:00:00"),               # only hours 1-12 take a marker
+                ("Tue, 30 Jun 2026 13:00 am", "2026-06-30", "13:00:00"),
+                ("Tue, 30 Jun 2026 0:30 PM", "2026-06-30", "00:30:00"),
+                ("Tue, 30 Jun 2026 10:00:00 CST PM", "2026-06-30", "10:00:00"),           # not right after the clock
                 ("Tue, 30 Jun 2026 10:00:00 PMST", "2026-06-30", "10:00:00"),             # a zone name, not PM
                 ("Tue, 30 Jun 2026 10:00:00 +0800 (CS", "2026-06-30", "10:00:00"),        # truncated comment
                 ("Tue, 30 Jun 2026 10:00:00+0800", "2026-06-30", "10:00:00"),             # glued offset
@@ -1135,6 +1139,10 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
                 # what still sorts last (#685): no day, ISO-prefixed but refused, UTC conversion overflow
                 self.assertIn("`2026-06-30T10:00:00 CST`", text)
                 self.assertIn("年份 1 或 9999 帶 offset", text)
+                # the offset limit is claimed only for a value that is read as the sender meant it
+                limit = next(line for line in text.split("\n") if "差距不超過那個時區的 offset" in line)
+                self.assertIn("日期、年份與上下午都讀對時，與真正時刻的差距", limit)
+                self.assertIn("沒有這個上限", limit)
 
     def test_the_rebuild_rules_sit_under_step_4_where_the_order_is_made(self):
         text = (self.ROOT / "archive-mail-rebuild-threads.md").read_text()

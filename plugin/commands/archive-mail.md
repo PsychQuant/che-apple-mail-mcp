@@ -2504,7 +2504,7 @@ def parse_archive_date(value, unknown_offset=None):
 
 
 def _loose_clock_text(fields):
-    """The written clock as HH:MM:SS, with an AM/PM marker right after it applied; the start of the day without one."""
+    """The written clock as HH:MM:SS, with an AM/PM marker right after it applied to hours 1-12; the start of the day without a clock."""
     if fields.get("hour") is None:
         return "00:00:00"
     hour = int(fields["hour"])
@@ -2659,7 +2659,7 @@ def thread_sort_key(date_text, file):
     twin); a date-only value at the start of its day; a zone-less value by its written day and time. A value
     parse_archive_date refuses but the loose reader reads (an RFC-style date with a bare CST, AM/PM, a truncated
     comment) is placed by its written day and clock, so a refused zone moves it by no more than that zone's offset
-    (#685). Everything else sorts last: no readable day, an ISO-prefixed value that is refused, and a UTC conversion
+    when the day, the year and AM/PM are read as the sender meant them (#685). Everything else sorts last: no readable day, an ISO-prefixed value that is refused, and a UTC conversion
     that overflows (year 1 / 9999 with an offset). Within about a day, the true order of date-only, zone-less and
     zone-unknown values cannot be recovered from the archive: the position is an approximation, not data."""
     return _with_file(_thread_position(date_text)[0], file)
