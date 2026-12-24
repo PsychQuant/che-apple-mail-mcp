@@ -329,9 +329,12 @@ class InstallInstructionsTests(unittest.TestCase):
                     'Claude plugin install removed@external', 'claude "plugin" \'install\' removed@external',
                     'clau"de" plu"gin" in"stall" removed@external', 'sh -c "claude plugin install removed@external"',
                     'cd x && claude plugin install removed@external', '(claude plugin install removed@external)',
-                    'claude -p x; claude plugin install removed@external']
+                    'claude -p x; claude plugin install removed@external',
+                    'claude -p "do it now" plugin install removed@external', 'claude --allowedTools a b plugin install removed@external',
+                    'claude &>x plugin install removed@external', chr(92) + 'claude plugin install removed@external']
         for command in commands:
-            for text in [command, '    ' + command, '- ' + command, '> $ ' + command, "Don't forget: `" + command + "`.",
+            for text in [command, '    ' + command, '- ' + command, '> $ ' + command, '> ' + command, '>' + command,
+                         '<code>' + command + '</code>', '<td>' + command + '</td>', 'Step 1 -> ' + command, "Don't forget: `" + command + "`.",
                          "It's Claude's way; it isn't `npm`, it's `" + command + "`", command.replace(' ', ' ' + chr(92) + '\n', 1)]:
                 with self.subTest(text=text), self.assertRaises(check.Invalid):
                     self.resolve(README + '\n' + text + '\n')

@@ -15,6 +15,7 @@ import time
 MAX_BYTES = 1_048_576
 MAX_LINE_BYTES = 65_536
 NAME = re.compile(r'[A-Za-z0-9_.-]+\Z')
+OPTION_VALUES = 8
 FENCE = re.compile(r'\s{0,3}(`{3,}|~{3,})([\w-]*)\s*')
 REPO = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z')
 
@@ -121,31 +122,33 @@ def prose_has_install(line):
     A line outside a fence is Markdown, not shell: an apostrophe in it is usually punctuation. Lexing it as
     shell made the answer depend on how many apostrophes it had. Here quote characters and backticks are
     dropped, never paired, and the command words must follow each other the way a command writes them:
-    the CLI word, `plugin`, then `install` or `marketplace add`, with only options (each with at most one
-    value) or redirections between them. The same words spread over a sentence are prose.
+    the CLI word, `plugin`, then `install` or `marketplace add`, with only options and their values or
+    redirections between them. The same words spread over a sentence are prose.
     """
     if re.search(r"\$['\"]", line) and re.search(r'claude|/plugin|plugin\s+(?:install|marketplace\s+add)', line):
         raise Invalid('Dollar-quoted installation-looking commands are unsupported')
-    text = re.sub(r'[`\'"]', '', line)
-    text = re.sub(r'(?<!\d)\d*[<>]+&?\s*[^\s<>();&|]*', ' ', text)  # a redirection may stand between any two words
-    text = re.sub(r'([();&|]+)', r' \1 ', text)               # a shell operator ends a command
-    words = [word.lstrip('$') for word in text.casefold().split()]
-    # What may come next once a CLI word was seen; `value` is the one word an option may take.
-    expected, value = None, False
+    text = re.sub(r'[`\'"\\]', '', line).casefold()
+    # `<` and `>` may be a redirection, which stands with its target between any two words, or Markdown and
+    # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
+    # option covers both: the word after an option may be its value or a command word.
+    text = re.sub(r'(?:(?<!\w)\d+)?&?[<>]+&?', ' -r ', text)
+    words = [word.lstrip('$') for word in re.sub(r'([();&|]+)', r' \1 ', text).split()]  # an operator ends a command
+    # `expected` is what may come next once a CLI word was seen; after an option, up to
+    # OPTION_VALUES words may be its value (`--scope local`, `-p "do it now"` with its quotes dropped).
+    expected, values = None, 0
     for word in words:
         if is_literal_cli(word):
-            expected, value = ('install', 'marketplace') if word == '/plugin' else ('plugin',), False
+            expected, values = ('install', 'marketplace') if word == '/plugin' else ('plugin',), 0
         elif expected is None:
             continue
         elif word in expected:
             if word in ('install', 'add'):
                 return True
-            expected = ('install', 'marketplace') if word == 'plugin' else ('add', 'install')
-            value = False
-        elif re.fullmatch(r'--?\w[^\s]*|--', word):
-            value = word != '--' and '=' not in word
-        elif value:
-            value = False
+            expected, values = ('install', 'marketplace') if word == 'plugin' else ('add',), 0
+        elif re.fullmatch(r'--?\w\S*|--', word):
+            values = OPTION_VALUES
+        elif values and not re.fullmatch(r'[();&|]+', word):
+            values -= 1
         else:
             expected = None
     return False
