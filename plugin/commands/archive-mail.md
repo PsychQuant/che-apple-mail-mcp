@@ -2025,8 +2025,8 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `mailbox 欄位讀不到` 一行（#634）只在 `unreadable` 大於 0 時顯示，數字是各帳號加總：這幾筆的 `mailbox` 不是字串，drop-set 判定不了，所以不會因此被丟；keep-only-Sent 留不下它們。
 `日期讀不出而保留: N 封` 一行（#600）只在 `dedup_strategy` 是 `last_archived` 或 `both` 且 N 大於 0 時顯示，數字是 Step 4.1 因信件日期讀不出來而保留的信；`last_archived` 下它們每次執行都會重抓。
 `草稿排除` 與 `草稿狀態不明` 兩行（#580）只在數量大於 0 時顯示；前者取自 manifest 的 `drafts_skipped` 加上 Step 5.1 逐信檢查排除的數量，後者是 `draft_status_unknown` item 的數量，只列 id，不引用 `error` 原文。草稿排除能力檢查沒過（舊 binary）時改印一行揭露，見 Step 5.0。
-`草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
 `direction 重判` 一行（#718）只在有 item 帶 `direction_inferred: true` 時顯示，改正 0 封也顯示：數字是 Step 5.0 重判的封數與改成 `sent` 的封數。`list_accounts` 的結果可能沒有別名，所以沒改正的信裡，用別名寄出的仍會記成 `received`；聯集是空的時候，這一行改寫成「direction 無法重判: N 封(沒有可用的自己的地址),維持伺服器的推測值」。
+`草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
 Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
 
 ### Step 8: 覆蓋率稽核（Coverage Audit）（v2.4.0+）
