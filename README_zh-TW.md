@@ -54,7 +54,7 @@ MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先�
 
 `list_accounts` 直接讀取帳號目錄與 `AccountsMap.plist`，即使 SQLite 索引暫時無法開啟也能列舉。回傳的本機資料標記為 `account_source: "local"`、`identity_complete: false`、`enabled: null`。無法辨識主要地址時使用 UUID。目錄無法讀取或有帳號缺少地址時，`auto` 才試著向 Mail 取得清單。若需要設定中的別名與啟用狀態，請在 `auto` 明確傳入 `include_configured: true`。成功的資料來自 `account_source: "mail"`，查詢失敗會回報錯誤。
 
-批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，兩個要求 Mail 補齊資料的選項都會被拒絕。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
+批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，並在寫出檔案之前拒絕 `opts.refresh_identity: true`。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
 
 直接連伺服器仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文字草稿，確認後再以回傳的 `message_id` 呼叫 `send_draft`。不會因本機讀取失敗而自動連線。若結果為 `unknown`，先查伺服器上的草稿匣或寄件備份，切勿僅因本機尚未同步就重試。
 

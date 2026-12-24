@@ -19,15 +19,15 @@
 
 讀取走 AppleScript 等於把 Mail.app 變成 read service — 每次 IPC 都要等 osascript spawn + Mail.app 排程 + AppleScript dispatch。對 batch read(歸檔、e-discovery、研究 corpus 撈)是設計級的 perf bug。
 
-#12 (`save_attachment`) 證明過遷移可拿到 10–100× speedup。#69 補了 5 個 read tool 的 observability,讓 silent fallback 浮現。但**寫**(C/U/D — compose、mark_read、move、delete)走 AppleScript 是合理的:Mail.app 的狀態才是 source of truth,直接寫 SQLite 會造成 split-brain。
+#12 (`save_attachment`) 證明過遷移可拿到 10–100× speedup。#69 補了 5 個 read tool 的 observability,讓 silent fallback 浮現。但**寫**(C/U/D — compose、mark_read、move、delete)交給 Mail(或在呼叫端明確選用時交給 IMAP 伺服器)是合理的:Mail.app 的狀態才是 source of truth,直接寫 SQLite 會造成 split-brain。
 
 ## R 涵蓋哪些 tools(必須走 SQLite + .emlx fast path)
 
-- `list_accounts` / `get_account_info` 讀 UUID 目錄與 `AccountsMap.plist`，不依賴 SQLite 能否開啟。本機資料為 `account_source: "local"`、`enabled: null`、`identity_complete: false`。列舉失敗或主地址缺漏時，`auto` 才嘗試原生清單。`include_configured: true` 要求原生結果，在 `never` 下拒絕。
+- `list_accounts` / `get_account_info` 讀 UUID 目錄與 `AccountsMap.plist`，不依賴 SQLite 能否開啟。本機資料為 `account_source: "local"`、`enabled: null`、`identity_complete: false`。只有 `auto` 會改問 Mail，條件兩者不同：
+  - `list_accounts`：目錄列舉失敗，或有帳號缺主地址。`include_configured: true` 直接要求原生結果，在 `never` 下拒絕。
+  - `get_account_info`：目錄列舉失敗，或沒有帳號符合指定的名稱或 `account_id`。找到的帳號缺主地址時照樣回本機資料，不問 Mail。
 - `list_mailboxes`
-- `get_special_mailboxes` — **僅 mailbox 清單語意適用**；特殊匣的**實名解析**(unified 名 + #179 的 per-account 實名)是 Mail AppleScript model metadata,不在 Envelope Index,故走 AppleScript-primary(見「例外」段)
 - `list_emails`
-- `list_drafts` — **讀草稿匣訊息語意適用,但草稿匣**識別**是 app-level metadata**(同 `get_special_mailboxes`):純 SQLite 不可達,維持 AppleScript-primary(見「例外」段,#186)
 - `get_email` / `get_emails_batch`
 - `get_email_headers` / `get_email_source` / `get_email_metadata`
 - `search_emails`
@@ -36,7 +36,7 @@
 - `list_vip_senders`
 - `list_signatures`、`get_signature`、`list_smtp_servers`、`list_rules`、`get_rule_details` 先讀已知且可核實的本機檔案，缺少資料時只有 `auto` 才可以改用 `D1·I2`。`get_mail_app_info` 的即時欄位需要 Mail，只有本機版本資料時標為 `null`。
 - `list_smart_mailboxes` 直接讀取 plist。`list_smart_mailbox_messages` 在 SQLite 查詢，遇到未知條件或角色無法確認時拒絕整份結果。只在 `auto` 下允許透過 Mail 辨識尚未指定的角色。
-- `list_drafts` 與 `get_special_mailboxes` 可使用 `mailbox-roles.json` 的精確設定，回傳 `source: configured`。本檔下述原生辨識規則適用於未指定角色時。
+- `list_drafts` 與 `get_special_mailboxes` 先看 `mailbox-roles.json` 有沒有替這個帳號指定角色。有指定就只用索引核對並回答（標示 `source: "configured"`），核對不過即回錯誤，不改問 Mail。沒有指定時（`list_drafts` 只看 `drafts` 這個角色），只有 `auto` 可以請 Mail 辨識（原因見「例外」段，#174、#179、#186）。
 
 ## C/U/D 路徑（下列為未選用 IMAP 的 Mail 操作）
 
@@ -57,16 +57,16 @@
 
 > 任何改動(包括加速)都不得削弱它的交易保證,見 `direct-write-transaction-safety.md`。
 
-`create_draft` 在 `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1` 時可**直接寫入** Envelope Index + `.emlx`(`Sources/MailSQLite/DraftStoreWriter.swift`),再用 AppleScript 切換該草稿的已讀狀態,讓 Mail 自己上傳。這是本規則「寫入走 AppleScript」的**唯一**例外,理由是證據而非方便:
+`create_draft` 在 `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1` 時可**直接寫入** Envelope Index + `.emlx`(`Sources/MailSQLite/DraftStoreWriter.swift`),再用 AppleScript 切換該草稿的已讀狀態,讓 Mail 自己上傳。這是本規則「不直接寫本機郵件資料」的**唯一**例外,理由是證據而非方便:
 
 - #463 兩輪實驗:注入的草稿 Mail 不必重啟就列出、可開成可編輯撰寫視窗;同帳號一個 Mail 自己建立的 action(包括切換該草稿自身的已讀)就讓同步引擎把注入的 action 一併處理,上傳後伺服器端 `draft=1`,與 Mail 自己的草稿在列形狀與內容上無法區分(標頭與解碼後內文逐欄一致,含中文)。
 - split-brain 的疑慮在這個範圍內被量測過:寫入只在單一 `BEGIN IMMEDIATE` 交易內完成(寫入鎖約 2–5 ms),`.emlx` 在交易內原子改名,絕不碰 `alleged_change_identifier`,由 Mail 自己的 trigger 維護計數。
 
-**界線(封閉,不得依性質相似類推)**:只有這一條路徑、只在 opt-in 時、只在呼叫通過 spec〈Direct-write draft path〉列出的全部條件時（#476 起，這些條件允許 To 與 Cc 帶顯示名、允許 Cc；帶 Bcc 的呼叫不直接寫入：不是回覆的 `plain` 呼叫走 GUI 路徑，`markdown`／`html` 與回覆呼叫回失敗（Bcc 是第一個不符的條件時，回報的原因才是 Bcc）；寫入的收件人列照 Mail 自己的存法，見該 requirement；#477 起也寫 `format: markdown`／`html`，用 IMAP 草稿路徑的 renderer，這種呼叫直接寫入沒建成時回失敗、不退回 GUI 路徑；#478 起也寫回覆草稿（`reply_to_message_id`）：原信只從索引與 `.emlx` 讀，只用 `from_address` 那個帳號、不用垃圾郵件與垃圾桶裡的，同一個 Message-ID 有不同的信時拒絕，多寫 `message_references`，沒建成時同樣回失敗；#479 起也寫附件：檔案內容放進同一份 `.emlx`，只多設 `messages.flags` 的 `0x400`，不寫 `attachments` 表，也不寫 Mail 的 `Attachments/` 目錄）（`message-composition` spec：10 項適用條件與 10 項寫入前閘門兩份封閉清單，以 spec 為準，這裡不重抄）。任何其他寫入(標記、搬移、刪除、`update_draft`、`compose_email`)仍走 AppleScript。「觸發」指上傳請求（切換該草稿的已讀狀態）成功完成。在那之前的任何失敗，包括上傳請求本身失敗，都必須精確還原；不是回覆的 `plain` 呼叫還原後退回 GUI 路徑（附件在檢查之後變了就不退回，直接回失敗，#479），`markdown`／`html`（#477）與回覆（#478）呼叫還原後回失敗；還原若因 Mail 已上傳而被拒，視為已建立、不得退回；上傳請求送出之後，還原因其他原因失敗，回報為已建立、上傳未確認，同樣不得退回；寫入本身失敗（上傳請求之前）而沒有完整還原時，任何格式都回失敗，也不得退回（#478）。上傳請求成功之後不得退回（會產生重複草稿）。殘留風險（#475 verify R3，未實測）：還原只以 `server_messages` 判斷是否已上傳；若上傳請求在切換之後才出錯，而 Mail 的上傳已在進行、尚未寫入 `server_messages`，還原仍可能放行。
+**界線(封閉,不得依性質相似類推)**:只有這一條路徑、只在 opt-in 時、只在呼叫通過 spec〈Direct-write draft path〉列出的全部條件時（#476 起，這些條件允許 To 與 Cc 帶顯示名、允許 Cc；帶 Bcc 的呼叫不直接寫入：不是回覆的 `plain` 呼叫走 GUI 路徑，`markdown`／`html` 與回覆呼叫回失敗（Bcc 是第一個不符的條件時，回報的原因才是 Bcc）；寫入的收件人列照 Mail 自己的存法，見該 requirement；#477 起也寫 `format: markdown`／`html`，用 IMAP 草稿路徑的 renderer，這種呼叫直接寫入沒建成時回失敗、不退回 GUI 路徑；#478 起也寫回覆草稿（`reply_to_message_id`）：原信只從索引與 `.emlx` 讀，只用 `from_address` 那個帳號、不用垃圾郵件與垃圾桶裡的，同一個 Message-ID 有不同的信時拒絕，多寫 `message_references`，沒建成時同樣回失敗；#479 起也寫附件：檔案內容放進同一份 `.emlx`，只多設 `messages.flags` 的 `0x400`，不寫 `attachments` 表，也不寫 Mail 的 `Attachments/` 目錄）（`message-composition` spec：10 項適用條件與 10 項寫入前閘門兩份封閉清單，以 spec 為準，這裡不重抄）。任何其他寫入(標記、搬移、刪除、`update_draft`、`compose_email`)都不得直接寫本機郵件資料：由 Mail 執行，或在呼叫端明確選用時走上一節的 IMAP。「觸發」指上傳請求（切換該草稿的已讀狀態）成功完成。在那之前的任何失敗，包括上傳請求本身失敗，都必須精確還原；不是回覆的 `plain` 呼叫還原後退回 GUI 路徑（附件在檢查之後變了就不退回，直接回失敗，#479），`markdown`／`html`（#477）與回覆（#478）呼叫還原後回失敗；還原若因 Mail 已上傳而被拒，視為已建立、不得退回；上傳請求送出之後，還原因其他原因失敗，回報為已建立、上傳未確認，同樣不得退回；寫入本身失敗（上傳請求之前）而沒有完整還原時，任何格式都回失敗，也不得退回（#478）。上傳請求成功之後不得退回（會產生重複草稿）。殘留風險（#475 verify R3，未實測）：還原只以 `server_messages` 判斷是否已上傳；若上傳請求在切換之後才出錯，而 Mail 的上傳已在進行、尚未寫入 `server_messages`，還原仍可能放行。
 
 ## Hybrid pattern(實作慣例)
 
-以下備援範例僅適用於 `auto`。共用處理程式必須先檢查策略，`never` 不進入備援。
+以下備援範例僅適用於 `auto`。共用處理程式必須先檢查策略，`never` 不進入備援。`Server.swift` 已有的共用處理是 `readIndex(for:)`（取得索引）、`logIndexFallback`（索引查詢失敗時記錄）與 `readLocalMessage`（單封讀取），三者都會檢查策略，新的讀取工具先用它們。下面的範例只說明形狀。
 
 1. **嘗試 SQLite 路徑** — `if let reader = indexReader, let rowId = Int(id) { ... }`
 2. **Catch 任何錯誤,寫 stderr log** — 格式參照 `Server.swift` 裡 `list_emails` 的 fast-path catch:
@@ -110,7 +110,7 @@ return try await mailController.fallback(...)
 
 - **EWS / Exchange accounts**:`.emlx` 不存在於 Exchange storage(server-side),AppleScript fallback 是**設計上正確**的路徑,不算違反規則。Init / per-call log 仍應產生,讓使用者能 distinguish 「EWS legitimate fallback」vs「Gmail silent failure」(見 #9, #69)。
 - **`get_email_metadata`** 和其他單封讀取共用 `readLocalMessage`。本機讀取錯誤在 `auto` 下有 `D1·I2` 備援（#71），在 `never` 下直接回報。
-- **`get_special_mailboxes`(特殊匣實名解析)**:特殊匣的**名稱**(unified `get name of drafts mailbox`,以及 #179 的 per-account 實名 via unified-children 反查)是 Mail AppleScript object model 的 metadata,**不存在於 Envelope Index**(SQLite 只有 message/mailbox row,沒有「drafts mailbox 的本地化顯示名」這種 app-level 語意)。因此 `get_special_mailboxes` 的名稱解析走 **AppleScript-primary 是設計上正確**,不算違反規則 — 這也修正了一個 pre-existing 描述/實作落差(unified 模式在 #179 之前就一直是 AppleScript)。對比之下,*mailbox 清單*(`list_mailboxes`)仍可由 Envelope Index 推導,維持 SQLite-first。#179 的 per-account 路徑無 SQLite 嘗試是預期的;EWS caveat 同上。
+- **`get_special_mailboxes`(特殊匣實名解析)**:特殊匣的**名稱**(unified `get name of drafts mailbox`,以及 #179 的 per-account 實名 via unified-children 反查)是 Mail AppleScript object model 的 metadata,**不存在於 Envelope Index**(SQLite 只有 message/mailbox row,沒有「drafts mailbox 的本地化顯示名」這種 app-level 語意)。因此 `mailbox-roles.json` 沒有指定角色時,`get_special_mailboxes` 的名稱解析走 **AppleScript-primary 是設計上正確**,不算違反規則 — 這也修正了一個 pre-existing 描述/實作落差(unified 模式在 #179 之前就一直是 AppleScript)。對比之下,*mailbox 清單*(`list_mailboxes`)仍可由 Envelope Index 推導,維持 SQLite-first。#179 的 per-account 名稱在沒有指定角色時不先試 SQLite,這是預期的;EWS caveat 同上。
 - **`get_mail_log_events`(unified log 觀察通道,#465)**:它讀的是 Mail 自己寫進 macOS unified log 的**事件**(`/usr/bin/log show`),不是郵件**狀態**,所以不在本規則的 R 清單內,也不是 SQLite 路徑的替代品。它回答「發生了什麼、何時」(例如草稿是否被排入上傳、IMAP 回條是否出現),**不得**被當成狀態來源:要知道一封草稿現在是否存在、其 `remote_id` 是什麼,仍走 Envelope Index。日誌只保留有限時間、格式是 Apple 的私有格式,而且「沒有日誌行」不代表「沒發生」——這三點都是它不能當 truth 的理由。
 - **`classify_emails`(分類讀取,#356)**:用 Envelope Index 定位信件,但信件來源**刻意**以 AppleScript 讀 Mail 的 `source`。預覽、套用前的重新讀取與最後的原生比對(`apply_email_classification` 在 move 前比對來源 bytes)必須用同一份表示;`.emlx` 與 Mail 的 `source` 不保證逐 byte 相同,用前者會讓最後的比對失敗或比對到不同的內容。這是 sanctioned exception,不算違反規則。一次最多 200 封的 AppleScript 讀取沒有量測過,工具說明請呼叫端遇到慢的來源時分小批。
 - **`list_drafts` 的原生角色辨識**　未設定帳號角色時，只有 `auto` 可以詢問 Mail 的特殊匣物件。索引的信箱名稱無法證明角色，不得以 `Drafts` 等硬編碼名稱取代原生證明（#174、#186）。具名設定只供讀取。
