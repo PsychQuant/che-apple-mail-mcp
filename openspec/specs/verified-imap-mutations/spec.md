@@ -320,6 +320,8 @@ code:
 
 Copy and move SHALL address one UID and a distinct, exactly identified destination. Move SHALL require native MOVE with fallback disabled. Delete SHALL only move to the unique server-declared Trash mailbox. A confirmed transfer SHALL require a verified source-to-destination UID mapping, a matching destination identity and correct source disposition. No general EXPUNGE or retry is allowed.
 
+Before the transfer the direct path SHALL refuse a destination that already holds a message with the source's Message-ID. The check and the transfer are separate commands, so the check lowers the chance of a duplicate and does not rule one out: when another client changes the destination between them, the transfer has already been issued, and a destination that does not verify afterwards (another UIDVALIDITY, or more than one message with the Message-ID) SHALL be reported as `unknown`. Documentation of these tools SHALL NOT present the check as a guarantee against duplicates.
+
 #### Scenario: Transfer completion and partial outcomes
 
 - **WHEN** the server reports a transfer
