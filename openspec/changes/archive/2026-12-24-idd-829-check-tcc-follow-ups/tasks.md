@@ -4,7 +4,7 @@
 
 ## 2. Example 的測試
 
-- [x] 2.1 Example「A file the wrapper would keep is not called missing」的測試，在 plugin/tests/test-check-tcc-command.py
+- [x] 2.1 Example「A path that is not a regular file is not called missing」的測試，在 plugin/tests/test-check-tcc-command.py
 - [x] 2.2 Example「An inherited SIGALRM state does not switch off the scan's limit」的測試，在 plugin/tests/test-check-tcc-command.py
 - [x] 2.3 Example「The limit on the check is armed before the exec」的測試，在 plugin/tests/test-check-tcc-command.py
 

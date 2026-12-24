@@ -498,7 +498,7 @@ The plugin command `check-tcc` SHALL run nothing when `HOME` is not an absolute 
 - **WHEN** the command's call runs
 - **THEN** the binary is not run and the output holds `check-tcc: missing: HOME is not an absolute path`
 
-##### Example: A file the wrapper would keep is not called missing
+##### Example: A path that is not a regular file is not called missing
 
 - **GIVEN** a home folder whose `~/bin/CheAppleMailMCP` is a folder, or a symbolic link to nowhere
 - **WHEN** the command's call runs

@@ -100,15 +100,18 @@ class CheckTccCallTests(unittest.TestCase):
         self.assertIn("check-tcc: not-run:", out)
         self.assertEqual(len(out.splitlines()), 1)
 
-    # spec-example: permission-check / A file the wrapper would keep is not called missing
-    def test_a_file_the_wrapper_would_keep_is_not_called_missing(self):
-        # #829 row 2: the wrapper replaces what is not executable (`[[ ! -x ]]`), so "missing, restart" is right only
-        # for that. A link to an executable and a folder both pass -x, so a restart can leave them there.
+    # spec-example: permission-check / A path that is not a regular file is not called missing
+    def test_a_path_that_is_not_a_regular_file_is_not_called_missing(self):
+        # #829 row 2: a link to an executable and a folder both pass the wrapper's `[[ ! -x ]]`, so a restart can leave
+        # them there and "missing, restart" would be wrong. A link to nowhere fails -x and is replaced; it gets the
+        # same line because the command does not follow the link, so the line only says that a restart *may* not help.
         (self.home / "bin" / "CheAppleMailMCP").mkdir(parents=True)
         self.assertIn("check-tcc: not-run:", self.run_call())
         (self.home / "bin" / "CheAppleMailMCP").rmdir()
         (self.home / "bin" / "CheAppleMailMCP").symlink_to(self.home / "nowhere")
-        self.assertIn("check-tcc: not-run:", self.run_call())
+        out = self.run_call()
+        self.assertIn("check-tcc: not-run:", out)
+        self.assertIn("may leave it in place", out)
 
     def test_a_regular_file_that_is_not_executable_is_missing(self):
         log = self.stub(self.home / "bin" / "CheAppleMailMCP")
