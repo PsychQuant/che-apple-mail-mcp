@@ -259,6 +259,19 @@ class ViewArgumentsTests(unittest.TestCase):
         namespace = {"__name__": "view_args_recipe"}
         exec(compile(view_args_recipe_code(), f"{VIEW}:view-args", "exec"), namespace)
         cls.split = staticmethod(namespace["split_view_arguments"])
+        cls.view_arguments = staticmethod(namespace["view_arguments"])
+
+    def run_recipe(self, raw: bytes) -> tuple[dict, list[str]]:
+        """Run the recipe the way Step 1 does; returns its output and the names of any other file it created."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, source, result = root / "view_args.py", root / "input.txt", root / "output.json"
+            script.write_text(view_args_recipe_code(), encoding="utf-8")
+            source.write_bytes(raw)
+            subprocess.run([sys.executable, "-I", str(script), str(source), str(result)],
+                           check=True, timeout=5, cwd=root)
+            others = {path.name for path in root.iterdir()} - {script.name, source.name, result.name}
+            return json.loads(result.read_text(encoding="utf-8")), sorted(others)
 
     def test_the_only_argument_placeholder_is_the_ARGS_RAW_line(self) -> None:
         hits = [m for m in re.finditer(r"\$ARGUMENTS", self.document)
@@ -302,7 +315,7 @@ class ViewArgumentsTests(unittest.TestCase):
             ('""', {"tokens": [], "error": "empty-thread-query"}),
             ('" " key', {"tokens": [], "error": "empty-thread-query"}),
             ("'\u3000' key", {"tokens": [], "error": "empty-thread-query"}),
-            ('key ""', {"tokens": ["key", ""], "error": None}),
+            ('key ""', {"tokens": [], "error": "empty-archive-dir"}),
         ]
         for raw, want in rows:
             with self.subTest(raw=raw):
@@ -311,39 +324,138 @@ class ViewArgumentsTests(unittest.TestCase):
     def test_an_empty_first_token_stops_like_a_missing_thread_query(self) -> None:
         # Fix round 1 for #651: spec requirement 1 says an empty thread_query stops with bad-arguments.
         # A quoted empty or blank first token is a token, so rule 4 has to name it, and the recipe reports it.
-        self.assertIn("`empty-thread-query`", self.step_1)
+        # #703: the rule also has to say "only whitespace" and that it stops, not only name the error.
+        rule = section(self.step_1, "\n4. ", "\n\n")
+        for required in ("`empty-thread-query`", "第一個 token 是空字串或只有空白", "都停止並報 `status: bad-arguments`"):
+            with self.subTest(required=required):
+                self.assertIn(required, rule)
         row = next(line for line in self.document.split("\n") if line.startswith("| `bad-arguments` |"))
-        self.assertIn("空的", row)
+        self.assertIn("空的或只有空白的 `thread_query`", row)
+
+    def test_every_kind_of_blank_first_token_stops_and_a_padded_one_is_kept_as_typed(self) -> None:
+        # #703: tab only, U+00A0 only and a backslash-escaped space are blank too; spaces around a key are not trimmed.
+        for raw in ('"\t" key', "'\xa0' key", "\\  key", '" \t\u3000" key', "\u3000 key"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.split(raw), {"tokens": [], "error": "empty-thread-query"})
+        self.assertEqual(self.split('" Aster " out'), {"tokens": [" Aster ", "out"], "error": None})
+
+    def test_an_empty_or_blank_second_token_stops_instead_of_picking_a_directory(self) -> None:
+        # #703: `key ""` left archive_dir as an empty string, which Step 2 joins into paths.
+        for raw in ('key ""', "key ''", 'key " "', "key '\u3000' more", "key \u3000"):
+            with self.subTest(raw=raw):
+                self.assertEqual(self.split(raw), {"tokens": [], "error": "empty-archive-dir"})
+        self.assertEqual(self.split('"" ""')["error"], "empty-thread-query")   # the first token is named first
+        self.assertEqual(self.split('key out ""')["error"], None)              # later tokens are ignored
+        rule = section(self.step_1, "\n4. ", "\n\n")
+        self.assertIn("第二個 token 是空字串或只有空白", rule)
+        self.assertIn("`empty-archive-dir`", rule)
+        row = next(line for line in self.document.split("\n") if line.startswith("| `bad-arguments` |"))
+        self.assertIn("`archive_dir`", row)
+
+    def test_the_two_values_the_default_directory_and_the_ignored_tokens(self) -> None:
+        # #703: rule 2 as code, so "default" and "later tokens are ignored" are run and not only read.
+        for raw, want in [
+            ("Aster", ("Aster", "communication/emails", None)),
+            ("Aster out", ("Aster", "out", None)),
+            ('"Aster manuscript" out third "fourth one"', ("Aster manuscript", "out", None)),
+            ("--odd --dir", ("--odd", "--dir", None)),
+            ("", (None, None, "missing-thread-query")),
+            (" \t\n", (None, None, "missing-thread-query")),
+            ('"" out', (None, None, "empty-thread-query")),
+            ('Aster ""', (None, None, "empty-archive-dir")),
+            ("'Aster", (None, None, "unbalanced-quote")),
+        ]:
+            with self.subTest(raw=raw):
+                got = self.view_arguments(raw)
+                self.assertEqual((got["thread_query"], got["archive_dir"], got["error"]), want)
+
+    def test_rule_1_quotes_the_split_the_recipe_runs(self) -> None:
+        # #703: the prose copy of the call and the recipe cannot drift apart.
+        rule = section(self.step_1, "\n1. ", "\n2. ")
+        call = re.search(r"`(shlex\.split\([^`]*\))`", rule)
+        self.assertIsNotNone(call)
+        self.assertIn(f"tokens = {call.group(1)}\n", view_args_recipe_code())
+
+    def test_the_wording_says_what_is_not_written(self) -> None:
+        # #703: the recipe route has already written its own files in the private directory when it stops.
+        rule = section(self.step_1, "\n4. ", "\n\n")
+        self.assertIn("不寫任何歸檔檔案或索引", rule)
+        self.assertNotIn("不寫任何檔案", self.step_1)
+        self.assertIn("「什麼都沒寫」指歸檔檔案與索引", section(self.document, "## 狀態詞（#635）", "\n## "))
+
+    def test_the_usage_text_covers_an_apostrophe(self) -> None:
+        usage = self.step_1.split("停止時輸出（`status: bad-arguments`）", 1)[1]
+        self.assertIn('/archive-mail-view "O\'Brien"', usage)
+        for raw in ('"O\'Brien"', "O\\'Brien"):
+            with self.subTest(raw=raw):
+                self.assertIn(raw, usage)
+                self.assertEqual(self.split(raw), {"tokens": ["O'Brien"], "error": None})
+        self.assertEqual(self.split("O'Brien")["error"], "unbalanced-quote")
 
     def test_the_split_refuses_anything_but_text(self) -> None:
         with self.assertRaises(TypeError):
             self.split(None)
 
-    def test_without_quotes_or_backslashes_an_ascii_whitespace_split_gives_the_same_tokens(self) -> None:
+    # Characters str.split() or str.strip() treat as whitespace and shlex does not split on (#703).
+    NOT_SEPARATORS = ("\v", "\f", "\x1c", "\x1d", "\x1e", "\x1f", "\x85", "\xa0", "\u3000")
+
+    @staticmethod
+    def fast_path(raw: str) -> dict:
+        """Step 1 without the recipe: split on space, tab, CR and LF, then rule 4's blank-token stops."""
+        tokens = [t for t in re.split(r"[ \t\r\n]+", raw) if t]
+        for token, error in zip(tokens, ("empty-thread-query", "empty-archive-dir")):
+            if not token.strip():
+                return {"tokens": [], "error": error}
+        return {"tokens": tokens, "error": None}
+
+    def test_the_fast_path_names_the_four_separators_and_not_the_others(self) -> None:
+        line = next(line for line in self.step_1.split("\n") if "**不必執行 recipe**" in line)
+        self.assertIn("空格、tab、CR、LF", line)
+        self.assertNotIn("ASCII 空白", line)
+        for character in self.NOT_SEPARATORS:
+            with self.subTest(character=repr(character)):
+                self.assertEqual(self.split(f"a{character}b c"), {"tokens": [f"a{character}b", "c"], "error": None})
+                self.assertEqual(self.fast_path(f"a{character}b c"), self.split(f"a{character}b c"))
+                self.assertEqual(self.fast_path(character), {"tokens": [], "error": "empty-thread-query"})
+
+    def test_without_quotes_or_backslashes_the_four_separator_split_gives_the_same_tokens(self) -> None:
         # Step 1 lets the agent skip the recipe when the text has no " ' or backslash; that is only
         # sound if the two give the same tokens, separators and look-alike spaces included.
-        words = ["Aster", "--odd", "-x", "陳老師", "a　b", "a\xa0b", "#c", "$(x)", "`y`"]
+        words = ["Aster", "--odd", "陳老師", "#c", "$(x)", "`y`", "a　b", "a\xa0b", *self.NOT_SEPARATORS]
         checked = 0
         for count in range(0, 4):
             for combo in itertools.product(words, repeat=count):
-                for separator in (" ", "  ", "\t", "\n", "\r\n"):
+                for separator in (" ", "\t", "\n", "\r\n", "\r", *self.NOT_SEPARATORS):
                     raw = " " + separator.join(combo) + "\n"
-                    tokens = [t for t in re.split(r"[ \t\r\n]+", raw) if t]
-                    self.assertEqual(self.split(raw), {"tokens": tokens, "error": None}, repr(raw))
+                    self.assertEqual(self.split(raw), self.fast_path(raw), repr(raw))
                     checked += 1
         self.assertGreater(checked, 3000)
 
     def test_cli_reads_the_text_from_a_file_and_treats_it_as_data(self) -> None:
+        output, created = self.run_recipe(b'"$(touch PWNED)" "`touch PWNED`"\n')
+        self.assertEqual(output["tokens"], ["$(touch PWNED)", "`touch PWNED`"])
+        self.assertEqual((output["thread_query"], output["archive_dir"], output["error"]),
+                         ("$(touch PWNED)", "`touch PWNED`", None))
+        self.assertEqual(created, [])
+
+    def test_cli_does_not_evaluate_text_that_is_valid_python(self) -> None:
+        # #703: an eval or exec of the data file would create PWNED. The control shows that the payload works.
+        payload = '__import__("pathlib").Path("PWNED").write_text("x")'
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            script, source, result = root / "view_args.py", root / "input.txt", root / "output.json"
-            script.write_text(view_args_recipe_code(), encoding="utf-8")
-            source.write_text('"$(touch PWNED)" "`touch PWNED`"\n', encoding="utf-8")
-            subprocess.run([sys.executable, "-I", str(script), str(source), str(result)],
-                           check=True, timeout=5, cwd=root)
-            self.assertEqual(json.loads(result.read_text(encoding="utf-8")),
-                             {"tokens": ["$(touch PWNED)", "`touch PWNED`"], "error": None})
-            self.assertFalse((root / "PWNED").exists())
+            subprocess.run([sys.executable, "-I", "-c", payload], check=True, timeout=5, cwd=directory)
+            self.assertTrue((Path(directory) / "PWNED").exists())
+        output, created = self.run_recipe(payload.encode())
+        self.assertEqual(output["tokens"], ["__import__(pathlib).Path(PWNED).write_text(x)"])
+        self.assertEqual(created, [])
+
+    def test_cli_keeps_a_carriage_return_inside_a_quoted_token(self) -> None:
+        # #703: text mode without newline="" turns CR and CRLF into LF before the split sees them.
+        for inside in ("\r", "\r\n", "\n"):
+            raw = f'"Aster{inside}manuscript" out\r\n'
+            with self.subTest(inside=repr(inside)):
+                output, _ = self.run_recipe(raw.encode())
+                self.assertEqual(output["tokens"], [f"Aster{inside}manuscript", "out"])
+                self.assertEqual(output, self.view_arguments(raw))
 
     def test_cli_rejects_a_wrong_argument_count_for_the_view_recipe(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
