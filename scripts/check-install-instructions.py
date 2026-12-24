@@ -132,11 +132,13 @@ def prose_has_install(line):
     # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
     # option covers both: the word after an option may be its value or a command word.
     text = re.sub(r'(?:(?<!\w)\d+)?&?[<>]+&?', ' -r ', text)
-    words = [word.lstrip('$') for word in re.sub(r'([();&|]+)', r' \1 ', text).split()]  # an operator ends a command
-    # `expected` is what may come next once a CLI word was seen; after an option, up to
-    # OPTION_VALUES words may be its value (`--scope local`, `-p "do it now"` with its quotes dropped).
+    words = re.sub(r'([();&|]+)', r' \1 ', text).split()  # an operator ends a command
+    # `expected` is what may come next once a CLI word was seen. After an option, up to OPTION_VALUES words may
+    # be its value: `--scope local`, or `-p "do it now"`, whose quotes are gone. An operator counts as one, since
+    # it may have stood inside those quotes. An expansion (`$FLAGS`, `$(...)`) may stand for options.
     expected, values = None, 0
-    for word in words:
+    for written in words:
+        word = written.lstrip('$')
         if is_literal_cli(word):
             expected, values = ('install', 'marketplace') if word == '/plugin' else ('plugin',), 0
         elif expected is None:
@@ -145,9 +147,9 @@ def prose_has_install(line):
             if word in ('install', 'add'):
                 return True
             expected, values = ('install', 'marketplace') if word == 'plugin' else ('add',), 0
-        elif re.fullmatch(r'--?\w\S*|--', word):
+        elif written.startswith('$') or re.fullmatch(r'--?\w\S*|--', word):
             values = OPTION_VALUES
-        elif values and not re.fullmatch(r'[();&|]+', word):
+        elif values:
             values -= 1
         else:
             expected = None

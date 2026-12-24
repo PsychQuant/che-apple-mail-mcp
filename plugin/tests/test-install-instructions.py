@@ -331,7 +331,10 @@ class InstallInstructionsTests(unittest.TestCase):
                     'cd x && claude plugin install removed@external', '(claude plugin install removed@external)',
                     'claude -p x; claude plugin install removed@external',
                     'claude -p "do it now" plugin install removed@external', 'claude --allowedTools a b plugin install removed@external',
-                    'claude &>x plugin install removed@external', chr(92) + 'claude plugin install removed@external']
+                    'claude &>x plugin install removed@external', chr(92) + 'claude plugin install removed@external',
+                    'claude $FLAGS plugin install removed@external', 'claude $(x) plugin install removed@external',
+                    'claude <(echo x) plugin install removed@external', '/plugin $FLAGS marketplace add other/removed',
+                    'claude -p "What is 1 (one)?" plugin install removed@external', 'claude --model "a&b" plugin install removed@external']
         for command in commands:
             for text in [command, '    ' + command, '- ' + command, '> $ ' + command, '> ' + command, '>' + command,
                          '<code>' + command + '</code>', '<td>' + command + '</td>', 'Step 1 -> ' + command, "Don't forget: `" + command + "`.",
