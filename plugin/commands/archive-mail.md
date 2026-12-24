@@ -1087,7 +1087,7 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 >
 > **自己的地址**用 `own_addresses` 取自 `list_accounts` 全帳號 `email_addresses` 的聯集，與 frontmatter `direction` 的規則同一個來源。`list_accounts` 的本機結果（`identity_complete: false`）每個帳號只有主要地址，沒有別名，所以用別名寄出、又只在「全部郵件」有列的信仍然留不下來，它們和別人寄的信一起放進 `other_senders`，由 Step 7 揭露；呼叫時帶 `include_configured: true` 會連別名一起取回，但要 Mail 回應。
 >
-> **`exclude_mailboxes` 排除了 Sent 匣的帳號**（`sent_excluded` 為真：drop-set 涵蓋 Sent 實名，或該帳號沒有 Sent 實名而條目寫了 `Sent`）：scoped 的列同樣套 drop-set，(b) 也不套用，所以收件人搜尋不會把排除掉的寄出信從「全部郵件」帶回來。Step 7 列出這種帳號的數量。
+> **`exclude_mailboxes` 排除了 Sent 匣的帳號**（`sent_excluded` 為真：drop-set 涵蓋 Sent 實名，或該帳號沒有 Sent 實名而條目寫了 `Sent`）：scoped 的列同樣套 drop-set，(b) 也不套用，所以收件人搜尋不會把排除掉的寄出信從「全部郵件」帶回來。Sent 底下的子信箱不算在內：scoped 搜尋也會回傳那些信，要排除就另寫條目。Step 7 列出這種帳號的數量。
 >
 > 傳入值：`special` 是該帳號的 `get_special_mailboxes` 結果，`drop_names` 是該帳號 Drafts／Trash 的實名（有 `_path` 就用 `_path`，沒有才用葉名）加上 `expand_exclude` 的 `names`。Drafts／Trash 只靠末段相等時的停下確認（見上方比對規則）在這之前做完。各次搜尋的 `by_sender`、`unjudged` 與 `other_senders` 合併留給 Step 7，不逐次相加。
 
@@ -2124,7 +2124,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `寄出信依寄件人保留` 一行（#767）只在數量大於 0 時顯示：把各帳號、各次 recipe (2) 的 `by_sender` 合成一個清單，再用 `count_mails` 算一次，同一封信在多個匣或多次搜尋出現只算一封；數字在 Step 4 的過濾與去重之前算，所以可能含已歸檔的信。
 `寄出信未保留` 一行（#767）只在數量大於 0 時顯示，數字是 `count_mails(合併後的 unjudged, corpus)`，`corpus` 是 3d 合併後的列：這幾封不知道是不是草稿，收件人搜尋沒有保留，3b 與 3c 也沒有找到。
 `寄出信可能未保留` 一行（#767）只在 `list_accounts` 結果有帳號是 `identity_complete: false`，而且 `count_mails(合併後的 other_senders, corpus)` 大於 0 時顯示：這幾封收件人符合、寄件人卻不是已知的自己地址。多半是別人寄的，但用別名寄出、只在「全部郵件」有列的信也在裡面；重跑時讓 `list_accounts` 帶 `include_configured: true`（要 Mail 回應）可以分辨。`own_addresses` 是空的時候不印這一行，改印「寄出信只依 Sent 匣判定：`list_accounts` 沒有可用的地址」。
-`寄出信被排除` 一行（#767）只在有帳號的 `sent_excluded` 為真時顯示，數字是帳號數：這些帳號的寄出信不由收件人搜尋歸檔，要歸檔就把 `Sent` 從 `exclude_mailboxes` 拿掉。
+`寄出信被排除` 一行（#767）只在有帳號的 `sent_excluded` 為真時顯示，數字是帳號數：這些帳號 Sent 匣的寄出信不由收件人搜尋歸檔（它底下的子信箱要另寫條目才排除），要歸檔就把 `Sent` 從 `exclude_mailboxes` 拿掉。
 `日期讀不出而保留: N 封` 一行（#600）只在 `dedup_strategy` 是 `last_archived` 或 `both` 且 N 大於 0 時顯示，數字是 Step 4.1 因信件日期讀不出來而保留的信；`last_archived` 下它們每次執行都會重抓。
 `草稿排除` 與 `草稿狀態不明` 兩行（#580）只在數量大於 0 時顯示；前者取自 manifest 的 `drafts_skipped` 加上 Step 5.1 逐信檢查排除的數量，後者是 `draft_status_unknown` item 的數量，只列 id，不引用 `error` 原文。草稿排除能力檢查沒過（舊 binary）時改印一行揭露，見 Step 5.0。
 `草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
