@@ -1064,7 +1064,7 @@ def classify_mailboxes(mailboxes, drop_names):
 ```
 <!-- archive-mail-dropset-recipe:end -->
 
-**(2) 寄出的郵件**（recipient 比對 filter，每個帳號、每個 filter 跑兩次：下面這次 scoped，加上 Tier 2 的 unscoped）：
+**(2) 寄出的郵件**（scoped 搜尋，recipient 比對 filter）：
 ```
 mcp__plugin_che-apple-mail-mcp_mail__search_emails(
   account_name: "帳號名稱",
@@ -1075,7 +1075,7 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 )
 ```
 
-兩次的結果一起交給下方的 `keep_sent`，只有它的 `keep` 加入 corpus（與 recipe (1) 等地位，見 3d 的四組合併）。
+這一項每個帳號、每個 filter 跑兩次：上面這次 scoped，加上 Tier 2 的 unscoped。兩次的結果一起交給下方的 `keep_sent`，只有它的 `keep` 加入 corpus（與 recipe (1) 等地位，見 3d 的四組合併）。
 
 > **Bcc 注意**：`field: "recipient"` 比對 recipients 表、不分 To/Cc/Bcc；但 **Bcc 是否被 Envelope Index 收錄無法保證**。若任務需涵蓋 Bcc-only 寄件，直接稽核 Sent 匣（unscoped + 下方的 `keep_sent`）或人工確認。
 
