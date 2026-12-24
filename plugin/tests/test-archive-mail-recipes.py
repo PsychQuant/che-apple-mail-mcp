@@ -13,7 +13,6 @@ import shlex
 import subprocess
 import sys
 import tempfile
-import textwrap
 import time
 import unittest
 from urllib.parse import unquote, urlsplit
@@ -1881,7 +1880,7 @@ class ArchiveStep4CommandTests(unittest.TestCase):
         first, second = item.index("   1. 在該目標的 workspace 執行 archive-mail.md Step 2.1 的區塊"), item.index("   2. 把 snapshot.history 的全部鍵")
         self.assertLess(first, second)
         strategy = re.search(r"`DEDUP_STRATEGY=(\w+)`", item[first:second]).group(1)
-        append = textwrap.dedent(re.search(r"   ```bash\n(.*?)\n   ```", item[second:], re.S).group(1))
+        append = re.search(r"   ```bash\n(.*?)\n   ```", item[second:], re.S).group(1).strip()
         (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
         (self.work / "extended-dedup-ids.txt").write_text("<early@example.invalid>\n")          # the target before this one
         history = {"<undated@example.invalid>": [], "<計畫$(touch${IFS}PWNED)@example.invalid>": []}
