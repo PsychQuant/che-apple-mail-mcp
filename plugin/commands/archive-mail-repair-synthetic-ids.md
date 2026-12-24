@@ -89,8 +89,10 @@ ARGS_RAW: $ARGUMENTS
 - 停止的情況：`unknown-flag`（其餘以 `--` 或智慧破折號 U+2013、U+2014 開頭的 token，含大小寫不同與 `--naive-date-zone=…`）、
   `missing-value`、`repeated-flag`、`extra-argument`（第三個位置參數；常見原因是路徑含空白而沒有加引號）、`empty-argument`、
   `unbalanced-quote`，以及沒有 `archive_target`。
+- 路徑只含一個空白又沒有加引號時，上面沒有一條會擋下：`/a/my archive` 會讀成目標 `/a/my` 與 index 檔路徑 `archive`。
+  所以給了第二個位置參數而 Step 1 報 `index-missing` 時，說明裡要列出讀到的這兩個值，並提醒可能是路徑沒有加引號。
 
-`ARGS_RAW` 不含 `"`、`'`、`\` 時不必執行 recipe，依 ASCII 空白（空格、tab、換行）切開後套規則；含這三個字元時才執行，
+`ARGS_RAW` 不含 `"`、`'`、`\` 時不必執行 recipe，依空格、tab、CR、LF 這四個字元切開後套規則；含這三個字元時才執行，
 用 `Write` 把 `ARGS_RAW` 寫成資料檔，腳本、資料檔與輸出檔都放在私有目錄，JSON 用 `Read` 讀回。不得把 `ARGS_RAW` 放進 `python3 -c` 文字或 shell 原始碼。
 宿主不放行、`python3` 不存在或 recipe 執行失敗時，**不要自己猜切詞**，停下來請使用者拿掉引號與反斜線重打，或允許執行；無人值守時不等待授權。
 

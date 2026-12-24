@@ -490,6 +490,9 @@ class FlagArgumentsTests(unittest.TestCase):
         self.stop("a --index-dir /s", self.REPAIR, "unknown-flag", "--index-dir")
         self.stop("a --index-dir", self.REBUILD, "missing-value", "--index-dir")
         self.stop('a --index-dir ""', self.REBUILD, "missing-value", "--index-dir")
+        for blank in ('" "', '"\t"', "'\u3000'"):
+            self.stop(f"a --index-dir {blank}", self.REBUILD, "missing-value", "--index-dir")
+            self.stop(blank, self.REBUILD, "empty-argument", None)
         self.stop("--index-dir /s --index-dir /t", self.REBUILD, "repeated-flag", "--index-dir")
         self.stop("/a/my archive", self.REBUILD, "extra-argument", "archive")
         self.stop("a b c", self.REPAIR, "extra-argument", "c")
@@ -506,11 +509,28 @@ class FlagArgumentsTests(unittest.TestCase):
 
     def test_without_quotes_or_backslashes_an_ascii_whitespace_split_gives_the_same_tokens(self) -> None:
         # Step 1 lets the agent skip the recipe when the text has no " ' or backslash.
-        words = ["a", "-x", "a\u3000b", "a\xa0b", "#c", "$(x)", "`y`"]
-        for combo in itertools.product(words, repeat=3):
-            raw = " " + "\t".join(combo) + "\n"
-            tokens = [t for t in re.split(r"[ \t\r\n]+", raw) if t]
-            self.assertEqual(self.parse(raw, "--f", 9), {"positional": tokens, "value": None, "error": None})
+        # Only space, tab, CR and LF separate; the prose says so, and the other blank characters stay in the token.
+        words = ["a", "-x", "a\u3000b", "a\xa0b", "a\x0bb", "a\x0cb", "a\x1cb", "a\x85b", "#c", "$(x)", "`y`"]
+        for separator in (" ", "\t", "\r", "\n", "\r\n"):
+            for combo in itertools.product(words, repeat=3):
+                raw = " " + separator.join(combo) + "\n"
+                self.assertEqual(self.parse(raw, "--f", 9),
+                                 {"positional": list(combo), "value": None, "error": None}, repr(raw))
+        for name in ("archive-mail-rebuild-threads", "archive-mail-repair-synthetic-ids"):
+            with self.subTest(command=name):
+                self.assertIn("依空格、tab、CR、LF 這四個字元切開", command_text(name))
+                self.assertNotIn("ASCII 空白", command_text(name))
+
+    def test_a_carriage_return_inside_quotes_survives_the_file_route(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            script, source, result = root / "flag_args.py", root / "input.txt", root / "output.json"
+            script.write_text(flag_args_recipe_code(), encoding="utf-8")
+            source.write_bytes(b'"/a/x\ry" --index-dir "/s\r\nz"\r\n')
+            subprocess.run([sys.executable, "-I", str(script), str(source), str(result), "--index-dir", "1"],
+                           check=True, timeout=5, cwd=root)
+            self.assertEqual(json.loads(result.read_text(encoding="utf-8")),
+                             {"positional": ["/a/x\ry"], "value": "/s\r\nz", "error": None})
 
     def test_cli_reads_the_text_from_a_file_and_treats_it_as_data(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -540,6 +560,41 @@ class FlagArgumentsTests(unittest.TestCase):
                 for code in ("unknown-flag", "missing-value", "repeated-flag", "extra-argument", "empty-argument",
                              "unbalanced-quote"):
                     self.assertIn(f"`{code}`", rules)
+
+    def test_the_rebuild_rules_the_recipe_cannot_enforce_are_stated(self) -> None:
+        # The recipe accepts any non-blank value, so only the text refuses a directory that is not absolute.
+        for raw, value in (("a --index-dir state", "state"), ("a --index-dir --dry-run", "--dry-run"),
+                           ("a --index-dir ~/s", "~/s")):
+            self.ok(raw, self.REBUILD, ["a"], value)
+        step = section(command_text("archive-mail-rebuild-threads"), "ARGS_RAW: $ARGUMENTS", "### Step 2")
+        rule = section(step, "\n6. ", "\n\n")
+        self.assertIn("`INDEX_DIR_OVERRIDE`，必須是絕對路徑（以 `/` 開頭）", rule)
+        stop = next(line for line in step.split("\n") if line.startswith("上面任何一種錯誤"))
+        for required in ("或 `INDEX_DIR_OVERRIDE` 不是絕對路徑，都停止（`status: bad-arguments`）",
+                         "**不建立目錄、不搬移、不寫任何檔**"):
+            with self.subTest(required=required):
+                self.assertIn(required, stop)
+
+    def test_the_repair_rules_the_recipe_cannot_enforce_are_stated(self) -> None:
+        # Empty input and an unquoted path with one space are no error for the recipe.
+        self.ok("", self.REPAIR, [], None)
+        self.ok("/a/my archive", self.REPAIR, ["/a/my", "archive"], None)
+        rules = section(command_text("archive-mail-repair-synthetic-ids"), "ARGS_RAW: $ARGUMENTS", "### Step 0.5")
+        for required in ("第一個位置參數是 `archive_target`（必填）", "`unbalanced-quote`，以及沒有 `archive_target`。",
+                         "停止時不進入 Step 0.5、不掃描、不寫入。",
+                         "`/a/my archive` 會讀成目標 `/a/my` 與 index 檔路徑 `archive`", "提醒可能是路徑沒有加引號"):
+            with self.subTest(required=required):
+                self.assertIn(required, rules)
+
+    def test_every_place_that_asks_the_user_to_rebuild_says_when_to_quote(self) -> None:
+        # The recovery step for a broken threads.json: an unquoted path with a space now stops the rebuild.
+        for name, count in (("archive-mail", 3), ("archive-mail-tree", 1)):
+            asks = re.findall(r"請使用者(?:執行|跑) `?/archive-mail-rebuild-threads [^。]*", command_text(name))
+            with self.subTest(command=name):
+                self.assertEqual(len(asks), count)
+                for ask in asks:
+                    self.assertIn("路徑含空白或單引號時用雙引號包住", ask)
+        self.ok("\"/a/O'Brien mail\" --index-dir \"/s t\"", self.REBUILD, ["/a/O'Brien mail"], "/s t")
 
 
 class TestedVersionNoteTests(unittest.TestCase):

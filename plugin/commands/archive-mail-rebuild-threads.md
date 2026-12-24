@@ -42,11 +42,11 @@ ARGS_RAW: $ARGUMENTS
 1. 用 shell 風格切詞（`shlex.split(raw, posix=True)`：單引號、雙引號、反斜線跳脫空白）。引號不成對或結尾是反斜線，是 `unbalanced-quote`。
 2. 單獨一個 `--` 之後的所有 token 一律是位置參數，讓以 `-` 開頭的目錄名仍可使用。
 3. 在 `--` 之前，**完全等於** `--index-dir` 的 token 是旗標，緊接的下一個 token 是它的值，兩者都不是 `archive_dir`。
-   沒有下一個 token、或值是空的，是 `missing-value`；旗標出現第二次是 `repeated-flag`。
+   沒有下一個 token、或值是空的或只有空白，是 `missing-value`；旗標出現第二次是 `repeated-flag`。
 4. 在 `--` 之前，其餘以 `--` 開頭的 token，以及以 U+2013、U+2014 開頭的 token（智慧破折號），都是 `unknown-flag`。
    大小寫不同（`--Index-Dir`）、用等號帶值（`--index-dir=/x`）也算。單破折號開頭的 token（`-x`）仍是位置參數。
 5. 位置參數最多一個，就是 `archive_dir`，沒給就是 `communication/emails`。多出來的是 `extra-argument`
-   （常見原因是路徑含空白而沒有加引號）；空的位置參數（`""`）是 `empty-argument`。
+   （常見原因是路徑含空白而沒有加引號）；空的或只有空白的位置參數（`""`、`" "`）是 `empty-argument`。
 6. `--index-dir` 的值存為 `INDEX_DIR_OVERRIDE`，必須是絕對路徑（以 `/` 開頭）。沒給旗標時設為空字串，沿用原本 slug 路徑。
    已登錄樹狀流程使用 registry 的 index_file 所在目錄；直接呼叫則以使用者明確指定的目錄為準。
 
@@ -61,7 +61,7 @@ ARGS_RAW: $ARGUMENTS
 
 **怎麼套用**：
 
-- `ARGS_RAW` 不含 `"`、`'`、`\` 時，**不必執行 recipe**：依 ASCII 空白（空格、tab、換行）切開後套上面的規則。全形空白與不換行空白不是分隔符，留在 token 裡。
+- `ARGS_RAW` 不含 `"`、`'`、`\` 時，**不必執行 recipe**：依空格、tab、CR、LF 這四個字元切開後套上面的規則（`shlex` 只認這四個）。其他空白（全形空白、不換行空白、`\v`、`\f` 等）不是分隔符，留在 token 裡。
 - 含這三個字元時，執行下面的 recipe（標記 `archive-mail-flag-args-recipe`，後兩個引數固定是 `--index-dir`、`1`）：用 `Write` 把 `ARGS_RAW` 寫成資料檔、把 recipe 存成腳本，兩者與輸出檔都放在私有目錄（`archive-mail.md` 的〈腳本與資料檔放在私有目錄〉），腳本透過 argv 的檔案路徑讀入，JSON 寫到輸出檔，再用 `Read` 讀取。不得把 `ARGS_RAW` 放進 `python3 -c` 文字或 shell 原始碼。本指令的 `allowed-tools` 沒有 python，執行時由宿主提示權限，不擴大 `allowed-tools`，也沒有從引數取得授權。
 - 無法執行 recipe（宿主不放行、`python3` 不存在、recipe 執行失敗）時，**不要自己猜切詞**：同樣以上述狀態停止，請使用者拿掉引號與反斜線重打，或允許執行。無人值守時不等待授權：沒有人可以按允許，就視同無法執行。
 - 其他指令的步驟（`/archive-mail`、`/archive-mail-tree`、`/archive-mail-repair-synthetic-ids`）接著跑本指令時，兩個值直接取那一步算出的目錄，不組成字串再切開；絕對路徑與目錄存在的檢查照做。
@@ -106,12 +106,13 @@ def parse_flag_invocation(raw, flag, limit):
 if __name__ == "__main__":
     import json
     import sys
-    from pathlib import Path
     if len(sys.argv) != 5:
         raise SystemExit("usage: flag_args_recipe.py input.txt output.json --flag max-positional")
-    raw = Path(sys.argv[1]).read_text(encoding="utf-8")
+    with open(sys.argv[1], encoding="utf-8", newline="") as source:  # newline="": keep a CR inside a quoted token
+        raw = source.read()
     result = parse_flag_invocation(raw, sys.argv[3], int(sys.argv[4]))
-    Path(sys.argv[2]).write_text(json.dumps(result, ensure_ascii=True), encoding="utf-8")
+    with open(sys.argv[2], "w", encoding="utf-8") as output:
+        json.dump(result, output, ensure_ascii=True)
 ```
 <!-- archive-mail-flag-args-recipe:end -->
 
