@@ -2874,6 +2874,22 @@ class ArchiveNoConfirmAuthorityTests(unittest.TestCase):
                 self.assertIn("Provenance", text)
 
 
+class ConfirmationTierTests(unittest.TestCase):
+    """The skill's trigger table and the rule file name the same tools as must-confirm for sending (#675)."""
+
+    def test_the_two_compose_lists_name_the_same_tools(self):
+        def tools(text):
+            return set(re.findall(r"(?<![\w:])([a-z]+_(?:email|draft))(?!\w)", text))
+
+        rules = (PLUGIN / "rules/confirmation-triggers.md").read_text()
+        rule = tools(between(rules, "## 必須 confirm(🔴)", "## 建議 confirm(🟡)").split("### Compose / Send", 1)[1].split("###", 1)[0])
+        skill = (PLUGIN / "skills/confirmation-protocol/SKILL.md").read_text()
+        row = next(line for line in skill.split("\n") if line.startswith("| **Compose 寄出** |"))
+        self.assertIn("🔴 必 confirm", row)
+        self.assertIn("redirect_email", rule)
+        self.assertEqual(tools(row) - {"as_draft"}, rule - {"as_draft"})
+
+
 class ArchiveNoConfirmDocsTests(unittest.TestCase):
     """#540: the rule, README and changelog say what the command now does."""
 
