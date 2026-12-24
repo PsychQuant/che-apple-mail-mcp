@@ -1011,7 +1011,7 @@ class ArchiveSentRowsSopTests(unittest.TestCase):
 
     def test_no_recipient_search_in_the_sop_passes_logical_dedup(self):
         text = DOCUMENT.read_text()
-        calls = re.findall(r"search_emails\((?:[^()]|\n)*?\)", text)
+        calls = re.findall(r"search_emails\([^()]*\)", text)
         recipient = [call for call in calls if re.search(r'field: "recipient"', call)]
         self.assertGreaterEqual(len(recipient), 3)                                     # recipe (2) and the 8d remedy
         for call in recipient:
