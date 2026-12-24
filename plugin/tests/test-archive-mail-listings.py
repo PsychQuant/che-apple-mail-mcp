@@ -119,6 +119,29 @@ class ListingRuleTests(unittest.TestCase):
                 with self.subTest(name=name, word=word):
                     self.assertIn(word, section)
 
+    def rule(self, name, number):
+        lines = [line for line in self.section(name).split("\n") if line.startswith(f"{number}. ")]
+        self.assertEqual(len(lines), 1)
+        return lines[0]
+
+    def test_rule_1_sends_every_value_through_bounded_text(self):
+        # The section names `bounded_text` a second time for odd counts, so the sentence itself is pinned.
+        for name in (VIEW, REBUILD):
+            with self.subTest(name=name):
+                self.assertTrue(self.rule(name, 1).startswith("1. 每個值先經 `bounded_text` 截斷並跳脫再印。"))
+
+    def test_rule_4_keeps_the_shortened_value_out_of_matching_paths_and_the_index(self):
+        self.assertEqual(self.rule(VIEW, 4), "4. 比對 thread key、讀檔與決定輸出路徑都用原值，截斷跳脫過的值只用來顯示。")
+        self.assertEqual(self.rule(REBUILD, 4), "4. 寫進 `threads.json` 的是原值，截斷跳脫過的值只用來顯示。")
+
+    def test_a_tool_error_is_printed_under_the_same_rule(self):
+        # a failed Read names the file, and 〈狀態詞〉 says to report the tool's error
+        for name in (VIEW, REBUILD):
+            with self.subTest(name=name):
+                self.assertIn("工具錯誤的訊息也算", self.section(name))
+                self.assertIn("是照下面的印法印那段訊息，不是原樣貼出", self.section(name))
+                self.assertIn("工具錯誤只說哪個步驟失敗", self.rule(name, 3))
+
     def test_without_the_recipe_the_text_is_left_out_not_trimmed_by_hand(self):
         for name in (VIEW, REBUILD):
             section = self.section(name)
