@@ -120,36 +120,6 @@ if [[ -f "$PLUGIN_JSON" ]]; then
     fi
 fi
 
-# The highest withdrawn version, when this plugin takes a release back (#845).
-ROLLBACK_FROM=""
-if [[ "$HAS_BINARY_VERSION" == true ]]; then
-    ROLLBACK_FROM=$(grep -oE '"binary_rollback_from":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
-        | head -1 | cut -d'"' -f4 || true)
-fi
-
-# Read currently installed version from sidecar (empty string if file missing/unreadable).
-INSTALLED_VERSION=""
-[[ -f "$VERSION_FILE" ]] && INSTALLED_VERSION=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
-
-# A binary and its sidecar are separate atomic replacements. Two installers
-# can interleave them, leaving sidecar A beside binary B indefinitely. A prior
-# native image report contradicting that sidecar invalidates the skip decision.
-# This may conservatively re-download once after a legitimate external update;
-# the next successful native launch publishes matching state and converges.
-# Provisional legacy records are deliberately not evidence for this decision.
-if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_FILE" ]]; then
-    PREVIOUS_SOURCE=$(/usr/bin/plutil -extract version_source raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
-    if [[ "$PREVIOUS_SOURCE" == binary ]]; then
-        PREVIOUS_VERSION=$(/usr/bin/plutil -extract version_at_spawn raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
-        if [[ -n "$PREVIOUS_VERSION" && "$PREVIOUS_VERSION" != "$INSTALLED_VERSION" ]]; then
-            echo "$BINARY_NAME: last running image disagrees with version sidecar; revalidating installed binary" >&2
-            INSTALLED_VERSION=""
-        fi
-    fi
-fi
-
-# --- helpers ------------------------------------------------------------------
-
 # version_newer A B: A is a higher x.y.z than B. Anything that is not three plain numbers cannot be compared: false.
 # The same function stands in hooks/session-start.sh and bin/che-apple-mail-mcp-wrapper.sh; change both (#845).
 version_newer() {
@@ -168,6 +138,51 @@ keep_newer() {
     version_newer "$1" "$2" || return 1
     [[ -z "$3" ]] || version_newer "$1" "$3"
 }
+
+# The highest withdrawn version, when this plugin takes a release back (#845).
+ROLLBACK_FROM=""
+if [[ "$HAS_BINARY_VERSION" == true ]]; then
+    ROLLBACK_FROM=$(grep -oE '"binary_rollback_from":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+        | head -1 | cut -d'"' -f4 || true)
+fi
+
+# Read currently installed version from sidecar (empty string if file missing/unreadable).
+INSTALLED_VERSION=""
+[[ -f "$VERSION_FILE" ]] && INSTALLED_VERSION=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
+SIDECAR_AT_START="$INSTALLED_VERSION"
+
+# A binary and its sidecar are separate atomic replacements. Two installers
+# can interleave them, leaving sidecar A beside binary B indefinitely. A prior
+# native image report contradicting that sidecar invalidates the skip decision.
+# This may conservatively re-download once after a legitimate external update;
+# the next successful native launch publishes matching state and converges.
+# Provisional legacy records are deliberately not evidence for this decision.
+# A binary that is newer than the pin is not given up for this (#845): when the
+# two records disagree, the one made after the other file was last replaced is
+# about the file that stands there now.
+LAST_DEGRADED_PIN=""
+if [[ "$HAS_BINARY_VERSION" == true && -f "$RUNTIME_FILE" ]]; then
+    LAST_DEGRADED_PIN=$(/usr/bin/plutil -extract degraded_pin raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
+fi
+if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_FILE" ]]; then
+    PREVIOUS_SOURCE=$(/usr/bin/plutil -extract version_source raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
+    if [[ "$PREVIOUS_SOURCE" == binary ]]; then
+        PREVIOUS_VERSION=$(/usr/bin/plutil -extract version_at_spawn raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
+        if [[ -n "$PREVIOUS_VERSION" && "$PREVIOUS_VERSION" != "$INSTALLED_VERSION" ]]; then
+            if keep_newer "$PREVIOUS_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM" \
+               && { [[ "$RUNTIME_FILE" -nt "$BINARY" ]] || keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; }; then
+                INSTALLED_VERSION="$PREVIOUS_VERSION"
+            elif [[ "$BINARY" -nt "$RUNTIME_FILE" ]] && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+                :
+            else
+                echo "$BINARY_NAME: last running image disagrees with version sidecar; revalidating installed binary" >&2
+                INSTALLED_VERSION=""
+            fi
+        fi
+    fi
+fi
+
+# --- helpers ------------------------------------------------------------------
 
 # GET $1, body to $2, with a $3-second ceiling (default META_TIMEOUT).
 # Echoes the HTTP status code ("000" on transport failure).
@@ -361,9 +376,10 @@ if [[ ! -x "$BINARY" ]]; then
     NEED_DOWNLOAD=true
     REASON="binary not installed"
 elif [[ "$HAS_BINARY_VERSION" == true ]] && [[ "$MARKER_PIN" != "$DESIRED_VERSION" ]] \
-    && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
-    # Not with a marker for this very pin: then the newer binary is this pin's own
-    # fallback to the latest release, which has its retry rule below.
+    && [[ "$LAST_DEGRADED_PIN" != "$DESIRED_VERSION" ]] && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+    # Not with a marker for this very pin, nor when the last server ran as this
+    # pin's stand-in: then the newer binary is this pin's own fallback to the
+    # latest release, which has its retry rule below (deleting the marker included).
     echo "$BINARY_NAME: installed v${INSTALLED_VERSION} is newer than the v${DESIRED_VERSION} of this session's plugin — keeping it. Restart the session to load the plugin version that belongs to it" >&2
 elif [[ -n "$DESIRED_VERSION" ]] && [[ "$INSTALLED_VERSION" != "$DESIRED_VERSION" ]]; then
     if [[ "$MARKER_PIN" == "$DESIRED_VERSION" ]] && (( NOW - MARKER_EPOCH < RETRY_TTL )); then
@@ -536,16 +552,26 @@ if $NEED_DOWNLOAD; then
                     echo "$BINARY_NAME: ERROR — could not make the downloaded file executable; refusing install" >&2
                 fi
             fi
+            # Sidecar records the ACTUAL downloaded binary tag, parsed
+            # from the release URL — keeps the sidecar honest (#77).
+            # On a parse failure the honest value is "unknown": writing
+            # DESIRED here is exactly the #393 lie this file fixes.
+            ASSET_TAG=${URL#*/releases/download/}
+            ASSET_TAG=${ASSET_TAG%%/*}
+            ACTUAL_VERSION=$(decode_asset_component "$ASSET_TAG" || true)
+            ACTUAL_VERSION=${ACTUAL_VERSION#v}
+            # The download can take minutes, and another session may have put a newer
+            # version there meanwhile (#845). This look leaves only the moment between
+            # it and the rename; a lock would be needed to close that.
+            SIDECAR_NOW=""
+            [[ -f "$VERSION_FILE" ]] && SIDECAR_NOW=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
+            if [[ "$INSTALL_OK" == true && "$HAS_BINARY_VERSION" == true && -x "$BINARY" ]] \
+               && [[ "$SIDECAR_NOW" != "$SIDECAR_AT_START" ]] && keep_newer "$SIDECAR_NOW" "$ACTUAL_VERSION" "$ROLLBACK_FROM"; then
+                INSTALL_OK=false
+                echo "$BINARY_NAME: v${SIDECAR_NOW} was installed meanwhile and is newer than the downloaded v${ACTUAL_VERSION} — keeping it" >&2
+            fi
             if [[ "$INSTALL_OK" == true ]]; then
                 if mv "$TMP" "$BINARY" 2>/dev/null; then
-                    # Sidecar records the ACTUAL downloaded binary tag, parsed
-                    # from the release URL — keeps the sidecar honest (#77).
-                    # On a parse failure the honest value is "unknown": writing
-                    # DESIRED here is exactly the #393 lie this file fixes.
-                    ASSET_TAG=${URL#*/releases/download/}
-                    ASSET_TAG=${ASSET_TAG%%/*}
-                    ACTUAL_VERSION=$(decode_asset_component "$ASSET_TAG")
-                    ACTUAL_VERSION=${ACTUAL_VERSION#v}
                     if new_temp "${VERSION_FILE}.XXXXXX" \
                        && printf '%s\n' "${ACTUAL_VERSION:-unknown}" > "$NEW_TEMP" \
                        && mv "$NEW_TEMP" "$VERSION_FILE"; then

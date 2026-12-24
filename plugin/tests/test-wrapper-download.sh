@@ -1026,7 +1026,7 @@ seed_installed "UNUSED" "2.99.0"
 write_plugin_json "2.99.0"
 cat > "$TEST_HOME/bin/CheAppleMailMCP" <<'NATIVE_FIXTURE'
 #!/bin/bash
-printf '{"pid":%d,"started_at":1,"version_at_spawn":"3.0.0","version_source":"binary","degraded_pin":""}\n' "$$" > "$HOME/bin/.CheAppleMailMCP.runtime.json"
+printf '{"pid":%d,"started_at":1,"version_at_spawn":"2.98.0","version_source":"binary","degraded_pin":""}\n' "$$" > "$HOME/bin/.CheAppleMailMCP.runtime.json"
 echo CONCURRENT-B
 NATIVE_FIXTURE
 run_wrapper
@@ -1256,6 +1256,47 @@ hook_with 2.98.0
 assert "an older server is stopped" "! ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
 write_plugin_json_rollback "2.99.0" "2.100.0"; hook_with 2.100.0
 assert "a withdrawn server is stopped, so that the pin is installed" "! ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
+
+# spec-example: shared-binary-install / a newer version arrives during the download
+echo "Case 53 (#845): a newer version installed during the download is not written over"
+reset_state
+seed_installed "OLD-298" "2.98.0"; write_plugin_json "2.99.0"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+: > "$SCEN/pause-download"
+HOME="$TEST_HOME" PATH="$RUN_PATH" WRAPPER_TEST_SCEN="$SCEN" \
+    bash "$FAKE_PLUGIN/bin/che-apple-mail-mcp-wrapper.sh" > "$TEST_DIR/out.txt" 2> "$TEST_DIR/err.txt" &
+WRAPPER_PID=$!
+for _ in $(seq 1 1500); do [ -f "$SCEN/download-ready" ] && break; sleep 0.02; done
+seed_installed "NEWER-2100" "2.100.0"
+: > "$SCEN/release-download"; wait "$WRAPPER_PID"
+assert "the newer binary runs" "grep -q NEWER-2100 $TEST_DIR/out.txt"
+assert "its version stays recorded" "[ \"\$(cat $SIDECAR)\" = 2.100.0 ]"
+assert "stderr says why the download was dropped" "grep -q 'v2.100.0 was installed meanwhile' $TEST_DIR/err.txt"
+assert "no marker, and no temporary file" "[ ! -f $MARKER ] && ! find $TEST_HOME/bin -name '*.tmp.*' | grep -q ."
+
+# spec-example: shared-binary-install / the two records disagree
+echo "Case 54 (#845): the sidecar and the last server disagree about the version"
+records() { # <sidecar> <last server> <which file is later: binary|record>
+    reset_state; write_plugin_json "2.99.0"; seed_installed "IMAGE" "$1"
+    printf '{"pid":1,"started_at":1,"version_at_spawn":"%s","version_source":"binary","degraded_pin":""}\n' "$2" > "$RUNTIME"
+    if [ "$3" = binary ]; then touch -t 202601010000 "$RUNTIME"; else touch -t 202601010000 "$TEST_HOME/bin/CheAppleMailMCP"; fi
+    write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+    run_wrapper
+}
+records 2.100.0 2.100.5 record;  assert "both are newer than the pin: kept" "grep -q IMAGE $TEST_DIR/out.txt"
+records 2.99.0 2.100.0 record;   assert "a build copied in by hand reported itself newer: kept" "grep -q IMAGE $TEST_DIR/out.txt"
+assert "…and nothing was asked or downloaded" "[ ! -s $TEST_DIR/curl-urls.log ]"
+records 2.100.0 2.99.0 binary;   assert "the file is later than the last server: the sidecar counts, kept" "grep -q IMAGE $TEST_DIR/out.txt"
+records 2.100.0 2.99.0 record;   assert "the last server ran this very file and was not newer: the pin is installed" "grep -q PINNED-299 $TEST_DIR/out.txt"
+records 2.98.0 2.97.0 record;    assert "neither is newer: the pin is installed" "grep -q PINNED-299 $TEST_DIR/out.txt"
+
+echo "Case 55 (#845): taking the marker away still asks for the pin again"
+reset_state
+write_plugin_json "2.99.0"; seed_installed "FALLBACK-2100" "2.100.0"
+printf '{"pid":1,"started_at":1,"version_at_spawn":"2.100.0","version_source":"binary","degraded_pin":"2.99.0"}\n' > "$RUNTIME"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+run_wrapper
+assert "the pin replaces its own fallback" "grep -q PINNED-299 $TEST_DIR/out.txt"
 
 # ============================================================
 echo ""
