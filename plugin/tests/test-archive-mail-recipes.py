@@ -13,6 +13,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import time
 import unittest
 from urllib.parse import unquote, urlsplit
@@ -1560,6 +1561,16 @@ class ArchiveStep4Tests(unittest.TestCase):
         self.assertEqual(self.ids(result["new_emails"]), ["1"])
         self.assertIn("  | 2 | Plan 2 | 保留的是 1", result["reused_id_lines"])
 
+    def test_the_text_names_the_mail_that_gets_no_line(self):
+        """A daily report with a constant Message-ID: the next day's, found alone, looks like the archived mail."""
+        for day, sender, silent in ((2, "ada", True), (2, "bob", True), (4, "ada", False)):
+            with self.subTest(day=day, sender=sender):
+                row = self.row("1", self.REUSED, subject="Invoice A", date=f"2026-06-0{day}T10:00:00+08:00",
+                               sender=sender + "@example.invalid")
+                result = self.indexed([row])
+                self.assertEqual((result["new_emails"], result["dedup_lines"] == []), ([], silent))
+        self.assertIn("每日報告，隔天那封就會這樣沒有歸檔，也沒有紀錄", sop_section("#### Step 4.1:"))
+
     REUSED = "<constant@example.invalid>"
     ARCHIVED = {"file": "2026-06-01_Invoice-A.md", "date": "2026-06-01T10:00:00+08:00", "subject": "Invoice A"}
 
@@ -1841,6 +1852,49 @@ class ArchiveStep4CommandTests(unittest.TestCase):
         self.index.write_text('{"emails": []}', encoding="utf-8")
         done, result = self.run_command(self.given("index"))
         self.assertEqual((done.returncode, result), (0, {"error": "emails-not-object"}))
+
+    def test_a_wrong_output_dir_stops_instead_of_making_archived_mail_new(self):
+        (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
+        self.collect_sibling_ids("both")
+        for strategy in ("index", "last_archived", "both"):
+            for value in (None, "", ".", "mail", str(self.output / "gone"), str(self.output / "a.md"), 1):   # "mail" exists here
+                with self.subTest(strategy=strategy, output_dir=value):
+                    done, result = self.run_command(self.given(strategy, output_dir=value))
+                    self.assertNotEqual(done.returncode, 0)
+                    self.assertIsNone(result)
+
+    def test_what_stops_the_run_is_stated(self):
+        """The program cannot see a wrong index_file: a file that does not exist is a new index."""
+        (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
+        self.collect_sibling_ids("index")
+        result = self.decided(self.given("index", index_file=str(self.workspace / "gone.json")))
+        self.assertEqual((result["counts"]["index_entries"], result["new_emails"][0]["id"]), (0, "1"))
+        step = sop_section("#### Step 4.1:")
+        entries = next(line for line in step.split("\n") if "`counts.index_entries` 要等於 Step 2 最後一次讀到的 `entries`" in line)
+        self.assertIn("停止並改正", entries)
+        self.assertRegex(step, r"(?m)^結束碼不是 0，或結果的 `error` 不是 `null`.*就停止並告訴使用者")
+
+    def test_a_registered_target_with_a_local_last_archived_knows_history_and_outside_ids(self):
+        """archive-mail-tree.md section 1 item 7, its two steps in the order the text gives them."""
+        text = (DOCUMENT.parent / "archive-mail-tree.md").read_text(encoding="utf-8")
+        item = text[text.index("7. Step 4 的程式每個目標各跑一次"):text.index("## 2. ")]
+        first, second = item.index("   1. 在該目標的 workspace 執行 archive-mail.md Step 2.1 的區塊"), item.index("   2. 把 snapshot.history 的全部鍵")
+        self.assertLess(first, second)
+        strategy = re.search(r"`DEDUP_STRATEGY=(\w+)`", item[first:second]).group(1)
+        append = textwrap.dedent(re.search(r"   ```bash\n(.*?)\n   ```", item[second:], re.S).group(1))
+        (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
+        (self.work / "extended-dedup-ids.txt").write_text("<early@example.invalid>\n")          # the target before this one
+        history = {"<undated@example.invalid>": [], "<計畫$(touch${IFS}PWNED)@example.invalid>": []}
+        (self.work / "snapshot.json").write_text(json.dumps({"history": history}, ensure_ascii=False), encoding="utf-8")
+        self.collect_sibling_ids(strategy)
+        done = self.bash(append, WORK_DIR=self.work)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""))
+        ids = (self.work / "extended-dedup-ids.txt").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(ids, ["<sibling@example.invalid>", *history])
+        result = self.decided(self.given("both"))
+        self.assertEqual((result["new_emails"], [row["id"] for row in result["already"]]), ([], ["1", "2", "3"]))
+        (self.work / "snapshot.json").write_text("")                                             # the helper failed
+        self.assertNotEqual(self.bash(append, WORK_DIR=self.work).returncode, 0)
 
     def test_a_boundary_written_as_in_the_config_file_is_read(self):
         result = self.decided(self.given("last_archived", last_archived='"2026-06-01"   # advanced by hand'))

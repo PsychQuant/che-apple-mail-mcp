@@ -1438,6 +1438,7 @@ Refinement 的結果在 **dedup 之前**套用,所以被排除的 thread Message
 <!-- archive-mail-dedup-recipe:start -->
 ```python
 import json
+import os
 import sys
 import time
 
@@ -1615,7 +1616,10 @@ def run_step4(given):
         raise ValueError("last_archived is empty")
     if not isinstance(given["rows"], list):
         raise ValueError("rows must be a list of search rows")
-    result = step4(given["rows"], given["config"], strategy, emails, extended_ids, given["output_dir"],
+    output_dir = given["output_dir"]   # Step 2 created it. A wrong path has no files, so all archived mail would be new
+    if not isinstance(output_dir, str) or not os.path.isabs(output_dir) or not os.path.isdir(output_dir):
+        raise ValueError("output_dir must be the absolute path of an existing directory")
+    result = step4(given["rows"], given["config"], strategy, emails, extended_ids, output_dir,
                    watermark_instant(boundary) if boundary else None)
     for name in ("held_out", "already"):   # the lines describe these rows; the later steps need only which they are
         result[name] = [{key: row.get(key) for key in ("id", "message_id")} if isinstance(row, dict) else None
@@ -1645,7 +1649,7 @@ if __name__ == "__main__":
    | `dedup_strategy` | Step 1.6 的 `DEDUP_STRATEGY` |
    | `index_file` | `${INDEX_FILE}` 的絕對路徑；`last_archived` 不讀 index，寫 `null` |
    | `extended_ids_file` | Step 2.1 寫出的 `extended-dedup-ids.txt` 的絕對路徑；`last_archived` 寫 `null` |
-   | `output_dir` | `${output_dir}` 的絕對路徑 |
+   | `output_dir` | `${output_dir}` 的絕對路徑；不是絕對路徑或目錄不存在，程式就停止 |
    | `last_archived` | 設定檔裡的原文字串；沒有設定就是 `null` |
 
 3. 執行，再用 `Read` 讀 `step4-result.json`（列多時分段讀完）：
@@ -1666,7 +1670,7 @@ python3 "${WORK_DIR}/step4.py" "${WORK_DIR}/step4-input.json" > "${WORK_DIR}/ste
 
 **`last_archived` 看頂層檔案（#652）**：這個策略沒有 index，所以用 Step 8.5 的 `scan_report` 掃一次 `output_dir` 頂層，`usable` 檔案的 Message-ID 都算已歸檔。日期讀不出來的信因此只寫一次；界線還沒推進時，界線之後已歸檔的信也不再重寫。例外是寫進 frontmatter 再讀回就不一樣的 Message-ID：含雙引號、tab 或（Step 5.1 寫入時）反斜線的（#683），以及以 `synthetic:` 開頭的，還有 frontmatter 超過 64 KiB 的檔案。這種信在界線之後或日期讀不出來時，每次執行都會再寫一份。擋下的信由 `dedup_lines` 列出，因為 Message-ID 由寄件人決定，另一封信可能帶同一個值。只看頂層目前有的檔案：移到子資料夾或別處的信會再歸檔一次。`unparseable` 與 `synthetic_placeholder` 的檔案不算。掃描失敗時照舊繼續，`dedup_lines` 會寫出來。`index` 與 `both` 不掃描。
 
-**Message-ID 已歸檔過的另一封信（#684）**：`index`／`both` 只憑 Message-ID 判斷，所以寄件人重複使用 Message-ID 時，沒歸檔過的信也會被當成已歸檔。程式把這種列的主旨與日期跟 index entry 比對，結果寫進 `dedup_lines`：主旨不同的列出，連同已歸檔的檔名；只有日期相差超過 2 天的只給總數。同一次搜尋裡還有另一封不同的信也用這個 id 時，日期不同或 index 沒有 entry 可比的也列出。只有兄弟歸檔有這個 id，本次又只搜到這一封時，沒有東西可比，不會列出。這些信都不歸檔，由使用者決定要不要另外保存。
+**Message-ID 已歸檔過的另一封信（#684）**：`index`／`both` 只憑 Message-ID 判斷，所以寄件人重複使用 Message-ID 時，沒歸檔過的信也會被當成已歸檔。程式把這種列的主旨與日期跟 index entry 比對，結果寫進 `dedup_lines`：主旨不同的列出，連同已歸檔的檔名；只有日期相差超過 2 天的只給總數。同一次搜尋裡還有另一封不同的信也用這個 id 時，日期不同或 index 沒有 entry 可比的也列出。只有兄弟歸檔有這個 id，本次又只搜到這一封時，沒有東西可比，不會列出。主旨相同、日期相差不超過 2 天的另一封信（寄件人不同也一樣，index 沒有寄件人），單獨搜到時跟已歸檔的那一封分不出來，也不會列出：Message-ID 固定不變的每日報告，隔天那封就會這樣沒有歸檔，也沒有紀錄。這些信都不歸檔，由使用者決定要不要另外保存。
 
 **`last_archived` 界線（#600）**：`DEDUP_STRATEGY` 是 `last_archived` 或 `both` 且 `LAST_ARCHIVED` 非空時，界線時刻已在 **Step 1.6** 算好（日期 recipe 的 `watermark_instant(LAST_ARCHIVED)`，見該步的界線檢查；Step 3 也把同一個字串傳給 `date_from`，伺服器讀不懂時會靜默不加界線，所以不能等到這裡才驗證）：只有日期的值讀成**本機時區**當天的 00:00（與伺服器對 date-only `date_from` 的規則相同），`Z` 或帶 offset 的值讀成該時刻。**帶時間但沒有時區的值（`2026-06-30T10:00:00`）不接受**：伺服器的 `parseDate` 只認帶時區的 ISO8601 與 `yyyy-MM-dd`，會把它丟掉，Step 3 就會完全沒有界線地搜尋；讀不出來或缺時區時**停止並點名 `last_archived`**（Step 1.6 的那行錯誤），訊息告訴使用者補上 `Z`／offset，或改成只有日期，不略過這道閘（這個策略沒有 index，略過會把已歸檔的信再歸檔一次）。每封信用 `is_after_watermark(date_received 或 date, 界線)` 比時刻，**不可**對字串用 `<=`（`2025-12-31T17:30:00Z` 對 `2026-01-01T00:00:00+08:00` 字串上較小、時間上其實較晚，舊寫法會靜默漏信）。`search_emails` 的預設 `full` projection 只有 `date_received`，沒有 `date`（`summary` 才有），所以兩個欄位都要讀。信件日期讀不出來的當作較晚、保留：`both` 下 index 的 Message-ID 閘仍會擋住已歸檔的信，**`last_archived` 下由頂層檔案的 Message-ID 擋住**（#652）。Step 7 要列出讀不出日期而被保留的信數。
 

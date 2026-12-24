@@ -20,7 +20,16 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 4. 各層候選以真實 Message-ID 去重，再排除 snapshot.history 的全部鍵（包含 tombstone），即使 local 設 `last_archived` 也必須做 registry 去重。date-only 策略仍可作額外篩選，不能取代已知 ID 歷史。
 5. 樹內目標由 registry index 負責；`distributed_archives` 若解析到樹內 output，略過重複掃描。樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告。不從 distributed_archives 反向建立 parent。
 6. 已在 history 的信只回報位置及 index-only 狀態，不重抓補檔。這不阻擋保留「父 filter 沒抓到、child 才發現」且 history 沒有的新信。
-7. Step 4 的程式每個目標各跑一次（archive-mail.md Step 4.1〈怎麼跑〉，要用的 index recipe 在它的 Step 2），`step4-input.json` 這樣填：`index_file` 是該目標的 registry `index_file`；`extended_ids_file` 一行一個 id，放 snapshot.history 的全部鍵，加上第 5 項樹外目錄的 id；`output_dir` 是該目標的 output；本地 `dedup_strategy` 是 `last_archived` 時填 `both`，其餘照填；`last_archived` 取自該目標的 config，先過 archive-mail.md Step 1.6 的界線檢查，沒有就是 `null`。
+7. Step 4 的程式每個目標各跑一次（archive-mail.md Step 4.1〈怎麼跑〉，要用的 index recipe 在它的 Step 2），`step4-input.json` 這樣填：`index_file` 是該目標的 registry `index_file`；`extended_ids_file` 一行一個 id，放第 5 項樹外目錄的 id，加上 snapshot.history 的全部鍵，寫法見下；`output_dir` 是該目標的 output；本地 `dedup_strategy` 是 `last_archived` 時填 `both`，其餘照填；`last_archived` 取自該目標的 config，先過 archive-mail.md Step 1.6 的界線檢查，沒有就是 `null`。
+
+   每個目標跑程式之前，依這個順序寫 `extended_ids_file`，任一步結束碼不是 0 就停止：
+
+   1. 在該目標的 workspace 執行 archive-mail.md Step 2.1 的區塊。同一個 shell 裡先設 `WORK_DIR`、`output_dir`、`DISTRIBUTED_ARCHIVES`（只留第 5 項的樹外目錄）與 `DEDUP_STRATEGY=both`。本地設定是 `last_archived` 時也用 `both`，否則區塊整段略過，不寫檔也不警告。
+   2. 把 snapshot.history 的全部鍵接在檔案後面。`snapshot.json` 是第 1 項保留的 JSON 快照，存在 `WORK_DIR`。順序不能反過來，區塊會覆寫整個檔案：
+
+   ```bash
+   python3 -c 'import json, sys; sys.stdout.reconfigure(encoding="utf-8"); print(*json.load(open(sys.argv[1], encoding="utf-8"))["history"], sep="\n")' "${WORK_DIR}/snapshot.json" >> "${WORK_DIR}/extended-dedup-ids.txt"
+   ```
 
 ## 2. 目的地預覽
 

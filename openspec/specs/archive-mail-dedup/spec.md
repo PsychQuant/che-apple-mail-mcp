@@ -78,7 +78,7 @@ Under `index` and `both` the archived Message-IDs SHALL be the index keys and th
 ---
 ### Requirement: Steps 3d, 4.0 and 4.1 run as one program on files
 
-The SOP SHALL give one command that runs the shipped recipes on one JSON input file and prints one JSON result. The program SHALL read the index itself through `load_email_index`, the sibling-archive ids from the file that Step 2.1 writes, and the boundary from the text of `last_archived`. An input key that the strategy needs and that is missing, an unreadable ids file or an unreadable boundary SHALL end the program with a non-zero status and no result; an index error SHALL be the result's `error`. The result SHALL have the new rows whole, the report lines, `last_safe_day`, and separate counts for merged, new, already archived, held-out, before-boundary and refinement-dropped mail. A registered archive SHALL run the same program per target, with the registry's index file and all ids of the tree's history, and its report SHALL show the same lines.
+The SOP SHALL give one command that runs the shipped recipes on one JSON input file and prints one JSON result. The program SHALL read the index itself through `load_email_index`, the sibling-archive ids from the file that Step 2.1 writes, and the boundary from the text of `last_archived`. An input key that the strategy needs and that is missing, an unreadable ids file, an unreadable boundary or an `output_dir` that is not the absolute path of an existing directory SHALL end the program with a non-zero status and no result; an index error SHALL be the result's `error`. The result SHALL have the new rows whole, the report lines, `last_safe_day`, and separate counts for merged, new, already archived, held-out, before-boundary and refinement-dropped mail. A registered archive SHALL run the same program per target, with the registry's index file and all ids of the tree's history, and its report SHALL show the same lines.
 
 #### Scenario: Two runs under last_archived
 
@@ -88,4 +88,9 @@ The SOP SHALL give one command that runs the shipped recipes on one JSON input f
 #### Scenario: Step 2.1 did not write the ids
 
 - **WHEN** the strategy is `index` and the ids file does not exist
+- **THEN** the program ends with a non-zero status, and no mail is taken as new
+
+#### Scenario: output_dir is wrong
+
+- **WHEN** the strategy is `last_archived` and `output_dir` is null, empty, relative, or a directory that does not exist
 - **THEN** the program ends with a non-zero status, and no mail is taken as new
