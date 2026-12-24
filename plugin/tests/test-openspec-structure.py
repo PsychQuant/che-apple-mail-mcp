@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Every main spec states its requirements in the shape the repository's specs use (#678).
+
+This reads headings and keywords only. It is not `spectra validate` and does not claim to accept or reject the same
+files; it catches a spec whose Requirements section holds no requirement, which is what #678 reported."""
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SPECS = ROOT / "openspec/specs"
+
+
+def without_blocks(text):
+    """Blank out HTML comments and fenced code, whose lines are not headings or requirement text."""
+    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
+    return re.sub(r"^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", text, flags=re.S | re.M)
+
+
+def split_at(marker, text):
+    """Return (title, body) for each heading that starts with `marker`."""
+    parts = re.split(r"^" + re.escape(marker) + r"[ \t]*([^\n]*)$", text, flags=re.M)
+    return list(zip((title.strip() for title in parts[1::2]), parts[2::2]))
+
+
+def structure_problems(text):
+    sections = split_at("## ", without_blocks(text))
+    problems = [f"no `## {name}` section" for name in ("Purpose", "Requirements")
+                if name not in [title for title, _ in sections]]
+    requirements = split_at("### Requirement:", "".join(body for title, body in sections if title == "Requirements"))
+    if not requirements:
+        return problems + ["no `### Requirement:` under `## Requirements`"]
+    # Per spec, not per requirement: smart-mailboxes "Limits this version accepts" is a list of accepted limits and
+    # uses neither word.
+    if not any(re.search(r"\b(SHALL|MUST)\b", body) for _, body in requirements):
+        problems.append("no requirement uses SHALL or MUST")
+    for title, body in requirements:
+        scenarios = split_at("#### Scenario:", body)
+        if not scenarios:
+            problems.append(f"requirement without a `#### Scenario:`: {title}")
+        problems += [f"scenario without **WHEN** and **THEN**: {title} / {name}" for name, steps in scenarios
+                     if "**WHEN**" not in steps or "**THEN**" not in steps]
+    return problems
+
+
+GOOD = """# sample Specification
+
+## Purpose
+
+Sample.
+
+## Requirements
+
+### Requirement: One
+
+The tool SHALL do one thing.
+
+#### Scenario: It does
+
+- **WHEN** asked
+- **THEN** it does
+"""
+
+
+class OpenSpecStructureTests(unittest.TestCase):
+    def test_every_main_spec_has_the_structure(self):
+        folders = sorted(path for path in SPECS.iterdir() if path.is_dir())
+        self.assertIn("archive-mail-attachments", [path.name for path in folders])
+        for folder in folders:
+            with self.subTest(spec=folder.name):
+                self.assertEqual(structure_problems((folder / "spec.md").read_text(encoding="utf-8")), [])
+
+    def test_the_check_reports_each_missing_part(self):
+        self.assertEqual(structure_problems(GOOD), [])
+        summary = GOOD.split("### Requirement:")[0] + "- Does one thing\n"
+        cases = {
+            "bullet summary, as in #678": (summary, "no `### Requirement:`"),
+            "requirement only inside a code fence": (summary + "```\n### Requirement: One\n```\n", "no `### Requirement:`"),
+            "requirement under another section": (GOOD.replace("## Requirements", "## Requirements\n\n## Notes"),
+                                                  "no `### Requirement:`"),
+            "no purpose": (GOOD.replace("## Purpose", "## About"), "no `## Purpose`"),
+            "no SHALL or MUST": (GOOD.replace("SHALL", "can"), "SHALL or MUST"),
+            "no scenario": (GOOD.replace("#### Scenario:", "#### Case:"), "without a `#### Scenario:`"),
+            "no THEN": (GOOD.replace("**THEN**", "then"), "**WHEN** and **THEN**"),
+        }
+        for name, (text, expected) in cases.items():
+            with self.subTest(name):
+                problems = structure_problems(text)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(expected, problems[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
