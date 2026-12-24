@@ -250,7 +250,7 @@ TaskCreate(subject="phase2_3_preview_and_confirm",
            description="Step 4.5: 若待歸檔 ≥ 5 封 OR 有 ⚠⚠ flag OR destructive op → Phase 2 preview (thread breakdown + flags) + Phase 3 operation confirmation (file count + attachment size)。等 user 確認(a)/排除(b)/改 filter(c)/取消(d)。User skip 條件見 confirmation-triggers.md。")
 
 TaskCreate(subject="fetch_and_write_markdown",
-           description="Step 5: 主路徑 Step 5.0 — 待歸檔 ≥ 5 封且非 enriched → batch_export_emails_markdown 整個 corpus 一批伺服器端匯出(direction 由工具 per-email sender-identity 判定, binary v2.26.0+ mail#316; 確認 schema 支援後帶 opts.filename_style=archive-mail 保留命名慣例, 不帶 include_attachments), 留存 manifest 供 Step 8.5。Fallback Step 5.1 — 對每封 get_email(format='text', 用 display name) → 同 6-field frontmatter + body markdown, 檔名規則(YYYY-MM-DD_subject-hyphenated[-N].md, 截 50 graphemes) 寫到 ${output_dir}/。")
+           description="Step 5: 主路徑 Step 5.0 — 待歸檔 ≥ 1 封且非 enriched(匯出路徑不看封數,與 Step 4.5 的確認門檻無關,#718) → batch_export_emails_markdown 整個 corpus 一批伺服器端匯出(direction 由工具 per-email sender-identity 判定, binary v2.26.0+ mail#316; 確認 schema 支援後帶 opts.filename_style=archive-mail 保留命名慣例, 不帶 include_attachments), 留存 manifest 供 Step 8.5。Fallback Step 5.1(只用於 enriched / batch 整批失敗 / 個別 item 為 error) — 對每封 get_email(format='text', 用 display name) → 同 6-field frontmatter + body markdown, 檔名規則(YYYY-MM-DD_subject-hyphenated[-N].md, 截 50 graphemes) 寫到 ${output_dir}/。")
 
 TaskCreate(subject="download_and_classify_attachments",
            description="Step 5.5: list_attachments → 用 classify() 分 data/document → save_attachment 到 data_dir / documents_dir/{email_stem}/。Markdown 插 Attachments: 區塊。回覆信無 byte 附件但引用原信附件 → cross-reference。")
@@ -1450,12 +1450,17 @@ False-positive flagging 規則見 `rules/false-positive-detection.md`:
 #### Step 5.0: 批次匯出主路徑（plugins#107，che-apple-mail-mcp#232 SOP 側落地）
 
 **觸發條件（全部成立才走批次）**：
-- 待歸檔（Step 4 過濾後）**≥ 5 封**（對齊 Step 4.5 confirmation gate 門檻）
+- 待歸檔（Step 4 過濾後）**≥ 1 封**（#718：只有一封也走批次）
 - **未**設 `enrichment: summary+todos`（enriched template 的 AI 摘要/待辦無法伺服器端產 → 走 Step 5.1 fallback）
 
-否則走 Step 5.1 per-email fallback（< 5 封延遲可接受；enriched 需 client-side AI）。
+**匯出路徑的門檻與確認門檻是兩件事**：Step 4.5 的 ≥ 5 封只決定要不要先預覽確認，與匯出路徑無關。待歸檔 1 到 4 封而且沒有 false-positive flag 時可以略過預覽，匯出仍走批次。
 
-**為什麼**：`batch_export_emails_markdown`（binary v2.18.0+ canonical 名，舊名 `export_emails_markdown` 為 deprecated alias）一次呼叫在**伺服器端**匯出整批，取代「per-email `get_email(format='text')` + client-side 逐封轉錄」——大批量（實測 63 封）從數十次 IPC + 轉錄降為兩次呼叫。
+**Step 5.1 只保留給三種情形**，不得依性質相似類推第四種：
+1. enriched template（`enrichment: summary+todos`）：摘要與待辦需要 client-side AI。
+2. batch 整批失敗：呼叫失敗，或呼叫前就確定不能用（tool schema 未宣告 `opts.filename_style` 的 `archive-mail`，見下方「伺服器命名能力檢查」）。
+3. manifest 中個別 item 為 `status: "error"`：只有該 id 走 Step 5.1；`draft_status_unknown` 除外（見下方 manifest 規則）。
+
+**為什麼**：`batch_export_emails_markdown`（binary v2.18.0+ canonical 名，舊名 `export_emails_markdown` 為 deprecated alias）一次呼叫在**伺服器端**匯出整批，取代「per-email `get_email(format='text')` + client-side 逐封轉錄」——大批量（實測 63 封）從數十次 IPC + 轉錄降為兩次呼叫。封數少時理由也成立（#718）：內文由伺服器逐字寫出，不經模型重打；同一個 archive 的檔案格式與 `direction` 判定一致；一次呼叫取代一次 `get_email` 加一次完整轉錄。
 
 工具寫出的 frozen frontmatter **6 個核心欄位的名稱與順序** 與本 SOP simple template 相同（`message_id`/`thread_key`/`in_reply_to`/`date`/`sender`/`direction`），body header 為 `Subject/From/To/Cc(有才印)/Date`（simple template 的 superset）。但**不是逐位元相同**，有三處工具側的 superset 行為，Step 5.1 fallback 已依 Fix 3 對齊（見下方 frontmatter 欄位說明），避免同一 thread 因寫入路徑不同而 frontmatter 漂移：
 - `thread_key`：工具的 `stripReplyPrefixes` 去除**超集**前綴（多 `回覆:`/`回复:`，且**全 case-insensitive**），比 SOP 舊 thread_key 規則廣。
@@ -1477,13 +1482,13 @@ batch_export_emails_markdown(
 
 > **為什麼不能由 mailbox 推導（歷史教訓，mail#316）**：Gmail 寄出信存於 `[Gmail]/全部郵件`——All Mail 是**雙向超集**，mailbox 名稱結構上不攜帶 direction 資訊。舊版 SOP 的「依 mailbox 拆兩批」在 All-Mail 來源的 corpus 上把自寄信全標 `received`（實測 5 封 thread 3 封誤標、且為 frozen frontmatter 持久化）。**任何**「從信所在 mailbox 導 direction」的做法（含 per-email fallback）都同樣錯——正確依據只有 sender identity。
 
-> **`direction_inferred: true` 消費規則（fail-open 揭露）**：own-addresses 聯集為空（如全 EWS 帳號——地址不在本機 mapping）時，工具整批回退到舊 mailbox-label 行為，並在**每個** written manifest item 標 `direction_inferred: true`（negative-only：identity 判定成功的 item **無**此欄位）。SOP 消費：偵測到任一 item 帶此欄位 → 在 **Step 7 報告揭露**「該批 direction 為 mailbox-label 推測、非 sender-identity 判定」；混合向 corpus 且出現此欄位時，direction 不可信，逐封改走 Step 5.1（以下方 sender-identity 規則 client-side 判定）。
+> **`direction_inferred: true` 消費規則（fail-open 揭露）**：own-addresses 聯集為空（如全 EWS 帳號——地址不在本機 mapping）時，工具整批回退到舊 mailbox-label 行為，並在**每個** written manifest item 標 `direction_inferred: true`（negative-only：identity 判定成功的 item **無**此欄位）。SOP 消費：偵測到任一 item 帶此欄位 → 在 **Step 7 報告揭露**「該批 direction 為 mailbox-label 推測、非 sender-identity 判定」；混合向 corpus 且出現此欄位時，direction 不可信，逐封以 Step 5.1 的 sender-identity 規則在 client 端重判；檔案已由批次寫出，所以只改該檔 frontmatter 的 `direction` 一行（就地改，不重打整檔），不重抓內文、不另寫一份（#718）。
 
 > **版本邊界**：binary **< v2.26.0** 無 per-email 判定（`mailbox` 參數 substring 標整批、manifest 無 `direction_inferred` 鍵）→ 必須沿用舊「依 direction 拆兩批」紀律（見本檔 git history 的舊版 Step 5.0），或先升級 binary。偵測法：manifest item 全無 `direction_inferred` 且 binary 版本 < 2.26.0。
 
 **草稿排除能力檢查（#580）**：呼叫前確認目前 tool schema 宣告了 `opts.skip_drafts`。宣告了就在**每一次**批次呼叫帶 `skip_drafts: true`（含下方 `skip_partial` 的 re-export 補呼叫）。伺服器對不認得的 `opts` 鍵靜默忽略（#583），舊 binary 或打錯鍵會照樣匯出草稿而不報錯，所以**不可**把新選項傳給未宣告它的工具並假設生效；schema 未宣告或無法確認時，不帶此選項，維持現行的 mailbox 名稱 drop-set（Step 3），並在 Step 7 報告揭露「草稿排除依 mailbox 名稱，不可靠（Gmail 全部郵件內的草稿副本不會被排除）」。manifest 回來後頂層沒有 `drafts_skipped` 鍵也代表選項沒生效（偵測，不是預防，檔案已寫出），同樣在 Step 7 揭露。
 
-**伺服器命名能力檢查（mail#340）**：呼叫前確認目前 tool schema 的 `opts.filename_style` enum 含 `archive-mail`。支援時傳 `opts.filename_style: "archive-mail"`；**不需產生逐 id filename map**。伺服器從 raw subject 保留回覆前綴、連續 dash 與 Unicode，截至 50 graphemes，再去首尾 dash。日期前綴使用與 frontmatter `date` **同一次 Date-header 轉換的結果**，不使用 Step 4.5 的 UTC preview 或本機時區。轉換結果缺少 `YYYY-MM-DD` 形式的前綴時使用 `unknown-date`，保留原始 frontmatter 日期供檢視；沿用既有 parser，不額外驗證其接受的日期。schema 未宣告此能力或無法確認時，走 Step 5.1 per-email fallback，從取得的原始 Date header 推導與 frontmatter 一致的日期；不可把新選項傳給舊工具後假設它有生效。`opts.filenames` 只留給特殊自訂檔名需求，仍優先於 `filename_template`，兩者均優先於樣式。
+**伺服器命名能力檢查（mail#340）**：呼叫前確認目前 tool schema 的 `opts.filename_style` enum 含 `archive-mail`。支援時傳 `opts.filename_style: "archive-mail"`；**不需產生逐 id filename map**。伺服器從 raw subject 保留回覆前綴、連續 dash 與 Unicode，截至 50 graphemes，再去首尾 dash。日期前綴使用與 frontmatter `date` **同一次 Date-header 轉換的結果**，不使用 Step 4.5 的 UTC preview 或本機時區。轉換結果缺少 `YYYY-MM-DD` 形式的前綴時使用 `unknown-date`，保留原始 frontmatter 日期供檢視；沿用既有 parser，不額外驗證其接受的日期。schema 未宣告此能力或無法確認時，視同 batch 整批失敗，走 Step 5.1 per-email fallback，從取得的原始 Date header 推導與 frontmatter 一致的日期；不可把新選項傳給舊工具後假設它有生效。`opts.filenames` 只留給特殊自訂檔名需求，仍優先於 `filename_template`，兩者均優先於樣式。
 
 > **最終檔名以 manifest `written_path` 為準（關鍵）**：所有 filename 分支皆以 output_dir 既存 `.md` 建立不分大小寫的碰撞集合，再套 `uniquify()`，跨批撞名也會加 `-N`。**批次匯出不在 client 計算後綴**；Step 5.5 的 stem 與 Step 6 index 的 `file` 一律取 manifest item 的 `written_path` basename。特殊 `opts.filenames` override 也只是請求名，不能當作實際路徑。
 
@@ -1500,7 +1505,7 @@ batch_export_emails_markdown(
 - `status: "skipped"`（dedup 命中）item 通常**無新** `written_path`。
 - `direction_inferred: true`（binary v2.26.0+，mail#316）為**條件性**欄位：只在 fail-open 回退時出現於 written item（見上方消費規則）；缺席 = sender-identity 判定成功（或 binary 過舊，鍵不存在——以版本邊界區分）。
 - manifest **不帶** `date`／`subject`／`thread_key`。故 Step 6 index / Step 8.5 Phase 0 若要這些欄位：`date`／`thread_key` 取自**寫出的 md frontmatter**（工具已寫入這兩個 frozen 欄位）；`subject` **不在** frontmatter（只在 body `Subject:` 行）→ 取自 **Step 4.5 preview** 的 `id→subject`（乾淨，非 body-line heuristic）。manifest 只提供「哪個 id → 哪個 message_id → 哪個 written_path」的骨架。
-  > **`id→subject` preview slice 必須保留到 Step 8.5 Phase 0**：這份 Step 4.5 preview 狀態須保留至 Phase 0（4.5→8.5），即使批次命名已交由伺服器處理。若 agent 未保留、Phase 0 取不到某 id 的乾淨 subject → **fallback 讀該 md 的 body `Subject:` 行**（即 Phase 1 的 heuristic），而非寫空 subject。
+  > **`id→subject` preview slice 必須保留到 Step 8.5 Phase 0**：這份 Step 4.5 preview 狀態須保留至 Phase 0（4.5→8.5），即使批次命名已交由伺服器處理。Step 4.5 略過預覽時（例如待歸檔 1 到 4 封），同一份 `id→subject` 直接取自 Step 4 待歸檔清單的搜尋列，一樣保留到 Phase 0。若 agent 未保留、Phase 0 取不到某 id 的乾淨 subject → **fallback 讀該 md 的 body `Subject:` 行**（即 Phase 1 的 heuristic），而非寫空 subject。
 - **Step 8.5 本次由 plugins#110 改為兩 phase**：Phase 0 消費本 run manifest 做機械化 reconciliation（乾淨、零 body-heuristic），Phase 1 仍全量重掃 `${output_dir}` frontmatter 收斂歷史孤兒——manifest 消費是**本次已落地**的能力。
 
 - **partial-`.emlx` 訊號（binary v2.23.0+，mail#283 — mail#274 的 bulk 路徑閉環）**：body 尚未從伺服器下載的信（Mail 存成 `<rowid>.partial.emlx`）過去會被**靜默寫成 header-only md**。v2.23.0+ 的 manifest 帶負向訊號：item `body_downloaded: false`（僅 false 或缺席，絕不 true）+ 頂層 `body_not_downloaded` 計數（O(1) 檢查）。**SOP 消費規則**：
@@ -1514,7 +1519,7 @@ batch_export_emails_markdown(
 
 #### Step 5.1: Per-email fallback（原 Step 5 邏輯）
 
-以下為 fallback 路徑（< 5 封 / enriched template / batch 失敗）。對每封新郵件，建立 Markdown 檔案。
+以下為 fallback 路徑，只用於 Step 5.0 列出的三種情形（enriched template / batch 整批失敗 / 個別 item `status: "error"`）；封數少不是理由（#718）。對每封新郵件，建立 Markdown 檔案。
 
 > **草稿檢查（#580）**：這條路徑沒有批次的 `skip_drafts`，所以 `get_email` 之前先看該信在 `search_emails`（full 或 summary）列上的 `is_draft`。**只有值恰為 `true` 才不歸檔**，計入「草稿排除」；`false` 照常歸檔。缺席或 `null`（AppleScript fallback 的列一律如此，所以整批失敗時每一列都是）代表逐信判斷不可用：這封信回到 mailbox 名稱 drop-set 的判定，它已經通過 Step 3 的過濾，所以照常歸檔，計入「草稿檢查不可用」。殘留風險：這條路徑上，不在 Drafts 名稱匣內的草稿可能被歸檔（例如 Gmail 全部郵件內的副本），與加入 `is_draft` 之前相同。mailbox 名稱 drop-set（Step 3）仍照常先套，兩者是疊加不是取代。
 
@@ -2309,11 +2314,11 @@ def scan_report(output_dir):
 - `file` = manifest item 的 `written_path` basename（**權威**，非猜檔名）
 - key `message_id` = item 的 `message_id`（**權威**，免重讀 frontmatter；`status:"written"` item 必帶）
 - `date` / `thread_key` = 讀該 `written_path` md 的 **frontmatter**（工具已寫入這兩個 frozen 欄位；乾淨、結構化——與 Phase 1 的 `date` 來源一致，且免依賴 preview 存活）
-- `subject` = **Step 4.5 preview** 的 `id→subject`（frontmatter **無** subject，只有 body `Subject:` 行——preview 是唯一乾淨來源；若 preview slice 未保留 → fallback 讀 body `Subject:` 行，非寫空 subject）
+- `subject` = **Step 4.5 preview** 的 `id→subject`（frontmatter **無** subject，只有 body `Subject:` 行——preview 是唯一乾淨來源，略過預覽時取自 Step 4 待歸檔清單的同一欄；若 preview slice 未保留 → fallback 讀 body `Subject:` 行，非寫空 subject）
 
 → 本 run 的 index entry 機械化、`subject` 儘量零 heuristic（僅 preview 遺失才退回 body-line）。Phase 0 補的 message_id 記入一個 set，Phase 1 掃到同 message_id 直接算 `verified`、不重複處理。
 
-> **「無 manifest」的兩種情形要區分（不可一律靜默降級）**：(a) 本 run **全走 Step 5.1 fallback**（< 5 封 / enriched / 無 batch）→ 本就沒有 manifest，Phase 0 空跑、直接進 Phase 1，**正常**。(b) 本 run **確實跑過 Step 5.0 batch**、卻取不到 manifest → 這違反 Step 5.0「manifest 必須留存」的契約（#107），**必須在摘要標 ⚠「batch ran but manifest lost — reconcile degraded to Phase 1 heuristic」**，不得當成 (a) 靜默吞掉。兩者 index 完整性都由 Phase 1 兜底（batch md 會被當歷史孤兒補齊），差別只在 (b) 的 subject 退回 body-line heuristic 且揭露契約違反。
+> **「無 manifest」的兩種情形要區分（不可一律靜默降級）**：(a) 本 run **全走 Step 5.1 fallback**（enriched / batch 整批失敗）→ 本就沒有 manifest，Phase 0 空跑、直接進 Phase 1，**正常**。(b) 本 run **確實跑過 Step 5.0 batch**、卻取不到 manifest → 這違反 Step 5.0「manifest 必須留存」的契約（#107），**必須在摘要標 ⚠「batch ran but manifest lost — reconcile degraded to Phase 1 heuristic」**，不得當成 (a) 靜默吞掉。兩者 index 完整性都由 Phase 1 兜底（batch md 會被當歷史孤兒補齊），差別只在 (b) 的 subject 退回 body-line heuristic 且揭露契約違反。
 
 
 **日期來源與寫入紀律（mail#364）**：Step 5.1 新歸檔及 Step 6 新 entry 都使用同一 `normalize_archive_timestamp` 保留已驗證的完整 ISO timestamp／原時區，不能把 `to_ymd()` 的 calendar 結果寫回 entry date；Step 6 範例亦使用帶 offset 的 timestamp。Phase 0 複製 frontmatter；Phase 1 也透過 `normalize_archive_timestamp`，避免先被寬鬆 parser 改寫年份；對無法轉為完整 ISO 的歷史 date 保留原值並揭露（包含日期-only 的情形），交本節 audit 做 calendar 判讀。已檢查 renderer 的 `rfc822ToISO8601`：完整 RFC822 會轉 ISO，無法解析則保留原值，可能傳遞既有日期-only；目前沒有找到將完整 RFC822 主動截短為該形狀的寫入碼，歷史產生點仍未證實。

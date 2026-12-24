@@ -930,6 +930,69 @@ class ArchiveSkipDraftsSopTests(unittest.TestCase):
         self.assertNotIn("can archive fewer mails", entry)
 
 
+class ArchiveExportPathSopTests(unittest.TestCase):
+    """#718: the export path has no mail-count threshold; the confirmation gate keeps its own (>= 5)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = DOCUMENT.read_text()
+        cls.batch = between(cls.text, "#### Step 5.0:", "#### Step 5.1:")
+        cls.per_email = between(cls.text, "#### Step 5.1:", "### Step 5.5:")
+
+    def test_the_batch_trigger_starts_at_one_mail(self):
+        trigger = between(self.batch, "**觸發條件", "**為什麼**")
+        self.assertIn("**≥ 1 封**", trigger)
+        self.assertIn("**未**設 `enrichment: summary+todos`", trigger)
+        self.assertNotRegex(trigger.replace("Step 4.5 的 ≥ 5 封", ""), r"5 ?封")
+
+    def test_the_two_thresholds_are_stated_as_two_things(self):
+        self.assertIn("Step 4.5 的 ≥ 5 封只決定要不要先預覽確認，與匯出路徑無關", self.batch)
+        self.assertNotIn("對齊 Step 4.5 confirmation gate 門檻", self.text)
+
+    def test_step_5_1_is_kept_for_exactly_three_cases(self):
+        cases = between(self.batch, "Step 5.1 只保留給三種情形", "**為什麼**")
+        items = re.findall(r"^\d\. .*$", cases, re.M)
+        self.assertEqual(len(items), 3)
+        self.assertIn("enriched template", items[0])
+        self.assertIn("batch 整批失敗", items[1])
+        self.assertIn("`opts.filename_style`", items[1])   # an old schema is this case, not a fourth one
+        self.assertIn('`status: "error"`', items[2])
+        self.assertIn("`draft_status_unknown`", items[2])
+        self.assertIn("以下為 fallback 路徑，只用於 Step 5.0 列出的三種情形", self.per_email)
+
+    def test_no_place_still_sends_a_small_run_to_the_per_email_path(self):
+        for gone in ("< 5 封延遲可接受", "（< 5 封 / enriched", "待歸檔 ≥ 5 封且非 enriched"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, self.text)
+        task = next(line for line in self.text.split("\n") if 'description="Step 5: 主路徑 Step 5.0' in line)
+        self.assertIn("待歸檔 ≥ 1 封且非 enriched", task)
+        # every remaining count of five is the confirmation gate, its skip list, or the report examples
+        allowed = ("Step 4.5", "過濾後的待歸檔清單 **≥ 5 封**", "- 待歸檔清單 < 5 封 且 沒有 false-positive flag",
+                   "新歸檔: 5 封", "`略過: 無`", "實測 5 封")
+        for line in self.text.split("\n"):
+            if re.search(r"(?<![0-9])5 封", line):
+                with self.subTest(line=line[:80]):
+                    self.assertTrue(any(word in line for word in allowed))
+
+    def test_a_doubtful_direction_is_corrected_in_the_file_the_batch_wrote(self):
+        rule = next(line for line in self.batch.split("\n") if "`direction_inferred: true` 消費規則" in line)
+        self.assertNotIn("逐封改走 Step 5.1", rule)
+        self.assertIn("只改該檔 frontmatter 的 `direction` 一行（就地改，不重打整檔）", rule)
+        self.assertIn("不重抓內文、不另寫一份", rule)
+
+    def test_the_subject_source_exists_when_the_preview_was_skipped(self):
+        # a run under five mails usually skips the Step 4.5 preview, so the slice comes from the Step 4 list
+        note = next(line for line in self.batch.split("\n") if "`id→subject` preview slice 必須保留" in line)
+        self.assertIn("略過預覽時", note)
+        self.assertIn("Step 4 待歸檔清單", note)
+
+    def test_the_confirmation_gate_is_unchanged(self):
+        gate = between(self.text, "### Step 4.5:", "### Step 5: ")
+        self.assertIn("如果 Step 4 過濾後的待歸檔清單 **≥ 5 封**(或 ≥ 1 封 destructive op),**不要直接進 Step 5 fetch + write**。先 preview:", gate)
+        self.assertIn("- 待歸檔清單 < 5 封 且 沒有 false-positive flag", gate)
+        self.assertIn("- `archive-mail` 預期會歸檔 ≥ 5 封", (PLUGIN / "rules/confirmation-triggers.md").read_text())
+
+
 class ArchiveThreadOrderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
