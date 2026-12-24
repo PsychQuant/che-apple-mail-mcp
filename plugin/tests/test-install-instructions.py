@@ -303,6 +303,47 @@ class InstallInstructionsTests(unittest.TestCase):
         with self.assertRaises(check.Invalid):
             self.resolve(README+'\nUse `/plugin install removed@external`.\n')
 
+    PROSE = [
+        "- The plugin command finds both installs of Claude Code{0} settings, and the plugin{0} wrapper names an install whose binary{0} grant is missing.",
+        "Claude Code{0} plugin list shows it; to install the plugin again is not needed.",
+        "Claude Desktop reads its own copy, the plugin reads{0} another, and an install of either works.",
+        "The `claude` program loads the plugin that{0} in its marketplace, so add nothing by hand.",
+    ]
+
+    def test_prose_does_not_depend_on_the_number_of_apostrophes(self):
+        # #827: one apostrophe more or less turned a sentence into an installation instruction.
+        for sentence in self.PROSE:
+            for mark in ["", "'s", "'s'", "\"", "''"]:
+                line = sentence.format(mark)
+                for text in [line, line + " Don't.", line + " It isn't what you'd do.", line + chr(92) + "\nand more"]:
+                    with self.subTest(text=text):
+                        self.assertEqual(self.resolve(README + "\n" + text + "\n"), ['mail@external via other/aggregator'])
+
+    def test_unfenced_commands_are_refused_whatever_quotes_stand_around_them(self):
+        commands = ['claude plugin install removed@external', '/plugin install removed@external',
+                    'claude plugin marketplace add other/removed', '/plugin marketplace add other/removed',
+                    'claude --debug plugin install removed@external', 'claude plugin --scope local install removed@external',
+                    'claude plugin -- install removed@external', 'claude plugin marketplace --debug add other/removed',
+                    'claude plugin >/dev/null install removed@external', 'claude 2> /dev/null plugin install removed@external',
+                    'env claude plugin install removed@external', '/usr/local/bin/claude plugin install removed@external',
+                    'Claude plugin install removed@external', 'claude "plugin" \'install\' removed@external',
+                    'clau"de" plu"gin" in"stall" removed@external', 'sh -c "claude plugin install removed@external"',
+                    'cd x && claude plugin install removed@external', '(claude plugin install removed@external)',
+                    'claude -p x; claude plugin install removed@external']
+        for command in commands:
+            for text in [command, '    ' + command, '- ' + command, '> $ ' + command, "Don't forget: `" + command + "`.",
+                         "It's Claude's way; it isn't `npm`, it's `" + command + "`", command.replace(' ', ' ' + chr(92) + '\n', 1)]:
+                with self.subTest(text=text), self.assertRaises(check.Invalid):
+                    self.resolve(README + '\n' + text + '\n')
+
+    def test_the_prose_scan_is_linear(self):
+        import time
+        for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000]:
+            with self.subTest(text=text[:12]):
+                started = time.monotonic()
+                check.prose_has_install(text)
+                self.assertLess(time.monotonic() - started, 2)
+
     def test_shell_operator_wrappers_do_not_hide_in_valid_subset(self):
         for command in ['(claude plugin install removed@external)',
                         '("claude" "plugin" install removed@external)',

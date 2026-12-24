@@ -15,6 +15,7 @@ import time
 MAX_BYTES = 1_048_576
 MAX_LINE_BYTES = 65_536
 NAME = re.compile(r'[A-Za-z0-9_.-]+\Z')
+FENCE = re.compile(r'\s{0,3}(`{3,}|~{3,})([\w-]*)\s*')
 REPO = re.compile(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\Z')
 
 class Invalid(Exception):
@@ -114,6 +115,57 @@ def looks_like_install(line, depth=0):
     return any(re.search(r'(?<![\w-])/?plugin\s+(?:install|marketplace\s+add)\b', word) for word in words)
 
 
+def prose_has_install(line):
+    """Whether a line outside a code fence holds an installation command (#827).
+
+    A line outside a fence is Markdown, not shell: an apostrophe in it is usually punctuation. Lexing it as
+    shell made the answer depend on how many apostrophes it had. Here quote characters and backticks are
+    dropped, never paired, and the command words must follow each other the way a command writes them:
+    the CLI word, `plugin`, then `install` or `marketplace add`, with only options (each with at most one
+    value) or redirections between them. The same words spread over a sentence are prose.
+    """
+    if re.search(r"\$['\"]", line) and re.search(r'claude|/plugin|plugin\s+(?:install|marketplace\s+add)', line):
+        raise Invalid('Dollar-quoted installation-looking commands are unsupported')
+    text = re.sub(r'[`\'"]', '', line)
+    text = re.sub(r'(?<!\d)\d*[<>]+&?\s*[^\s<>();&|]*', ' ', text)  # a redirection may stand between any two words
+    text = re.sub(r'([();&|]+)', r' \1 ', text)               # a shell operator ends a command
+    words = [word.lstrip('$') for word in text.casefold().split()]
+    # What may come next once a CLI word was seen; `value` is the one word an option may take.
+    expected, value = None, False
+    for word in words:
+        if is_literal_cli(word):
+            expected, value = ('install', 'marketplace') if word == '/plugin' else ('plugin',), False
+        elif expected is None:
+            continue
+        elif word in expected:
+            if word in ('install', 'add'):
+                return True
+            expected = ('install', 'marketplace') if word == 'plugin' else ('add', 'install')
+            value = False
+        elif re.fullmatch(r'--?\w[^\s]*|--', word):
+            value = word != '--' and '=' not in word
+        elif value:
+            value = False
+        else:
+            expected = None
+    return False
+
+
+def lines_outside_fences(lines):
+    """For each line, whether it is Markdown text: not a fence marker and not inside a fence."""
+    fence, outside = None, []
+    for line in lines:
+        mark = FENCE.fullmatch(line)
+        outside.append(fence is None and not mark)
+        if mark:
+            token, language = mark.groups()
+            if fence is None:
+                fence = token
+            elif token[0] == fence[0] and len(token) >= len(fence) and not language:
+                fence = None
+    return outside
+
+
 def commands(readme):
     if len(readme.encode('utf-8')) > MAX_BYTES:
         raise Invalid('README exceeds 1 MiB')
@@ -125,8 +177,11 @@ def commands(readme):
         raise Invalid('README line exceeds 64 KiB inspection limit')
     # Detect unsupported shell continuation as a logical line, but never
     # accept the joined text as executable syntax (quotes may change meaning).
-    pending, continued = '', False
-    for line in lines:
+    outside = lines_outside_fences(lines)
+    pending, continued, inspect = '', False, looks_like_install
+    for line, prose in zip(lines, outside):
+        if not continued:
+            inspect = prose_has_install if prose else looks_like_install
         pending += line
         if len(pending.encode('utf-8')) > MAX_LINE_BYTES:
             raise Invalid('README continued line exceeds 64 KiB inspection limit')
@@ -134,16 +189,16 @@ def commands(readme):
             pending = pending[:-1]
             continued = True
             continue
-        if continued and looks_like_install(pending):
+        if continued and inspect(pending):
             raise Invalid('unsupported continued installation command; use a single line')
         pending, continued = '', False
-    if continued and looks_like_install(pending):
+    if continued and inspect(pending):
         raise Invalid('unfinished installation continuation')
     fence = None
     shell = False
     result = []
     for number, line in enumerate(lines, 1):
-        mark = re.fullmatch(r'\s{0,3}(`{3,}|~{3,})([\w-]*)\s*', line)
+        mark = FENCE.fullmatch(line)
         if mark:
             token, language = mark.groups()
             if fence is None:
@@ -153,7 +208,7 @@ def commands(readme):
                 fence = None
             continue
         if fence is None:
-            if looks_like_install(line):
+            if prose_has_install(line):
                 raise Invalid(f'README:{number}: installation instruction outside a supported fence')
             continue
         line = re.sub(r'^\s*\$\s+', '', line).strip()
