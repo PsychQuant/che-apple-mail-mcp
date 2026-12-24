@@ -115,9 +115,11 @@ shorter name: `/private/etc/hosts` is refused as a file under `/etc/`, a file in
 as `/tmp/report.pdf` is. The entry does refuse a path that still leads through
 the directory after resolution, such as `/.nofollow/private/tmp/report.pdf`.
 
-`create_draft` with `transport: "imap"` is stricter. It also compares the path as
-the caller wrote it, so it refuses every path under `/private/`, and it follows
-no links, so it refuses a path in `/tmp/` too.
+`create_draft` with `transport: "imap"`, and its opt-in direct write to Mail's
+local store, are stricter. They also compare the path as the caller wrote it, so they refuse every path under `/private/`, and they
+follow no links, so they refuse a path in `/tmp/` too. A plain-text draft that the
+direct write refuses this way goes on through Mail's editor, under the rules
+above; a Markdown, HTML or reply draft fails instead.
 
 This list is conservative — it catches the obvious sensitive directories
 without breaking common attachment workflows from `~/Documents/`,
