@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute the shipped SOP recipes, rather than a second implementation."""
 import copy
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import importlib.util
 import itertools
 import json
@@ -1387,6 +1387,33 @@ class ArchiveWatermarkTests(unittest.TestCase):
         self.assertFalse(self.after("2026-01-01", "2026-01-01"))     # date-only mail = start of that day = boundary
         self.assertTrue(self.after("2026-01-01T00:00:01", "2026-01-01"))   # naive MAIL date: read in the boundary's zone
         self.assertFalse(self.after("2025-12-31T23:59:59", "2026-01-01"))
+
+    def test_an_unknown_offset_mail_time_compares_as_its_z_twin(self):
+        # #686: RFC 5322 -0000 / RFC 3339 -00:00 state the clock in UTC; only the sender's local offset is unknown.
+        # (mail clock in UTC, boundary with an offset): UTC+8 midnight is 2025-12-31T16:00Z, UTC-5 is 2026-01-01T05:00Z
+        for boundary, after, on, before in (
+                ("2026-01-01T00:00:00+08:00", "31 Dec 2025 16:00:01", "31 Dec 2025 16:00:00", "31 Dec 2025 15:59:59"),
+                ("2026-01-01T00:00:00-05:00", "1 Jan 2026 05:00:01", "1 Jan 2026 05:00:00", "1 Jan 2026 04:59:59")):
+            for clock, expected in ((after, True), (on, False), (before, False)):
+                iso = datetime.strptime(clock, "%d %b %Y %H:%M:%S").isoformat()
+                self.assertIs(self.after(iso + "Z", boundary), expected)     # the twin the values below must match
+                for value in (clock + " -0000", clock + " -00:00", clock + " GMT-0000", clock + " -0000 (UTC)",
+                              iso + "-00:00", iso + "-0000", iso + " -00:00"):
+                    with self.subTest(boundary=boundary, value=value):
+                        self.assertIs(self.after(value, boundary), expected)
+
+    def test_an_unknown_offset_is_still_not_an_instant_for_the_writer_or_the_boundary(self):
+        # #686 changes only the comparison: the writer keeps the Date as written, and a boundary with -00:00 is refused
+        for value in ("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00-00:00"):
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value).tzinfo)
+                self.assertIsNone(self.dates["normalize_archive_timestamp"](value))
+                with self.assertRaises(ValueError):
+                    self.dates["watermark_instant"](value, self.utc8)
+
+    def test_the_sop_says_how_an_unknown_offset_mail_time_is_read(self):
+        step = sop_section("#### Step 4.1:")
+        self.assertIn("`-0000`／`-00:00` 的信件時間當作 UTC 比較", step)
 
     def test_config_scalars_with_quotes_or_a_comment_are_accepted(self):
         for text in ('"2026-01-01"', "'2026-01-01'", "2026-01-01 # note", ' "2026-01-01T00:00:00+08:00" # x'):

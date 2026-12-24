@@ -1347,7 +1347,7 @@ def is_new(email):
 new_emails = [e for e in refined if is_new(e)]   # `refined` from Step 4.0 (#509); unrefined configs: refined == fetched
 ```
 
-**`last_archived` 界線（#600）**：`DEDUP_STRATEGY` 是 `last_archived` 或 `both` 且 `LAST_ARCHIVED` 非空時，界線時刻已在 **Step 1.6** 算好（日期 recipe 的 `watermark_instant(LAST_ARCHIVED)`，見該步的界線檢查；Step 3 也把同一個字串傳給 `date_from`，伺服器讀不懂時會靜默不加界線，所以不能等到這裡才驗證）：只有日期的值讀成**本機時區**當天的 00:00（與伺服器對 date-only `date_from` 的規則相同），`Z` 或帶 offset 的值讀成該時刻。**帶時間但沒有時區的值（`2026-06-30T10:00:00`）不接受**：伺服器的 `parseDate` 只認帶時區的 ISO8601 與 `yyyy-MM-dd`，會把它丟掉，Step 3 就會完全沒有界線地搜尋；讀不出來或缺時區時**停止並點名 `last_archived`**（Step 1.6 的那行錯誤），訊息告訴使用者補上 `Z`／offset，或改成只有日期，不略過這道閘（這個策略沒有 index，略過會把已歸檔的信再歸檔一次）。每封信用 `is_after_watermark(date_received 或 date, 界線)` 比時刻，**不可**對字串用 `<=`（`2025-12-31T17:30:00Z` 對 `2026-01-01T00:00:00+08:00` 字串上較小、時間上其實較晚，舊寫法會靜默漏信）。`search_emails` 的預設 `full` projection 只有 `date_received`，沒有 `date`（`summary` 才有），所以兩個欄位都要讀。信件日期讀不出來的當作較晚、保留：`both` 下 index 的 Message-ID 閘仍會擋住已歸檔的信，**`last_archived` 沒有 index，這種信每次執行都會重抓**（Step 5 的 collision guard 寫出 `-N` 重複檔），這是已知代價，Step 7 要列出讀不出日期而被保留的信數。
+**`last_archived` 界線（#600）**：`DEDUP_STRATEGY` 是 `last_archived` 或 `both` 且 `LAST_ARCHIVED` 非空時，界線時刻已在 **Step 1.6** 算好（日期 recipe 的 `watermark_instant(LAST_ARCHIVED)`，見該步的界線檢查；Step 3 也把同一個字串傳給 `date_from`，伺服器讀不懂時會靜默不加界線，所以不能等到這裡才驗證）：只有日期的值讀成**本機時區**當天的 00:00（與伺服器對 date-only `date_from` 的規則相同），`Z` 或帶 offset 的值讀成該時刻。**帶時間但沒有時區的值（`2026-06-30T10:00:00`）不接受**：伺服器的 `parseDate` 只認帶時區的 ISO8601 與 `yyyy-MM-dd`，會把它丟掉，Step 3 就會完全沒有界線地搜尋；讀不出來或缺時區時**停止並點名 `last_archived`**（Step 1.6 的那行錯誤），訊息告訴使用者補上 `Z`／offset，或改成只有日期，不略過這道閘（這個策略沒有 index，略過會把已歸檔的信再歸檔一次）。每封信用 `is_after_watermark(date_received 或 date, 界線)` 比時刻，**不可**對字串用 `<=`（`2025-12-31T17:30:00Z` 對 `2026-01-01T00:00:00+08:00` 字串上較小、時間上其實較晚，舊寫法會靜默漏信）。`search_emails` 的預設 `full` projection 只有 `date_received`，沒有 `date`（`summary` 才有），所以兩個欄位都要讀。`-0000`／`-00:00` 的信件時間當作 UTC 比較，與寫成 `Z` 相同（RFC 5322：時刻是 UTC，未知的只是寄件人當地的 offset，#686）；只有日期或沒寫時區的，以界線的時區讀。信件日期讀不出來的當作較晚、保留：`both` 下 index 的 Message-ID 閘仍會擋住已歸檔的信，**`last_archived` 沒有 index，這種信每次執行都會重抓**（Step 5 的 collision guard 寫出 `-N` 重複檔），這是已知代價，Step 7 要列出讀不出日期而被保留的信數。
 
 `INDEX_FILE` 不存在，或存在但沒有 `emails` key，都是新 index（`emails` 為 `{}`），不是錯誤；以前這個情形在這裡是 `KeyError`（#531）。`emails` 不是 object 則 Step 2 已經停止，這裡不會看到。
 
@@ -2437,7 +2437,7 @@ def _numeric_offset(zone):
     return -delta if sign == "-" else delta
 
 
-def _parse_iso(match):
+def _parse_iso(match, unknown_offset):
     if match is None:
         return None
     fields = match.groupdict()
@@ -2450,27 +2450,31 @@ def _parse_iso(match):
             return None
         tz = None
         zone = fields["zone"]
-        if zone and not _is_unknown_offset(zone):
+        if zone and _is_unknown_offset(zone):
+            tz = unknown_offset
+        elif zone:
             delta = (timedelta(0) if zone.upper() in _NAMED_ZONES
                      else _numeric_offset(zone))
             if delta is None:
                 return None
             tz = timezone(delta)
-        elif zone and _numeric_offset(zone) is None:
-            return None
         microsecond = int((fields["fraction"] or "")[:6].ljust(6, "0") or 0)
         return datetime(day.year, day.month, day.day, hour, minute, second, microsecond, tzinfo=tz)
     except (ValueError, OverflowError):
         return None
 
 
-def parse_archive_date(value):
-    """Parse explicit ISO, RFC-style or asctime forms without dropping tokens."""
+def parse_archive_date(value, unknown_offset=None):
+    """Parse explicit ISO, RFC-style or asctime forms without dropping tokens.
+
+    A -0000 / -00:00 time gets the tzinfo `unknown_offset`: None (the default) leaves it naive, so it never becomes
+    a full timestamp; a caller that needs the instant passes timezone.utc, because such a clock is UTC (#686)."""
     if not isinstance(value, str) or not value.strip():
         return None
     value = value.strip().strip("\ufeff").strip()
     if re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-        return _parse_iso(_ISO.fullmatch(value))  # ISO-looking but invalid text is malformed, never "unfamiliar"
+        # ISO-looking but invalid text is malformed, never "unfamiliar"
+        return _parse_iso(_ISO.fullmatch(value), unknown_offset)
     value = _without_date_comments(value)
     if value is None:
         return None
@@ -2485,7 +2489,9 @@ def parse_archive_date(value):
             return day
         zone = fields.get("zone")
         tz = None
-        if zone and not _is_unknown_offset(zone):  # RFC -0000 / -00:00 mean unknown local offset.
+        if zone and _is_unknown_offset(zone):  # RFC -0000 / -00:00 mean unknown local offset.
+            tz = unknown_offset
+        elif zone:
             delta = (timedelta(hours=_NAMED_ZONES[zone.upper()]) if zone.upper() in _NAMED_ZONES
                      else _numeric_offset(zone))
             if delta is None:
@@ -2686,8 +2692,10 @@ def watermark_instant(text, local_tz=None):
 def is_after_watermark(email_date, watermark):
     """True when the mail is later than the boundary instant. A mail date that cannot be read counts as after
     (kept), never as already archived. Under `last_archived` there is no index, so such a mail is archived again
-    on every run (Step 5's collision guard then writes a `-N` duplicate); under `both` the index still stops it."""
-    parsed = parse_archive_date(email_date)
+    on every run (Step 5's collision guard then writes a `-N` duplicate); under `both` the index still stops it.
+    A -0000 / -00:00 time is compared as the same clock written with Z (#686); a date-only or zone-less one is read
+    in the boundary's zone."""
+    parsed = parse_archive_date(email_date, unknown_offset=timezone.utc)
     if parsed is None:
         return True
     if not isinstance(parsed, datetime):
