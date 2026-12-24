@@ -92,7 +92,7 @@ After resolution, paths under any of the following directories are rejected:
 - `~/Library/Cookies/`
 - `~/Library/Application Support/Google/Chrome/`
 - `~/Library/Application Support/Safari/`
-- `/etc/`, `/var/`, `/private/`
+- `/etc/`, `/var/`, and `/private/` (which matches less than it seems to; see below)
 
 Two tests apply to the resolved path (#671). The first compares it with each
 root as text. The second compares by file identity: the device and inode of
@@ -105,6 +105,19 @@ that does not exist is skipped. A deny-listed directory that exists but cannot
 be examined (for example, a permission error on one of its parents) therefore
 makes every attachment fail, with a message that names the directory and the
 system's reason; this is deliberate (an error never means allowed).
+
+The `/private/` entry does not match the ordinary paths in that directory
+([#710](https://github.com/PsychQuant/che-apple-mail-mcp/issues/710)). On macOS
+`/etc`, `/var` and `/tmp` are links into `/private`, and resolution (layer 2)
+strips the leading `/private` from a path there, so the path is judged by its
+shorter name: `/private/etc/hosts` is refused as a file under `/etc/`, a file in
+`/private/var/` as one under `/var/`, and `/private/tmp/report.pdf` is accepted,
+as `/tmp/report.pdf` is. The entry does refuse a path that still leads through
+the directory after resolution, such as `/.nofollow/private/tmp/report.pdf`.
+
+`create_draft` with `transport: "imap"` is stricter. It also compares the path as
+the caller wrote it, so it refuses every path under `/private/`, and it follows
+no links, so it refuses a path in `/tmp/` too.
 
 This list is conservative — it catches the obvious sensitive directories
 without breaking common attachment workflows from `~/Documents/`,
