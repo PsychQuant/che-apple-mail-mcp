@@ -220,8 +220,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
   is now `displayNameControlCharacter` (#476).
-- The direct write's recipient read-back now runs as the last statement before
-  `COMMIT`, after every other write of the transaction; it fails the write when a
+- The direct write's recipient read-back now runs after every other write of the
+  transaction, as the last step before `COMMIT`; it fails the write when a
   `type` or `position` is not an integer (`NULL` included), or when the address
   row a recipient points at no longer holds the requested address and name
   (#831). `DraftStoreWriter.Draft` orders its recipients To first, then Cc,
