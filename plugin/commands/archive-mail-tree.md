@@ -36,7 +36,7 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 
 以 helper plan 產生 plan.json。兩個互不為祖先的目標都認領時，planner 留在共同祖先 intake。
 
-預覽必須逐項列出信件、發現來源、capture root、最後目的地與判斷理由。跨支線歧義留共同祖先 intake，無匹配留 root intake。列出每個目標各收幾封、留在 intake 的信、被略過的目標與扣住的封數。
+預覽必須逐項列出信件、發現來源、capture root、最後目的地與判斷理由。跨支線歧義留共同祖先 intake，無匹配留 root intake。列出每個目標各收幾封、留在 intake 的信、被略過的目標（附原因）與扣住的封數。
 
 整棵樹只預覽一次，門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次。零參數執行的授權涵蓋整棵樹；帶 filter 的執行若會寫進其他 workspace，先前只批准單一 workspace 的動作不能當成額外子樹寫入授權。沒有新信則報告既有位置／去重結果後結束，不呼叫 execute。
 

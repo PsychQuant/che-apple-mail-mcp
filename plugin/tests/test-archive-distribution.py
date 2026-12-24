@@ -377,6 +377,7 @@ d.execute(sys.argv[2],json.load(open(sys.argv[3])),json.load(open(sys.argv[4])))
             {'message_id':'<held@example.invalid>','matched_target_ids':['broken']}])
 
     def test_skipped_target_does_not_stop_the_others(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target unchanged
         plan = self.skipping_plan()
         result = execute(self.registry, plan, self.manifest)
         self.assertEqual(result['phase'], 'complete')
@@ -389,6 +390,7 @@ d.execute(sys.argv[2],json.load(open(sys.argv[3])),json.load(open(sys.argv[4])))
         self.assertEqual(resume(self.registry, result['job_id'])['phase'], 'complete')
 
     def test_changed_set_of_skipped_targets_is_a_stale_plan(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target repaired after planning
         plan = self.skipping_plan()
         (self.base/'broken/index.json').write_text('{"version":"1.0","emails":{}}')
         with self.assertRaisesRegex(RegistryError, 'stale plan'):

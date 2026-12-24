@@ -72,6 +72,7 @@ class ArchiveRegistryTests(unittest.TestCase):
         self.assertEqual(result['execution_status'], 'planning_only')
 
     def test_ambiguity_no_match_and_ancestor_chain(self):
+        # spectra-scenario: archive-mail-tree-scope / Two sibling targets select the same message
         registry = Registry.load(self.registry_path)
         result = registry.plan(registry.snapshot('root'), [
             self.candidate('<one@example.invalid>', ['a', 'b']),
@@ -218,6 +219,7 @@ class ArchiveRegistryTests(unittest.TestCase):
                 self.assertEqual(set(snapshot['history']), {'<b@example.invalid>'})
 
     def test_root_and_configuration_files_are_never_skipped(self):
+        # spectra-scenario: archive-mail-tree-scope / The root or a configuration file is unreadable
         registry = Registry.load(self.registry_path)
         (self.base / 'a/config.yaml').unlink()
         with self.assertRaisesRegex(RegistryError, 'config_file'):
@@ -228,6 +230,8 @@ class ArchiveRegistryTests(unittest.TestCase):
             registry.snapshot('root', skip_unreadable=True)
 
     def test_mail_of_a_skipped_target_is_withheld(self):
+        # spectra-scenario: archive-mail-tree-scope / A broken child index
+        # spectra-scenario: archive-mail-tree-scope / A broken child index / planned actions with target A skipped
         self.data['targets'].append({**self.data['targets'][3], 'id': 'leaf2'})
         directory = self.base / 'leaf2'
         directory.mkdir(); (directory / 'output').mkdir()
@@ -300,6 +304,8 @@ class ArchiveRegistryTests(unittest.TestCase):
         return text.split(start, 1)[1].split(end, 1)[0]
 
     def test_zero_arguments_cover_the_tree_and_a_filter_does_not(self):
+        # spectra-scenario: archive-mail-tree-scope / Zero arguments in a child target
+        # spectra-scenario: archive-mail-tree-scope / An explicit filter
         entry = self.section('archive-mail.md', '### Step 1.3:', '### Step 1.4:')
         self.assertRegex(entry, r'`POSITIONAL` 為空[^\n]*整棵登錄樹[^\n]*不另外詢問')
         self.assertRegex(entry, r'`POSITIONAL` 有 filter[^\n]*保留[^\n]*不搜尋其他目標的 config')
@@ -310,12 +316,15 @@ class ArchiveRegistryTests(unittest.TestCase):
         self.assertRegex(scope, r'零參數[^\n]*各目標依自己 config[^\n]*不另外詢問')
 
     def test_ownership_is_decided_by_each_configuration_not_by_the_date_bound(self):
+        # spectra-scenario: archive-mail-tree-scope / One target excludes what another selects
+        # spectra-scenario: archive-mail-tree-scope / Mail older than the date bound of its owner
         rule = self.section('archive-mail-tree.md', '## 2. ', '## 3. ')
         for phrase in ['`filters`', '`subject_keywords`', '`subject_excludes`', '`last_archived` 只決定搜尋範圍',
                        '同名 collaborator', 'withheld', '共同祖先 intake']:
             self.assertIn(phrase, rule)
 
     def test_one_preview_and_a_report_for_each_target(self):
+        # spectra-scenario: archive-mail-tree-scope / Seven messages for three targets
         rule = self.section('archive-mail-tree.md', '## 2. ', '## 3. ')
         self.assertRegex(rule, r'整棵樹只預覽一次[^\n]*門檻')
         report = self.section('archive-mail-tree.md', '## 5. ', '\x00')
