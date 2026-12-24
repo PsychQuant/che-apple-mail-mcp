@@ -369,6 +369,18 @@ class ViewArgumentsTests(unittest.TestCase):
                 got = self.view_arguments(raw)
                 self.assertEqual((got["thread_query"], got["archive_dir"], got["error"]), want)
 
+    def test_the_spec_and_step_1_name_every_error_and_both_values(self) -> None:
+        code = view_args_recipe_code()
+        errors = set(re.findall(r'"([a-z]+(?:-[a-z]+)+)"', code))
+        self.assertEqual(errors, {"unbalanced-quote", "empty-thread-query", "empty-archive-dir", "missing-thread-query"})
+        spec = (VIEW.parents[2] / "openspec/specs/archive-mail-view-arguments/spec.md").read_text(encoding="utf-8")
+        requirement = next(line for line in spec.split("\n") if line.startswith("`plugin/commands/archive-mail-view.md` SHALL"))
+        self.assertIn("`view_arguments` SHALL return these two values as `thread_query` and `archive_dir`", requirement)
+        for name in sorted(errors) + ["thread_query", "archive_dir", "view_arguments"]:
+            with self.subTest(name=name):
+                self.assertIn(f"`{name}`", requirement)
+                self.assertIn(f"`{name}`", self.step_1)
+
     def test_rule_1_quotes_the_split_the_recipe_runs(self) -> None:
         # #703: the prose copy of the call and the recipe cannot drift apart.
         rule = section(self.step_1, "\n1. ", "\n2. ")
