@@ -2887,7 +2887,7 @@ class ConfirmationTierTests(unittest.TestCase):
         row = next(line for line in skill.split("\n") if line.startswith("| **Compose 寄出** |"))
         self.assertIn("🔴 必 confirm", row)
         self.assertIn("redirect_email", rule)
-        self.assertEqual(tools(row) - {"as_draft"}, rule - {"as_draft"})
+        self.assertEqual(tools(row), rule)
 
 
 class ArchiveNoConfirmDocsTests(unittest.TestCase):
