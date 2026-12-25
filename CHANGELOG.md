@@ -220,8 +220,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
   is now `displayNameControlCharacter` (#476).
-- The direct write's recipient read-back now runs as the last statement before
-  `COMMIT`, after every other write of the transaction; it fails the write when a
+- The direct write's recipient read-back now runs after every other write of the
+  transaction, as the last step before `COMMIT`; it fails the write when a
   `type` or `position` is not an integer (`NULL` included), or when the address
   row a recipient points at no longer holds the requested address and name
   (#831). `DraftStoreWriter.Draft` orders its recipients To first, then Cc,
@@ -859,8 +859,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upload, the direct-write path looks at the draft's local read flag; a read that
   failed and a draft row that was gone both came back as "cannot tell", and the
   cause of the failure was dropped. A failed read now writes
-  `DraftStoreWriter: messages.read read failed (<cause>)` to stderr, up to 12
-  lines for one draft (4 looks, then 8 after the re-assert); a row that is gone
+  `DraftStoreWriter: messages.read read failed (<cause>)` to stderr, up to 11
+  lines for one draft (3 looks before one that finds it unread, then 8 after the
+  re-assert; 4 when no look can read the flag); a row that is gone
   still writes nothing. The result is unchanged: either case still counts as not
   able to read the flag.
 - **A failed direct write no longer leaves empty directories behind**
@@ -886,7 +887,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   found a directory this write created and has not yet written into it, the
   cleanup can remove it first. Two related gaps are tracked in
   [#666](https://github.com/PsychQuant/che-apple-mail-mcp/issues/666).
-- **A signed or fullwidth digit pair is no longer decoded as a hex escape**
+- **A signed digit pair is no longer decoded as a hex escape**
   ([#641](https://github.com/PsychQuant/che-apple-mail-mcp/issues/641)). The
   quoted-printable decoders and the percent decoder read the two characters after
   `=` or `%` with `UInt8(_, radix: 16)`, which accepts a leading sign, so `=+5`

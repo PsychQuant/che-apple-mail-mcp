@@ -2218,7 +2218,7 @@ The `projection` values SHALL behave as:
 
 - `full` — the system SHALL return the full truncation envelope `{ results, returned, limit, truncated }` where each element of `results` is a result object (unchanged default behavior).
 - `ids` — the system SHALL return the envelope `{ results, returned, limit, truncated }` where `results` is an array of message rowId **strings** and no other per-row fields. The system SHALL produce this result without performing the per-row recipient subquery used to populate the `to` field. The system SHALL apply the same definitive `limit + 1` truncation semantics as the full path (fetch up to `limit + 1`, return at most `limit`, `truncated = true` when more matched).
-- `summary` — the system SHALL return the envelope `{ results, returned, limit, truncated }` where each element of `results` is a triage object containing exactly the fields `id`, `date`, `sender`, `subject`, and `mailbox` (and no other fields — in particular no `to`/`cc` recipient lists and no duplicate account fields), plus `message_id` only when the caller asks for it ("`search_emails` returns the Message-ID on request"); a call that does not set `include_message_id` gets exactly the fields listed. `date` SHALL be formatted as the same ISO 8601 representation used by the `full` projection's `date_received`. The system SHALL produce this result without performing the per-row recipient subquery. The system SHALL apply the same definitive `limit + 1` truncation semantics as the `full` and `ids` paths.
+- `summary` — the system SHALL return the envelope `{ results, returned, limit, truncated }` where each element of `results` is a triage object containing exactly the fields `id`, `date`, `sender`, `subject`, `mailbox`, and `is_draft` (`true`, `false`, or `null` when the index does not tell; and no other fields — in particular no `to`/`cc` recipient lists and no duplicate account fields), plus `message_id` only when the caller asks for it ("`search_emails` returns the Message-ID on request"); a call that does not set `include_message_id` gets exactly the fields listed. `date` SHALL be formatted as the same ISO 8601 representation used by the `full` projection's `date_received`. The system SHALL produce this result without performing the per-row recipient subquery. The system SHALL apply the same definitive `limit + 1` truncation semantics as the `full` and `ids` paths.
 - `count` — the system SHALL return `{ count }` where `count` is the integer total number of matches, ignoring `limit` (no `LIMIT` clause is applied).
 
 The `dedup` value `logical` SHALL collapse mailbox-duplicate rows — rows sharing the same `(subject, sender address, date_received)` — into a single representative row using `GROUP BY` on those index columns and `MIN(ROWID)`, so that a logical email surfaced in multiple mailboxes (e.g. Gmail `INBOX` / `Archive` / `All Mail`) is returned at most once. The dedup key is the Envelope-Index-available tuple, not the RFC Message-ID; the system SHALL NOT read `.emlx` files to dedup. With `projection: "ids"` or `projection: "summary"` the `truncated` flag SHALL be computed over the deduplicated groups, and each surviving group SHALL be represented by its `MIN(ROWID)` row; with `projection: "count"` the count SHALL be the number of deduplicated groups.
@@ -2239,7 +2239,7 @@ The system SHALL reject invalid combinations with a parameter error: an unrecogn
 #### Scenario: summary projection returns triage fields only
 
 - **WHEN** `search_emails` is called with `projection: "summary"`
-- **THEN** the response is an envelope `{ results, returned, limit, truncated }` whose `results` elements each contain exactly `id`, `date`, `sender`, `subject`, and `mailbox`
+- **THEN** the response is an envelope `{ results, returned, limit, truncated }` whose `results` elements each contain exactly `id`, `date`, `sender`, `subject`, `mailbox`, and `is_draft`
 - **AND** no `to`/`cc` recipient lists or duplicate account fields are present
 - **AND** no per-row recipient subquery is performed to build the result
 
@@ -2291,7 +2291,7 @@ The system SHALL reject invalid combinations with a parameter error: an unrecogn
 
 `search_emails` SHALL accept an optional boolean `include_message_id`, default `false`. A value that is present and not a boolean SHALL be a parameter error. When it is not `true`, the system SHALL read no `.emlx` file to build the result, and each row SHALL be byte-identical to the row the same call returns without the parameter. When it is `true` with projection `full` or `summary`, the system SHALL add a `message_id` key to each row, read from the `.emlx` header block of the row's message and parsed with the function that `get_email`, `get_emails_batch` and the batch export use for their `message_id` (`RFC822Parser.parseHeaders`, key `message-id`). Each row SHALL be in exactly one of three states:
 
-- a non-empty string: the parsed Message-ID value (angle brackets kept). It SHALL equal what `get_email`, `get_emails_batch` and the batch export report for the same message;
+- a non-empty string: the parsed Message-ID value (angle brackets kept). It SHALL equal the `message_id` that `get_email`, `get_emails_batch` and the batch export report for the same message. A `get_email` result that comes from Mail has no `message_id`, so there is nothing to compare with it: that is the case when only a `.partial.emlx` is stored and `get_email` asks Mail for the body it lacks;
 - the empty string: the header block was read and has no `Message-ID` header, or one with an empty value (as those tools report it);
 - the key omitted, in exactly these cases and no others:
   1. there is no readable `.emlx` for the row (the body is not downloaded and there is no partial file, the mailbox keeps none, or the file is missing);
@@ -2311,7 +2311,7 @@ A row SHALL never be dropped, and its other fields SHALL not change, because its
 
 #### Scenario: The value equals the one get_email reports
 
-- **WHEN** `search_emails` is called with `include_message_id: true` for a message whose header block has a folded `Message-ID`, an RFC 2047 encoded one, duplicate `Message-ID` headers, CR-only, LF-only, CRLF or mixed (LF then CRLF) blank lines, a message larger than 256 KiB whose header block ends inside the first 256 KiB, or a value without angle brackets
+- **WHEN** `search_emails` is called with `include_message_id: true` for a message whose header block has a folded `Message-ID`, an RFC 2047 encoded one, duplicate `Message-ID` headers, CR-only, LF-only, CRLF or mixed (LF then CRLF) blank lines, a message larger than 256 KiB whose header block ends inside the first 256 KiB, or a value without angle brackets, and the message's `.emlx` is complete
 - **THEN** the row's `message_id` equals `message_id` from `get_email` for the same message, and equals the batch export's
 
 #### Scenario: A message without the header
