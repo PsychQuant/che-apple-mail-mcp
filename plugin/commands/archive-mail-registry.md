@@ -19,10 +19,10 @@ python3 "<plugin-root>/scripts/archive_registry.py" snapshot --target "target-id
 python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --candidates "/absolute/candidates.json"
 ```
 
-- `list` 顯示全部目標的用途、filter 軸、parent/root、路徑與失效項目。
-- `validate` 檢查完整登錄；失效時為非零 exit 與 JSON error，不當成空登錄。
-- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效即停止；不相關樹的問題仍可由 list 看見。加上 `--skip-unreadable` 時（plan 同），讀不到的非根目標改列在 `skipped_targets`（目標與原因代碼，見〈讀不到的原因〉），其他目標照常；它的 index 還解析得了時，裡面的 Message-ID 列在 snapshot 的 `skipped_history`，不併入 `history`。根目標讀不到，或任何目標的 config 檔讀不到，仍停止。這兩個欄位只在帶旗標時出現，空的也出現。整棵樹的零參數歸檔用這個旗標，帶 filter 的執行不用（#884）。
-- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。帶 `--skip-unreadable` 時，命中被略過的目標、記在它的 index 裡、或目的地是它的信，動作是 `withheld`（附 `skipped_target_ids`），executor 不寫它，manifest 也不得包含它。
+- `list` 顯示全部目標的用途、filter 軸、parent/root、路徑與失效項目。有目標的路徑讀不到時照樣列出全部，那個目標的 `errors` 寫明是哪一個路徑。
+- `validate` 檢查完整登錄；失效時為非零 exit 與 JSON error，不當成空登錄。一個目標讀不到就算失效，所以它不是整棵樹歸檔的關卡（`archive-mail-tree.md`〈階段清單〉）。
+- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效，或有登錄的資料夾不能列出，即停止；不相關樹的問題仍可由 list 看見。加上 `--skip-unreadable` 時（plan 同），讀不到的非根目標改列在 `skipped_targets`（目標與原因代碼，見〈讀不到的原因〉），其他目標照常；它的 index 還解析得了時，裡面的 Message-ID（少了角括號的補上）列在 snapshot 的 `skipped_history`，不併入 `history`。根目標讀不到，或任何目標的 config 檔讀不到，仍停止。這兩個欄位只在帶旗標時出現，空的也出現。整棵樹的零參數歸檔用這個旗標，帶 filter 的執行不用（#884）。
+- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。帶 `--skip-unreadable` 時，命中被略過的目標、記在它的 index 裡、或目的地是它的信，動作是 `withheld`（附 `skipped_target_ids`），executor 不寫它，manifest 也不得包含它；`matched_target_ids` 是空陣列的候選會讓整個 plan 失敗。
 
 候選 JSON 格式：
 
@@ -39,13 +39,19 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 | 代碼 | 意思 | 修法 |
 |---|---|---|
 | `index-missing` | index 檔不在 | 從備份還原。不可補一個空檔：已歸檔的信會再收一次 |
-| `index-unreadable` | index 檔或它的資料夾沒有讀取權限、是資料夾，或連結打不開 | 修正權限或連結 |
+| `index-unreadable` | index 檔或它的資料夾沒有讀取權限、不是一般檔案（例如資料夾），或連結打不開 | 修正權限或連結 |
 | `index-not-json` | 不是 UTF-8 的 JSON、有重複的鍵，或巢狀太深 | 改正語法，或從備份還原 |
 | `index-wrong-shape` | 沒有 `"version": "1.0"`，或 `emails` 不是對照表 | 從備份還原 |
-| `index-bad-entry` | 有紀錄的 Message-ID 或 `file` 不合格式，或含無法編碼的字元 | 找出 `emails` 裡鍵不是 `<…@…>`、或 `file` 不是非空字串的紀錄，改正它 |
-| `index-path-outside` | 有紀錄的 `file` 指到 output_dir 以外 | 找出 `file` 是絕對路徑、含 `..`，或經過往外連結的紀錄，改成原檔名加 `distributed_to` |
+| `index-bad-entry` | 有紀錄的 Message-ID 或 `file` 不合格式、檔名過長，或含無法編碼的字元 | 找出 `emails` 裡鍵不是 `<…@…>`、`file` 不是非空字串、或檔名過長的紀錄，改正它 |
+| `index-path-outside` | 有紀錄的 `file` 指到 output_dir 以外 | 在 index 裡找 `file` 含 `..` 或以 `/` 開頭（絕對路徑）的紀錄；都沒有時，是 `file` 經過了往外的連結。改成原檔名，並加上 `distributed_to`，格式見表後 |
 | `folder-missing` | workspace、output_dir 或 attachment_roots 不在，或不是資料夾 | 還原資料夾，或改正登錄表的路徑 |
-| `folder-unreadable` | 那個資料夾沒有權限讀取，或打不開 | 修正權限 |
+| `folder-unreadable` | 那個資料夾沒有權限讀取，或打不開；`output_dir` 也包含裡面某封信的檔案打不開（例如指向自己的連結） | 修正權限或連結 |
+
+`distributed_to` 是一個物件，跟執行器寫的一樣有三個欄位。人工補上的紀錄沒有 job id，`run_id` 寫 `manual`：
+
+```json
+{"file": "2026-09-14_Topic.md", "distributed_to": {"target_id": "project-a", "file": "2026-09-14_Topic.md", "run_id": "manual"}}
+```
 
 改 index 或登錄表之前先備份並顯示差異，依使用者的授權寫入。
 

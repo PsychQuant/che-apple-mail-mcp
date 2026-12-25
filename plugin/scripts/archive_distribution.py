@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import unicodedata
 
-from archive_registry import Registry, RegistryError, _unique_object, _message_id, read_json
+from archive_registry import Registry, RegistryError, _unique_object, _message_id, look, read_json
 
 CHUNK = 1024 * 1024
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -321,17 +321,21 @@ def _prepare(registry, plan, manifest, job, job_id):
     historical_paths = {path_key(Path(registry.targets[target]['output_dir']) / entry['file'])
                         for target, index in indexes.items() for entry in index['emails'].values()}
 
-    # Attachment paths are free below a workspace, which may hold the folder of a skipped target (#884).
-    folders = [(path_key(registry.targets[key]['output_dir']) + '/', key) for key in [*current['target_ids'], *skipped]]
-    skipped_files = {path_key(path) for key in skipped for path in [
-        registry.targets[key]['config_file'], registry.targets[key]['index_file'],
-        Path(registry.targets[key]['index_file']).with_name('threads.json')]}
+    # Attachment paths are free below a workspace, which may hold the folder of a skipped target. A path belongs to the
+    # closest registered folder around it, and to a readable target when both kinds register that folder (#884).
+    owners, skipped_files = {}, set()
+    for key in [*skipped, *current['target_ids']]:
+        target, index = registry.targets[key], Path(registry.targets[key]['index_file'])
+        folders = [target['output_dir'], *target['attachment_roots'], index.parent if key in skipped else target['workspace']]
+        owners.update({path_key(folder) + '/': key for folder in folders})
+        if key in skipped:
+            skipped_files |= {path_key(path) for path in [target['workspace'], target['config_file'], index, index.with_name('threads.json')]}
 
     def add_file(target, anchor, relative, blob, sha, phase, retain):
         parts(relative)
         absolute = str(Path(_anchor_base(registry, target, anchor)) / relative)
-        inside = [(len(folder), key) for folder, key in folders if path_key(absolute).startswith(folder)]
-        if path_key(absolute) in skipped_files or (inside and max(inside)[1] in skipped):
+        around = [folder for folder in owners if (path_key(absolute) + '/').startswith(folder)]
+        if path_key(absolute) in skipped_files or (around and owners[max(around, key=len)] in skipped):
             raise RegistryError('bundle file would be written into a skipped target')
         if path_key(absolute) in historical_paths:
             raise RegistryError('filename reserved by historical index entry, including tombstones')
@@ -655,11 +659,13 @@ def resume(registry_path, job_id, checkpoint=lambda phase, job: None):
         raise RegistryError('invalid job id')
     registry = Registry.load(registry_path, defer_unreadable=True)  # the journal says whether a target may be unreadable
     roots = [t for t in registry.targets if registry.targets[t]['parent_id'] is None]
-    matches = [(root, Path(registry.targets[root]['index_file']).parent / 'archive-dispatch' / job_id)
-               for root in roots]
-    matches = [(root, path) for root, path in matches if path.is_dir()]
+    places = [(root, Path(registry.targets[root]['index_file']).parent / 'archive-dispatch' / job_id)
+              for root in roots]
+    found = {root: look(path) for root, path in places}
+    matches = [(root, path) for root, path in places if found[root] and stat.S_ISDIR(found[root].st_mode)]
     if len(matches) != 1:
-        raise RegistryError('job missing or ambiguous')
+        unclear = [root for root in roots if found[root] is None]
+        raise RegistryError('job missing or ambiguous' + ('; cannot look below the index folder of: ' + ', '.join(unclear) if unclear else ''))
     root, job = matches[0]
     with tree_lock(registry, root):
         state = state_read(job)

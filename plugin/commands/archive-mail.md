@@ -21,7 +21,7 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_c
 
 - 第一個參數(**v2.12.0+ 可選**):Email 過濾條件(寄件人或收件人包含此字串)
 - 第二個參數(可選):輸出目錄,預設 `communication/emails`
-- `--no-confirm`(可選,#540):等同使用者說「直接做」,略過 Phase 1–3 的確認(Step 1.5 的 mail#334 例外與 Step 4.5 的略過範圍不變,Step 7 報告會揭露)。只認這一次叫用實際打的旗標
+- `--no-confirm`(可選,#540):等同使用者說「直接做」,略過 Phase 1–3 的確認(Step 1.5 的 mail#334 例外與 Step 4.5 的略過範圍不變,Step 7 報告會揭露)。已登錄的目標帶 filter 時,寫進別的目標仍會先問(#884)。只認這一次叫用實際打的旗標
 - 其他以 `--` 開頭的旗標(含智慧破折號打成的 `—no-confirm`)會回 `不認得的旗標` 並停止,不會被當成輸出目錄;引號不成對也會停止
 
 #### 零參數模式
@@ -534,23 +534,27 @@ fi
 python3 "<plugin-root>/scripts/archive_registry.py" match --workspace "/absolute/workspace" --output-dir "/absolute/output"
 ```
 
-`registered: false` 時，零參數而 `FILTERS` 為空就停止；其餘沿用以下既有流程，不建立 registry：
+`registered: false` 時，零參數而 `FILTERS` 為空就停止；其餘沿用以下既有流程，不建立 registry（`MATCH_REASON` 是 helper 回答的 `reason`）：
 
 ```bash
 if [ "${#POSITIONAL[@]}" -eq 0 ] && [ -z "$FILTERS" ]; then
     echo "Error: ${CONFIG_FILE} 沒設定 filters。請補 filters 或傳命令列參數。" >&2
+    # 在這裡停止就看不到 Step 7 的報告,所以下方的提示先印
+    if [ "$MATCH_REASON" = "registry_absent" ] && [ -n "$DISTRIBUTED_ARCHIVES" ]; then
+        echo "這個工作區有相關的歸檔目標,但還沒有登錄表。用 /archive-mail-registry 建立之後,這裡不需要自己的 filters,零參數會收整棵登錄樹。" >&2
+    fi
     exit 1
 fi
 ```
 
-`registered: true` 時確認 registry 的 config_file 與本次選取的 config 相同，將 target_id、範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。範圍只有兩種（#884）：
+`registered: true` 時確認 helper 回答的 `config_file`（解析過連結的路徑）與本次選取的 config 是同一個檔，將 target_id、範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。範圍只有兩種（#884）：
 
 - `POSITIONAL` 為空（零參數，含只給 `--no-confirm`）：範圍是整棵登錄樹，從根目標開始，每個目標用自己的 config；不另外詢問要不要擴大範圍。`NO_CONFIRM` 照常適用，涵蓋整棵樹的那一次預覽。
-- `POSITIONAL` 有 filter：保留這個 filter 的範圍，不搜尋其他目標的 config。
+- `POSITIONAL` 有 filter：保留這個 filter 的範圍，不搜尋其他目標的 config。寫進別的目標之前一律先問，`NO_CONFIRM` 不涵蓋（`archive-mail-tree.md` 第 2 節）。
 
-零參數執行遇到 `reason: registry_absent`，而 config 設了 `distributed_archives` 時，在 Step 7 報告加一行：這個工作區有相關的歸檔目標，但還沒有登錄表，所以這次只收了本目標；用 `/archive-mail-registry` 建立登錄表之後，零參數就會一併收。不另做替代流程。帶 filter 的執行不加這一行：它本來就只收那個 filter。
+零參數執行遇到 `reason: registry_absent`，而 config 設了 `distributed_archives` 時，在 Step 7 報告加一行（在上面就停止的執行改由那一段印出）：這個工作區有相關的歸檔目標，但還沒有登錄表，所以這次只收了本目標；用 `/archive-mail-registry` 建立登錄表之後，零參數就會一併收。不另做替代流程。帶 filter 的執行不加這一行：它本來就只收那個 filter。
 
-helper 非零 exit（例如 registry 壞掉或路徑歸屬衝突）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
+helper 非零 exit（例如 registry 壞掉、路徑歸屬衝突，或有目標的資料夾讀不到、無法判斷是不是這個工作區）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
 
 ### Step 1.4: 跨工作區參與者別名（mail#334）
 
@@ -1450,6 +1454,8 @@ False-positive flagging 規則見 `rules/false-positive-detection.md`:
   相同，不多不少：不放寬也不收緊「直接做」對 ⚠⚠ thread 的處理，Step 1.5 的 mail#334 例外照舊。來源同樣須符合
   Provenance 第 2 類（只能是這一次叫用的 `ARGS_RAW`，見 Step 1）；用上時 Step 7 報告會揭露
 - 使用者已明確採用 `.claude/.mail/config.yaml` 的 `confirmation: skip`（`.md` 為 legacy fallback）。僅存在於 workspace 不足以授權；須符合 Provenance 第 3 類。一次收整棵登錄樹時，每個會被寫入的目標都要有它才算（#884，`archive-mail-tree.md` 第 2 節）
+
+上面的略過條件不涵蓋一種寫入：已登錄的目標帶 filter 時，寫進目前目標以外的目的地一律先問（#884，`archive-mail-tree.md` 第 2 節）。
 
 詳見 `skills/bulk-operation-preview/SKILL.md` 和 `rules/confirmation-triggers.md`。
 

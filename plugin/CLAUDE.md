@@ -28,7 +28,7 @@ Apple Mail MCP server for macOS,加上 Foresay-derived confirmation protocol + I
 ### Commands
 - `/archive-mail` — 歸檔指定聯絡人的郵件到 Markdown(v2.7.0+ 加入 confirmation phases、v2.8.0+ 用 `.claude/.mail/` namespace)
 - `/archive-mail-registry` — 全域目標清單／檢查／歷史快照／分派規劃及復原
-- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後按各目標 config 的認領結果分派；已登錄目標的零參數 `/archive-mail` 也走這條，涵蓋整棵樹（#884）
+- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後分派：不帶 filter 是整棵樹的執行，按各目標 config 的認領結果分派；帶 filter 按已確認的目的地分派。已登錄目標的零參數 `/archive-mail` 也走這條，涵蓋整棵樹（#884）
 - `/archive-mail-view` — 從 `threads.json` 生成 thread 聚合視圖
 - `/archive-mail-rebuild-threads` — 從 per-email md 重建 thread index
 - `/archive-mail-migrate`(v2.8.0+)— 一次性把舊 archive 的 indices + config 搬到 `.claude/.mail/` namespace
@@ -173,9 +173,9 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 ### 全域歸檔目標（mail#363）
 
-`~/.claude/.mail/archives.json` 與 identity.yaml 分開，使用者明確維護。version 1 的 targets 每項包含 id、parent_id、workspace、config_file、output_dir、index_file、purpose、filter_axis；可選 attachment_roots 宣告 workspace／output 外的附件目錄。路徑全為絕對路徑；父子為組織關係，不從目錄推導。index 所在目錄亦須各自獨立，以綁定 threads.json。父層 output 就是 intake，未知或跨支線歧義留 intake。
+`~/.claude/.mail/archives.json` 與 identity.yaml 分開，使用者明確維護。version 1 的 targets 每項包含 id、parent_id、workspace、config_file、output_dir、index_file、purpose、filter_axis；可選 attachment_roots 宣告 workspace／output 外的附件目錄。路徑全為絕對路徑；父子為組織關係，不從目錄推導。index 所在目錄亦須各自獨立，以綁定 threads.json。父層 output 就是 intake，跨支線歧義留 intake；沒有目標認領的信，帶 filter 時留 intake，整棵樹的執行不收。
 
-詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone）。缺少或損壞的 index：預設與帶 filter 的執行拒絕不完整快照；零參數執行（`--skip-unreadable`）略過該非根目標並扣住它的信，根目標或任何 config 讀不到仍停止（#884）。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
+詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone）。缺少或損壞的 index、不能列出的登錄資料夾：預設與帶 filter 的執行拒絕不完整快照；零參數執行（`--skip-unreadable`）略過該非根目標並扣住它的信，根目標或任何 config 讀不到仍停止（#884）。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
 
 [樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。helper 使用 Python 3.9+ 與標準函式庫，不下載套件。
 
