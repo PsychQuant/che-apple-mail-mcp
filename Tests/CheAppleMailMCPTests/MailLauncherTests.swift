@@ -297,6 +297,35 @@ final class MailLauncherTests: XCTestCase {
         XCTAssertEqual(opening.disclosure, MailOpening.note)
     }
 
+    // spec-example: message-composition / an old window that comes back late is waited for
+    func testTheGUIPathWaitsForWindowsThatComeBackLate() async throws {
+        let mail = FakeMail(running: false)
+        let opening = MailOpening()
+        var composeAt: TimeInterval?
+        _ = try await gui(mail, opening: opening, script: { script in
+            if script.contains("id of every window) as text") { return mail.clock < 102 ? "1" : "1, 2" }
+            if composeAt == nil { composeAt = mail.clock }
+            return "Draft created successfully"
+        })
+        XCTAssertEqual(try XCTUnwrap(composeAt), 105, accuracy: 0.6)
+    }
+
+    func testAWindowListThatKeepsChangingIsNotWaitedForWithoutEnd() async throws {
+        let mail = FakeMail(running: false)
+        var looks = 0
+        MailLauncher.waitForRestoredWindows(mail.environment) { looks += 1; return "\(looks)" }
+        XCTAssertEqual(mail.clock, 110, accuracy: 0.6)
+    }
+
+    func testARunningMailsWindowsAreNotWaitedFor() async throws {
+        let mail = FakeMail(running: true)
+        _ = try await gui(mail, opening: MailOpening(), script: { script in
+            XCTAssertFalse(script.contains("id of every window) as text"))
+            return "Draft created successfully"
+        })
+        XCTAssertEqual(mail.clock, 100)
+    }
+
     func testTheGUIPathRunsNoScriptWhenMailDoesNotStart() async throws {
         do {
             _ = try await gui(FakeMail(running: false, startsAfter: nil), opening: MailOpening(), script: { _ in XCTFail("no script"); return "" })

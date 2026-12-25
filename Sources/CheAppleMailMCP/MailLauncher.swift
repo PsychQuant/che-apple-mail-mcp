@@ -64,6 +64,23 @@ enum MailLauncher {
         return launched
     }
 
+    /// A Mail that has just been opened brings its old windows back, and some of them late: in the live check of
+    /// 2026-12-25 a viewer window came back after the call had opened its compose window. The compose script refuses
+    /// when a window with the subject was there before, and takes a new one for its own, so the old ones have to be
+    /// back first. Waits until the window list has not changed for `windowsQuiet`, for at most `windowsLimit`.
+    static let windowsQuiet: TimeInterval = 3
+    static let windowsLimit: TimeInterval = 10
+
+    static func waitForRestoredWindows(_ environment: Environment = .live, windows: () throws -> String) rethrows {
+        let end = environment.now() + windowsLimit
+        var seen = try windows(), since = environment.now()
+        while environment.now() - since < windowsQuiet, environment.now() < end {
+            environment.sleep(0.5)
+            let current = try windows()
+            if current != seen { seen = current; since = environment.now() }
+        }
+    }
+
     /// LaunchServices, without bringing Mail to the front.
     private static func requestLaunch(_ timeout: TimeInterval) throws {
         guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: AutomationStatus.mailBundleId) else {

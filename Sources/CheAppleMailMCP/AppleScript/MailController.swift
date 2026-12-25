@@ -2632,6 +2632,11 @@ actor MailController {
                 if let opening {
                     do { opening.record(try openMailIfNotRunning(mayLaunch: opening.mayLaunch)) }
                     catch let failure as MailLauncher.Failure { throw opening.refusal(failure) }
+                    if !opening.mayLaunch {   // this call opened Mail
+                        try MailLauncher.waitForRestoredWindows(mailLauncherOverride ?? .live) {
+                            try runScript("tell application \"Mail\" to return (id of every window) as text")
+                        }
+                    }
                 }
                 return try composeViaMailto(
                     to: to, subject: subject, body: body, cc: cc, bcc: bcc,
