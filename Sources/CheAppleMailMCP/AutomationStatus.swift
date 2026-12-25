@@ -52,6 +52,8 @@ enum AutomationStatus {
             log: { Diagnostics.emit($0) })
     }
 
+    static let mailBundleId = "com.apple.mail"
+
     /// #499: re-checks of the running-application list, and the wait before each.
     static let runningListRechecks = 2
     static let runningListRecheckInterval: TimeInterval = 0.15
@@ -67,17 +69,22 @@ enum AutomationStatus {
     /// the list shows: it is not asked about a closed Mail, so the probe does
     /// exactly what it did before when Mail really is closed, 300 ms later.
     /// Each recovery is logged to stderr so the server's own rate is observable.
-    static func probe(targetBundleId: String = "com.apple.mail",
+    static func probe(targetBundleId: String = mailBundleId,
                       environment: Environment = .live) -> State {
-        if !environment.isRunning(targetBundleId) {
-            guard let attempt = (1...runningListRechecks).first(where: { _ in
-                environment.sleep(runningListRecheckInterval)
-                return environment.isRunning(targetBundleId)
-            }) else { return .targetNotRunning }
-            environment.log("check_automation: running-application list was empty for "
-                + "\(targetBundleId); re-check \(attempt) found it running (#499)\n")
-        }
+        guard isRunning(targetBundleId, environment: environment) else { return .targetNotRunning }
         return state(for: environment.determinePermission(targetBundleId))
+    }
+
+    /// Whether the running-application list shows the target, with the re-reads of #499.
+    static func isRunning(_ targetBundleId: String, environment: Environment = .live) -> Bool {
+        if environment.isRunning(targetBundleId) { return true }
+        guard let attempt = (1...runningListRechecks).first(where: { _ in
+            environment.sleep(runningListRecheckInterval)
+            return environment.isRunning(targetBundleId)
+        }) else { return false }
+        environment.log("check_automation: running-application list was empty for "
+            + "\(targetBundleId); re-check \(attempt) found it running (#499)\n")
+        return true
     }
 
     /// The Apple Event permission status for `targetBundleId`, or the
