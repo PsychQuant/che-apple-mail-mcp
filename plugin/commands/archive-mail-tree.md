@@ -27,6 +27,8 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), mcp__plugin_che-apple-mail-mc
 
 預覽必須逐項列出信件、發現來源、capture root、最後目的地與判斷理由。跨支線歧義留共同祖先 intake，無匹配留 root intake。先依既有 confirmation-protocol 取得這份 corpus／目的地映射的授權；先前只批准單一 workspace 的動作，不能當成額外子樹寫入授權。沒有新信則報告既有位置／去重結果後結束，不呼叫 execute。
 
+**搜尋不完整要列出來（#664）**：第 1 節沿用的 Step 3 規則會判斷每次搜尋有沒有抓完，但它指定的 Step 4.5 與 Step 7 不在這條流程裡，所以改列在這裡的預覽與第 5 節的報告：每個目標的搜尋自成一份 `searches`，寫明 target id，照列 `incomplete_searches_report(searches)` 的每一行。這條流程也不跑 Step 8b，所以另寫一行：有幾次 3c 搜尋只留主旨相同的信（`thread_narrowed(search)`），0 次就省略。沒有新信而在這裡結束時也要列，不得當成完整結果。
+
 ## 3. 完整 staging（尚未寫入歸檔目標）
 
 - 在獲准的 workspace 下建立專用、一般名稱的暫存目錄，例如 `archive-stage-<uuid>`，以檔案 API 建立，所有路徑作為資料引數。不能在 `$HOME/.claude` 等 export 禁止位置繞過工具政策。
@@ -64,6 +66,8 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 同樹 busy 即等待既有工作；stale plan 即重新 snapshot／plan／預覽。已有未完成 journal 時只 resume 同一 job，不重跑 capture。若 scope index 被外部修改，保留現有副本與 journal，先核對變動；不可竄改指紋或刪掉 journal 來假裝新工作。不要並行舊版歸檔寫入。
 
 ## 5. 最終 reconcile 與報告
+
+**本節的報告也要列出不完整的搜尋（#664）**：照第 2 節的寫法，逐目標列出 `incomplete_searches_report(searches)` 的每一行與只留主旨相同的信的 3c 搜尋數。前者有內容就表示歸檔可能缺信，executor 全部 complete 也一樣。
 
 遍歷 executor 回傳的 `reconcile_targets`，逐一使用該目標的 config、output_dir 與 index_file，引用原 Step 5.7／6／8.5：重建 threads、核對 Markdown→index 與 index→檔案（#559，唯讀回報）、保留來源 tombstone、更新日期 audit／last_updated。registry 明確 index_file 為權威，不從另一個 slug 猜新 index。threads.json 位於該 index 同目錄。呼叫 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registered-index-parent>`，不可省略 --index-dir 回到另一個 slug 推導位置。後續 Step 6／8.5 的 INDEX_FILE、THREADS_FILE 均使用這份明確綁定。
 
