@@ -1064,13 +1064,13 @@ def classify_mailboxes(mailboxes, drop_names):
 ```
 <!-- archive-mail-dropset-recipe:end -->
 
-**每次搜尋都要讀 `truncated`（#664，本步每一個 `search_emails` 都適用：(1)、(2)、Tier 2、3b、3c）**：`limit: 100` 只是起點。回傳的 envelope 若是 `truncated: true`，手上只是最新的一頁，不是全部結果，不得直接往下走。跑完一輪搜尋後，把每次搜尋寫成一筆 `{"axis", "account_name", "query", "limit", "response"}`（`axis` 是 `sender`／`recipient`／`subject`／`thread`，3c 一律寫 `thread`；沒帶帳號時 `account_name` 寫 `null`；`response` 只需要 envelope 的 `returned` 與 `truncated`，工具回錯誤時寫 `null`），用 `Write` 存成私有目錄裡的 JSON 檔，路徑走 argv，跑下面的 recipe：
+**每次搜尋都要讀 `truncated`（#664，本步每一個 `search_emails` 都適用：(1)、(2)、Tier 2、3b、3c）**：`limit: 100` 只是起點。回傳的 envelope 若是 `truncated: true`，手上只是其中一頁，不是全部結果，不得直接往下走。跑完一輪搜尋後，把每次搜尋寫成一筆 `{"axis", "account_name", "query", "limit", "response"}`（`axis` 是 `sender`／`recipient`／`subject`／`thread`，3c 一律寫 `thread`；沒帶帳號時 `account_name` 寫 `null`；`response` 只需要 envelope 的 `returned` 與 `truncated`，工具回錯誤時寫 `null`），用 `Write` 存成私有目錄裡的 JSON 檔，路徑走 argv，跑下面的 recipe：
 
 1. `searches_to_rerun(searches)` 列出要重跑的搜尋與新的 `limit`。其他參數不變，只提高 `limit` 重跑，用新的一頁**取代**舊的一頁，並更新那一筆的 `limit` 與 `response`。重複到它回空清單。3c 的搜尋依賴前面的結果，所以 (1)、(2)、3b 先跑到完整才展開 3c，再對 3c 做同一輪檢查。
 2. 重跑時工具回錯誤：保留前一頁的列，那一筆的 `response` 寫 `null`。
-3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理（`thread` 另見下段），但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7，不得當成完整結果。
+3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理（`thread` 另見下段），但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7（已登錄的目標沒有這兩處，改列在 `archive-mail-tree.md` 第 2 節的預覽與第 5 節的報告），不得當成完整結果。
 
-上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。這時 `thread_rows(search, rows)` 只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。沒有被截斷的 3c 搜尋不過濾。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
+上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。主旨短的信不到 500 筆也會比對到不相干的信（`hi` 會比對到 `shipping notice`），所以 3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完），`thread_rows(search, rows)` 只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。100 筆以內的一頁不過濾。代價是前綴不在清單裡的回覆（例如 `AW:`）也會被濾掉，除非 (1)、(2)、3b 找得到它；Step 8b 的警告會註明這個原因。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
 
 <!-- archive-mail-searches-recipe:start -->
 ```python
@@ -1134,7 +1134,7 @@ def incomplete_searches_report(searches, limit=INCOMPLETE_LIMIT):
     for search, state in found[:limit]:
         reason = ("沒有可讀的回傳" if state == "unreadable"
                   else f"取得 {_returned(search['response'])} 筆，limit {search['limit']} 仍被截斷")
-        if state == "truncated" and search.get("axis") == "thread":
+        if thread_narrowed(search):
             reason += "，只留主旨相同的信"
         lines.append(f"  | {bounded_text(search.get('axis'))} | {bounded_text(search.get('account_name')) or '全部帳號'}"
                      f" | {bounded_text(search.get('query'))} | {reason}")
@@ -1157,10 +1157,21 @@ def thread_query(subject):
     return text if re.sub(r"[\s%_]", "", text) else None
 
 
+def thread_queries(subjects):
+    """The 3c searches to run: one query per distinct bare subject, in the order found, however many mails share it."""
+    return list(dict.fromkeys(query for query in map(thread_query, subjects) if query is not None))
+
+
+def thread_narrowed(search):
+    """True for a 3c search whose page holds more rows than the first limit. The query is matched as a substring, so
+    a raised limit mostly adds mail that only contains it: `hi` is in `shipping notice`."""
+    return search.get("axis") == "thread" and (_returned(search.get("response")) or 0) > SEARCH_LIMITS[0]
+
+
 def thread_rows(search, rows):
-    """The rows of a 3c search that go on to the mailbox filter: all of them, or, when the search is still cut off
-    at its ceiling, only those whose bare subject is the query."""
-    if search.get("axis") != "thread" or search_state(search)[0] != "truncated":
+    """The rows of a 3c search that go on to the mailbox filter: all of them, or, when the page was narrowed
+    (thread_narrowed), only those whose bare subject is the query."""
+    if not thread_narrowed(search):
         return list(rows)
     wanted = thread_subject(search.get("query")).lower()
     return [row for row in rows if thread_subject(_text(row, "subject")).lower() == wanted]
@@ -1217,9 +1228,9 @@ search_emails(account_name: "...", query: keyword, field: "subject", limit: 100)
 
 **3c. Thread-subject 擴展**（v2.4.0+，自動）：
 
-對步驟 3 / 3b 找到的每封信：
-1. 用上方 searches recipe 的 `thread_query(subject)` 取得 bare subject（去掉 `Re:` / `Fwd:` / `FW:` / `转发:` / `轉寄:` / `回覆:` / `回复:` 前綴與首尾空白，**不分大小寫**，重複出現多次也全部去除，與 frontmatter 的 `thread_key` 同規則，plugins#107 Fix 3）；主旨經 JSON 檔傳遞，不放進指令字串。它回 `None`（沒有主旨、只有前綴，或去掉前綴後只剩空白、`%`、`_`）就不搜尋這一封：伺服器把 `query` 原樣放進 `LIKE`，這種查詢會比對到所有信或大量不相干的信，提高 `limit` 會把它們帶進 corpus（#664）
-2. 用 bare subject 搜尋：`search_emails(query: bare_subject, field: "subject", limit: 100)`，照本步開頭的規則檢查 `truncated`，再用 `thread_rows(search, rows)` 取得要留下的列
+對步驟 3 / 3b 找到的信：
+1. 用上方 searches recipe 的 `thread_queries(subjects)` 把全部主旨變成不重複的 bare subject 清單。每封信的 bare subject 由 `thread_query(subject)` 決定（去掉 `Re:` / `Fwd:` / `FW:` / `转发:` / `轉寄:` / `回覆:` / `回复:` 前綴與首尾空白，**不分大小寫**，重複出現多次也全部去除，與 frontmatter 的 `thread_key` 同規則，plugins#107 Fix 3）；主旨經 JSON 檔傳遞，不放進指令字串。它回 `None`（沒有主旨、只有前綴，或去掉前綴後只剩空白、`%`、`_`）就不搜尋這一封：伺服器把 `query` 原樣放進 `LIKE`，這種查詢會比對到所有信或大量不相干的信，提高 `limit` 會把它們帶進 corpus（#664）
+2. 用 bare subject 搜尋：`search_emails(query: bare_subject, field: "subject", limit: 100)`，清單裡的每個 bare subject 只搜尋一次、只記一筆（同一串有幾十封信也一樣，否則同一筆會佔滿報告的 20 列），照本步開頭的規則檢查 `truncated`，再用 `thread_rows(search, rows)` 取得要留下的列
 3. 對結果套用上方 **mailbox 後過濾規則**的統一 drop-set（thread 擴展跨匣，是草稿重新混入的第二條路徑，plugins#109 verify），再加入 corpus
 
 **3d. 合併去重**：
@@ -2115,7 +2126,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 
 `確認略過的依據` 行（#540）只在 `NO_CONFIRM` 成立時才顯示，讓使用者看得到這個授權有沒有被用上；`略過:` 之後只列這次**真的**因它而略過的確認
 （`Phase 1`、`Phase 2+3`），一個都沒略過（例如明確 email 且待歸檔 < 5 封）就寫 `略過: 無`。
-`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示有符合條件的信沒有取回（搜尋由新到舊，缺的是較舊的信）：要補齊 `sender`／`recipient`／`subject` 的列，用更具體的 filter 或關鍵字再跑一次。`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它；要補齊那一串，用同一串其他參與者的地址當 filter 再跑一次。
+`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示有符合條件的信沒有取回。被截斷時，SQLite 路徑由新到舊取，缺的是較舊的信；AppleScript fallback 逐帳號、逐信箱取到上限就停，缺的也可能是較新的信，或排在後面的整個帳號。要補齊 `sender`／`recipient`／`subject` 的列，用更具體的 filter 或關鍵字再跑一次。`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它；要補齊那一串，用同一串其他參與者的地址當 filter 再跑一次。
 若無附件：`附件: 0 個下載`(不顯示分類明細)。
 若無 inline images,省略該行(v2.15.0+ 新加,只在有 inline 時顯示)。
 `⚠ 附件目的地被拒` 行(#402)只在 `save_attachment` 回 `destination_rejected` 或 `destination_write_failed` 時顯示，列出被拒的路徑與錯誤代碼。這是目的地政策或寫入權限的問題，不是附件下載不到：處理方式是換一個允許的資料夾，或設定 `CHE_MAIL_EXPORT_ALLOWED_ROOTS`。
@@ -2161,7 +2172,7 @@ Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
    > **草稿與分母（#580）**：批次匯出以 `is_draft` 排除的草稿（含 Gmail 全部郵件內、mailbox 名稱看不出來的副本）不在分子裡，但仍可能留在由 mailbox 名稱 drop-set 算出的分母裡，造成 `archived < total`。**`total` 一律照上面算出的值，不扣草稿**：扣除可能重複計算（`dedup: logical` 留下的代表匣可能已被 drop-set 丟掉，同一封草稿的多個副本也可能都有 id），扣過頭時 `archived < total` 不成立，真正缺的兄弟就被藏起來。假警報可以接受，漏報不行。所以只標註，不改數字：Step 5.0 manifest 每個 `draft_skipped` item 的 `id`（以及 Step 5.1 逐信排除的 id），去 Step 3／4 留在記憶體裡的 corpus 列查它的 `subject`，用同一個 bare subject 規則（`_bare_subject`）與本 thread 比對，有相符的 id，這個 thread 就算「有被排除的草稿」，步驟 4 的警告會寫出來。id 在 corpus 找不到列就不標註；從未進 corpus 的草稿也沒有 id，這種 thread 照一般警告。
    > **實作註（drop-set 套在代表匣上）**：`dedup: logical` 去重後每筆只剩一個代表 `mailbox`，drop-set 即套在該代表匣。此在 Gmail 模型下安全——dual-storage 對（INBOX/全部郵件、寄件備份/全部郵件）全是**非 drop** 匣，而 Drafts/Trash 副本因 sender/date 不同不會與收件塌成同一筆，故代表匣不會誤把該保留的信丟掉。非 Gmail provider 若存在「同一信橫跨 kept + dropped 匣」的儲存模型，需另行驗證代表匣選取不會漏丟。
 3. **檢查步驟 1 回傳的 `truncated`**：若 `truncated: true`（配對數超過 `limit`），過濾後的頁面只是**被截斷的一頁**，**不得**當成完整分母 —— 據此比對會把「其實缺兄弟」誤判成 complete（false-negative，比誤報更糟，因為它**靜默隱藏真正的缺口**）。改提高 `limit` 重取直到 `truncated: false`；若仍無法取全，發出 `⚠️ Thread "{subject}": 稽核分母被截斷（配對數 > limit），無法證明完整`，並**略過**此 thread 的 archived/total 比對（不得回報 complete）。
-4. `truncated: false` 時比對已歸檔的 count：若 `archived < total` → 發出 warning：`⚠️ Thread "{subject}": {差額} potential missing siblings (archived {已歸檔}/{total})`。這個 thread「有被排除的草稿」時（見步驟 2），警告後面補上 `(可能是草稿造成：本 run 排除了 {K} 封同主旨的草稿)`，`{K}` 是相符的 id 數，`{total}` 不變。該 subject 若在 Step 4 的 `refinement_dropped` 裡（用 recipe 的 `_bare_subject` 正規化後比對每筆記錄的 `thread_key`，不拿原始主旨比對），警告後面補上 `(該 thread 被 refinement 丟棄:<reason 欄位名>)`，讓使用者看得出缺的信不是搜尋或去重的問題（#509）
+4. `truncated: false` 時比對已歸檔的 count：若 `archived < total` → 發出 warning：`⚠️ Thread "{subject}": {差額} potential missing siblings (archived {已歸檔}/{total})`。這個 thread「有被排除的草稿」時（見步驟 2），警告後面補上 `(可能是草稿造成：本 run 排除了 {K} 封同主旨的草稿)`，`{K}` 是相符的 id 數，`{total}` 不變。該 subject 若在 Step 4 的 `refinement_dropped` 裡（用 recipe 的 `_bare_subject` 正規化後比對每筆記錄的 `thread_key`，不拿原始主旨比對），警告後面補上 `(該 thread 被 refinement 丟棄:<reason 欄位名>)`，讓使用者看得出缺的信不是搜尋或去重的問題（#509）。該 subject 的 3c 搜尋若 `thread_narrowed(search)` 為真，警告後面補上 `(3c 比對到超過 100 封，只留主旨相同的信；差額可能是主旨只是包含這段文字的信)`，`{total}` 同樣不變：濾掉的也可能是前綴不在清單裡的回覆（#664）
 
 **8d. 方向覆蓋檢查（direction balance，mail#350）**：
 
@@ -2247,7 +2258,7 @@ Thread 覆蓋: 3 threads, 3 complete ✓
 - **資料怎麼進 `reconcile_dates`**:用下方「目錄掃描 recipe」的 `scan_report(output_dir)`(#604),它是頂層 md 盤點與 `unparseable`/`synthetic_placeholder`/`duplicate_message_id` 三份清單的**唯一來源**,本分支的日期稽核也由它提供:本分支與 `index`／`both` 分支都呼叫它,agent 不另寫掃描程式,也不在記憶體裡另做一次分類。
 - **不寫任何 index 檔**：不寫 `${INDEX_FILE}`，也不寫 `${INDEX_FILE}.tmp`；不跑 `/archive-mail-rebuild-threads`（`${THREADS_FILE}` 照 Step 5.7 維護，本 gate 不碰）。
 - **`synthetic_placeholder` 的修復**：`/archive-mail-repair-synthetic-ids` 需要可用的 SQLite envelope index（通常要替實際執行 MCP server 的宿主授予 Full Disk Access），也需要 `${INDEX_FILE}`：它不把缺少的 index 當成空的，會以 `index-missing` 停止。這個策略沒有 index（或只有沒維護的舊檔），所以路線是：先把舊的 `${INDEX_FILE}`（若存在）移開，把 `dedup_strategy` 暫時改成 `index`／`both` 跑一次 `/archive-mail`，讓 Step 2 的復原從 Markdown 建好 index（那次復原會跑 `/archive-mail-rebuild-threads`，只出現在 To／Cc 的參與者會消失，在意就先備份 `${THREADS_FILE}`），再跑修復指令；之後改回 `last_archived`，那份 index 又會停止維護（見上方「不讀」一項）。
-- **推進 `last_archived` 的參考值**：摘要顯示 `last_updated`（可解析日期的最大值），另外顯示參考值 `min(last_updated, 本 run 開始時的 UTC 日期)`，供使用者手動推進 `${CONFIG_FILE}` 的 `last_archived`。上限取 UTC 日期，因為 Step 4.1 比較的是時刻（#600；date-only 的界線讀成本機時區當天的 00:00，與伺服器的 `date_from` 規則一致，不再是字串比較），而 `last_updated` 是寄件人那邊的日曆日，可以晚到今天加一天（下方第 2 項），寄件人的 Date 也可能偏差或偽造。參考值只有日期，兩個方向都要注意：參考值當天的信會被當成新信再抓一次；本 run 之後才收到（或才同步進 Mail）、但日期早於參考值當天本機 00:00 的信，下一輪會被略過，這個策略沒有 index，不會有任何提示。本輪 Step 7 有「草稿狀態不明」的信時，不要把界線推過它們的日期：這些信沒有歸檔，界線越過之後就不會再抓。本輪 Step 7 的「搜尋結果不完整」列有 `thread` 以外的搜尋時，不要推進界線：沒取回的信比取回的舊，界線越過之後同樣不會再抓（#664）；只列 `thread` 時，缺的可能只是主旨相近的不相干信，看過清單再決定。`last_updated` 是空字串（`no-valid-dates` 或 `empty-index`）時沒有參考值：不顯示，也不拿本 run 的日期代替。要不要推進、推進到哪一天，由使用者決定；本 gate 不寫回設定檔，也不自動推進。
+- **推進 `last_archived` 的參考值**：摘要顯示 `last_updated`（可解析日期的最大值），另外顯示參考值 `min(last_updated, 本 run 開始時的 UTC 日期)`，供使用者手動推進 `${CONFIG_FILE}` 的 `last_archived`。上限取 UTC 日期，因為 Step 4.1 比較的是時刻（#600；date-only 的界線讀成本機時區當天的 00:00，與伺服器的 `date_from` 規則一致，不再是字串比較），而 `last_updated` 是寄件人那邊的日曆日，可以晚到今天加一天（下方第 2 項），寄件人的 Date 也可能偏差或偽造。參考值只有日期，兩個方向都要注意：參考值當天的信會被當成新信再抓一次；本 run 之後才收到（或才同步進 Mail）、但日期早於參考值當天本機 00:00 的信，下一輪會被略過，這個策略沒有 index，不會有任何提示。本輪 Step 7 有「草稿狀態不明」的信時，不要把界線推過它們的日期：這些信沒有歸檔，界線越過之後就不會再抓。本輪 Step 7 的「搜尋結果不完整」列有 `thread` 以外的搜尋時，不要推進界線：沒取回的信可能早於新的界線（SQLite 路徑缺的是較舊的信，AppleScript fallback 缺的可能是任何日期的信），界線越過之後同樣不會再抓（#664）；只列 `thread` 時，缺的可能只是主旨相近的不相干信，也可能是同一串的信，清單分不出來：要留住那一串，先照 Step 7 的說明補跑，再決定要不要推進。`last_updated` 是空字串（`no-valid-dates` 或 `empty-index`）時沒有參考值：不顯示，也不拿本 run 的日期代替。要不要推進、推進到哪一天，由使用者決定；本 gate 不寫回設定檔，也不自動推進。
 - **摘要不用 index 的詞**：不說 verified、repaired 或孤兒。列出頂層 md 數、`unparseable`、`synthetic_placeholder`、`duplicate_message_id` 與日期稽核，以及 `last_updated` 與上一項的參考值：
 
 ```
