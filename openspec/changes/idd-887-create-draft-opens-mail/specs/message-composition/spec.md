@@ -2,11 +2,11 @@
 
 ### Requirement: create_draft opens Mail when it is not running
 
-A `create_draft` call on the Mail transport needs Mail: the direct write asks Mail for the Drafts mailbox and requests the upload, and the GUI path drives Mail's compose window. When Mail is not running, the system SHALL open it, without bringing it to the front, and SHALL wait until Mail is in the running-application list and Apple Events find it, for at most 20 seconds from the launch request. A Mail that is running SHALL NOT be opened again; an empty running-application list SHALL be read again, as the Automation probe does (#499), before Mail counts as not running. The launch SHALL be requested once per call.
+A `create_draft` call on the Mail transport needs Mail: the direct write asks Mail for the Drafts mailbox and requests the upload, and the GUI path drives Mail's compose window. When Mail is not running, the system SHALL open it, without bringing it to the front. It SHALL then wait until Mail has finished launching and Apple Events find it, for at most 20 seconds in all, and SHALL NOT start, during that wait, a check that does not return while Mail is still launching. A running Mail SHALL NOT be opened again, and one that is still launching SHALL be waited for in the same way; an empty running-application list SHALL be read again, as the Automation probe does (#499), before Mail counts as not running. One call SHALL request at most one launch: a Mail that closes again after the call opened it SHALL count as not usable.
 
-The system SHALL open Mail only when the call reaches the first step that needs it. For the direct write that is after the eligibility conditions and pre-write gates (1) to (4) of Requirement: Direct-write draft path have passed and before gate (5); for the GUI path it is after every refusal of Requirement: Ineligible composing calls fail without side effects and before the first script. A call refused before that point SHALL NOT open Mail.
+The system SHALL open Mail only when the call reaches the first step that needs it. For the direct write that is after the eligibility conditions and pre-write gates (1) to (4) of Requirement: Direct-write draft path have passed and before gate (5); when the call opened Mail there, gates (2) and (3) SHALL be judged again, because Mail may rewrite the files they read while it starts. For the GUI path it is after every refusal of Requirement: Ineligible composing calls fail without side effects that is judged before the first script, and before that script; a named signature is looked up by asking Mail, so that refusal comes after Mail was opened. A call refused before that point SHALL NOT open Mail.
 
-When Mail does not become ready within the limit, or macOS cannot open it, the call SHALL fail in every format with an error that says so, that nothing was written, and to open Mail and call again. A direct write that ends this way SHALL NOT take the GUI path. This step is not one of the closed eligibility conditions or pre-write gates of the direct write, and does not change them.
+When Mail does not become usable within the limit, or macOS cannot open it, the call SHALL fail in every format with an error that gives the reason. When nothing was written, the error SHALL say so and SHALL ask the caller to open Mail and call again; for a call that is only written directly (`format` `markdown` or `html`, or a reply) it SHALL also name `transport: "imap"`, which needs no Mail. A direct write that ends this way SHALL NOT take the GUI path. When the GUI path ends this way after a direct write was reversed, the error SHALL NOT say that nothing was written or ask for a retry by itself: the statements of that stage in Requirement: Direct-write draft path apply. This outcome is neither one of the closed eligibility conditions or pre-write gates of the direct write nor one of the closed ineligibility reasons of the GUI path, and it does not change them; for the error text only this paragraph applies.
 
 When the call opened Mail, its result SHALL contain ` [Mail was not running, so it was opened]`, whichever path created the draft. An error raised after Mail was opened SHALL carry the same note when the error carries a message of its own; a script timeout is reported unchanged.
 
@@ -37,7 +37,7 @@ No other tool SHALL open Mail this way: a tool that needs a running Mail SHALL k
 
 ##### Example: a Mail that does not start ends the call
 
-- **GIVEN** the direct write is enabled and Mail does not become ready within 20 seconds
+- **GIVEN** the direct write is enabled and Mail does not finish starting within 20 seconds
 - **WHEN** `create_draft` is called with `format` `plain` or `markdown`
 - **THEN** the call fails, says that nothing was written, and does not take the GUI path; the store is unchanged
 
@@ -52,3 +52,15 @@ No other tool SHALL open Mail this way: a tool that needs a running Mail SHALL k
 - **GIVEN** the direct write is not enabled and Mail is not running
 - **WHEN** `create_draft` opens Mail, and the script that follows returns or fails with a message
 - **THEN** the result, or the error, contains ` [Mail was not running, so it was opened]`
+
+##### Example: a Mail stuck in its launch does not outlast the limit
+
+- **GIVEN** Mail appears in the running-application list and never finishes launching
+- **WHEN** `create_draft` waits for it
+- **THEN** the call fails after 20 seconds, and the Apple Event permission was never asked during the wait
+
+##### Example: a write reversed before Mail closed is not reported as nothing written
+
+- **GIVEN** the direct write was reversed after its upload request failed, and Mail is no longer running and does not start
+- **WHEN** the call goes on to the GUI path
+- **THEN** the error does not say that nothing was written and tells the caller to check the Drafts mailbox

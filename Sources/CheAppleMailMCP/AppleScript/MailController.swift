@@ -76,14 +76,14 @@ actor MailController {
     /// #887: opens Mail in the background when it is not running, and returns whether it did. For
     /// `create_draft` only. Never opens the real Mail from a unit test (#362): with a script stand-in
     /// Mail counts as running, and with no stand-in at all the test fails here.
-    func openMailIfNotRunning() throws -> Bool {
-        if let mailLauncherOverride { return try MailLauncher.openIfNotRunning(mailLauncherOverride) }
+    func openMailIfNotRunning(mayLaunch: Bool) throws -> Bool {
+        if let mailLauncherOverride { return try MailLauncher.openIfNotRunning(mailLauncherOverride, mayLaunch: mayLaunch) }
         if scriptRunnerOverride != nil || subprocessCommandOverride != nil { return false }
         if Self.isRunningUnderXCTest && !Self.liveAppleScriptAllowedInTests {
             throw MailError.operationFailed("MailController.openMailIfNotRunning reached the real Mail under XCTest; "
                 + "install a seam with setTestSeams(mailLauncher:) (#362).")
         }
-        return try MailLauncher.openIfNotRunning()
+        return try MailLauncher.openIfNotRunning(mayLaunch: mayLaunch)
     }
 
     // MARK: - AppleScript Execution
@@ -2630,11 +2630,8 @@ actor MailController {
             cleanPath: {
                 // #887: after every refusal, before the first script. Without `opening` a closed Mail is refused.
                 if let opening {
-                    do { opening.record(try openMailIfNotRunning()) }
-                    catch let failure as MailLauncher.Failure {
-                        throw MailError.operationFailed("create_draft did not create this draft: \(failure.localizedDescription) "
-                            + "Nothing was written. Open Mail and call again.")
-                    }
+                    do { opening.record(try openMailIfNotRunning(mayLaunch: opening.mayLaunch)) }
+                    catch let failure as MailLauncher.Failure { throw opening.refusal(failure) }
                 }
                 return try composeViaMailto(
                     to: to, subject: subject, body: body, cc: cc, bcc: bcc,

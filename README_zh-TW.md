@@ -12,7 +12,7 @@
 | 路徑 | 用在 | 需要 |
 |---|---|---|
 | 直接讀 Mail 的本機資料（SQLite 與 `.emlx`） | 讀信、搜尋、匯出 | 完全磁碟取用權限；資料新舊取決於 Mail 上次同步 |
-| Mail App（AppleScript、撰寫視窗） | 大部分寫入：撰寫、回覆、轉寄、搬移、標記、刪除 | Mail 開著；自動化權限，撰寫另需輔助使用 |
+| Mail App（AppleScript、撰寫視窗） | 大部分寫入：撰寫、回覆、轉寄、搬移、標記、刪除 | Mail 開著（沒開時 `create_draft` 會自己打開它，[#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)）；自動化權限，撰寫另需輔助使用 |
 | 直接連郵件伺服器（IMAP／SMTP） | `append_draft`、`send_draft`，以及明確選擇 IMAP 的已讀、旗標、移動、複製、移到垃圾桶、建立草稿 | `direct-transport.json` 與獨立憑證。Mail 要等下次同步才會顯示變更。 |
 
 [English](README.md) | [繁體中文](README_zh-TW.md)

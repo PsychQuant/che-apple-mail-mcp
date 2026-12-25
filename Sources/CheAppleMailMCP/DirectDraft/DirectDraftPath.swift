@@ -53,7 +53,7 @@ func buildDirectDraftMarkReadScript(rowId: Int64) -> String {
 /// can be exercised without Mail, against a real `DraftStoreWriter` on a test store.
 protocol DirectDraftMailControl: Sendable {
     /// Opens Mail when it is not running; returns whether it did (#887).
-    func openMailIfNotRunning() async throws -> Bool
+    func openMailIfNotRunning(mayLaunch: Bool) async throws -> Bool
     func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any]
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func triggerDirectDraftUpload(rowId: Int64, timing: Bool) async throws -> String
@@ -257,7 +257,9 @@ struct DirectDraftPath {
             // text only and cannot thread a draft.
             // A write that was not fully reversed may not be followed by another path either.
             guard format == .plain, !isReply, refusal.mayTakeTheGUIPath else {
-                throw MailError.invalidParameter(refusal.message(format, isReply: isReply))
+                let message = refusal.message(format, isReply: isReply)
+                if case .notWritten(.mailNotOpened) = refusal { throw MailError.operationFailed(message) }   // no parameter is wrong
+                throw MailError.invalidParameter(message)
             }
             // After an upload request, an error of the GUI path alone would read as "no draft" (#479).
             var after = ""
@@ -345,7 +347,9 @@ struct DirectDraftPath {
             case .notWritten(.protectedAttachment(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried."
             case .notWritten(.mailNotOpened(let why)):
-                return "create_draft did not create this draft: \(why) Nothing was written. Open Mail and call again."
+                let without = rich == nil && !isReply ? "" : " Without Mail, transport: \"imap\" can write \(what)"
+                    + (isReply ? " (threaded, but without the quoted original)." : ".")
+                return MailOpening.nothingWritten(why) + without
             case .notWritten(.attachmentChanged(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried, because the "
                     + "path may name another file by now. Check the file and call again."
@@ -389,6 +393,7 @@ struct DirectDraftPath {
                                          attachments: attachments, format: format, fromAddress: fromAddress,
                                          signature: signature, reply: reply, original: &original, written: &written, accepted: &accepted, timer: timer)
         timer.finish(outcome)
+        if case .fellBack = outcome { opening.recordReversedWrite() }   // #887
         // #479: one more look before a call goes on to the GUI path, which opens the paths again.
         if enabled, format == .plain, reply == nil, outcome.leadsToTheGUIPath {
             // A list that was refused for another reason was not accepted, and may lead into the closed part by now.
@@ -470,8 +475,18 @@ struct DirectDraftPath {
 
         // #887: the first step that needs Mail. Everything above is judged without it, so a call that is
         // refused there does not make Mail appear.
-        do { opening.record(try await controller.openMailIfNotRunning()) }
+        let openedNow: Bool
+        do { openedNow = try await controller.openMailIfNotRunning(mayLaunch: opening.mayLaunch) }
         catch { return .notAttempted(.mailNotOpened(error.localizedDescription)) }
+        opening.record(openedNow)
+        // Gates 2 and 3 read files that Mail may rewrite while it starts, so they are judged again.
+        if openedNow {
+            let now = accountUUIDs(from)
+            guard now == uuids else { return .notAttempted(.account(count: now.count)) }
+            guard DirectDraft.signatureAllowsDirectWrite(signature, accountSignatureIDs: accountSignatureIDs(account)) else {
+                return .notAttempted(.accountSignature)
+            }
+        }
 
         // Drafts mailbox: the sanctioned identification (r-must-direct-db #186),
         // then a native-confirmed path (#376), then exactly one row.

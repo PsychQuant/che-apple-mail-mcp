@@ -586,7 +586,7 @@ final class FakeDirectDraftMail: DirectDraftMailControl, @unchecked Sendable {
     private(set) var openRequests = 0
     private(set) var mailboxRequests = 0
 
-    func openMailIfNotRunning() async throws -> Bool {
+    func openMailIfNotRunning(mayLaunch: Bool) async throws -> Bool {
         openRequests += 1
         return try opens.get()
     }

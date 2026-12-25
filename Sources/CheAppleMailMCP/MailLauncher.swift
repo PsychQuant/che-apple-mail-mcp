@@ -9,47 +9,59 @@ enum MailLauncher {
     static let limit: TimeInterval = 20
     static let pollInterval: TimeInterval = 0.1
 
-    /// Why Mail is not running after the attempt.
+    /// Why Mail cannot be used after the attempt.
     struct Failure: LocalizedError, Equatable {
         let reason: String
-        var errorDescription: String? { "Mail is not running, and \(reason)" }
+        var errorDescription: String? { "Mail was not running, and \(reason)" }
     }
 
     struct Environment {
         /// The running-application list with the re-reads of #499, so that a running Mail that is missing
         /// from the list for a moment is not taken for a closed one.
         var isRunning: () -> Bool
-        /// One look, for the wait: Mail is in the list and Apple Events find it. A Mail that is listed but
-        /// not reachable yet would still be refused as "not running" by `preflightAutomation`.
-        var isReady: () -> Bool
+        /// One look at the list: Mail is there and has finished launching.
+        var hasFinishedLaunching: () -> Bool
+        /// The Apple Event permission status. It does not return while its target is still launching (measured:
+        /// 75 s and 160 s for a slow test app), so it is asked only after `hasFinishedLaunching`.
+        var permission: () -> OSStatus
         /// Asks for the launch; the argument is how long the request itself may take.
         var launch: (TimeInterval) throws -> Void
         var now: () -> TimeInterval
         var sleep: (TimeInterval) -> Void
 
+        /// A Mail that is listed but not reachable yet would still be refused as "not running" by `preflightAutomation`.
+        func isReady() -> Bool { hasFinishedLaunching() && permission() != OSStatus(procNotFound) }
+
         static let live = Environment(
             isRunning: { AutomationStatus.isRunning(AutomationStatus.mailBundleId) },
-            isReady: {
-                AutomationStatus.Environment.live.isRunning(AutomationStatus.mailBundleId)
-                    && AutomationStatus.determinePermission(AutomationStatus.mailBundleId) != OSStatus(procNotFound)
+            hasFinishedLaunching: {
+                NSRunningApplication.runningApplications(withBundleIdentifier: AutomationStatus.mailBundleId)
+                    .contains { $0.isFinishedLaunching }
             },
+            permission: { AutomationStatus.determinePermission(AutomationStatus.mailBundleId) },
             launch: MailLauncher.requestLaunch,
             now: { ProcessInfo.processInfo.systemUptime },
             sleep: { Thread.sleep(forTimeInterval: $0) })
     }
 
-    /// Returns whether this call opened Mail.
-    static func openIfNotRunning(_ environment: Environment = .live) throws -> Bool {
-        guard !environment.isRunning() else { return false }
+    /// Returns whether this call opened Mail. A Mail that is still starting is waited for, not opened again;
+    /// with `mayLaunch` false (this call opened Mail before) a closed one is not opened a second time.
+    static func openIfNotRunning(_ environment: Environment = .live, mayLaunch: Bool = true) throws -> Bool {
         let end = environment.now() + limit
-        try environment.launch(limit)
+        var launched = false
         while !environment.isReady() {
+            if !launched, !environment.isRunning() {
+                guard mayLaunch else { throw Failure(reason: "it closed again after this call had opened it.") }
+                try environment.launch(max(0, end - environment.now()))
+                launched = true
+                continue
+            }
             guard environment.now() < end else {
-                throw Failure(reason: "it did not start within \(Int(limit)) seconds of being opened.")
+                throw Failure(reason: "it did not finish starting within \(Int(limit)) seconds.")
             }
             environment.sleep(pollInterval)
         }
-        return true
+        return launched
     }
 
     /// LaunchServices, without bringing Mail to the front.
@@ -81,6 +93,26 @@ final class MailOpening: @unchecked Sendable {
 
     private let lock = NSLock()
     private var opened = false
+    private var reversed = false
+
+    /// One call asks for at most one launch.
+    var mayLaunch: Bool { lock.lock(); defer { lock.unlock() }; return !opened }
+
+    /// The direct write was reversed after the draft had been in Mail's store: from here on this call may
+    /// not say that nothing was written, nor ask for a plain retry (#475, #479).
+    func recordReversedWrite() { lock.lock(); reversed = true; lock.unlock() }
+
+    /// The error of the GUI path when Mail could not be used.
+    func refusal(_ failure: MailLauncher.Failure) -> MailError {
+        lock.lock(); defer { lock.unlock() }
+        return .operationFailed(reversed
+            ? "Mail's compose window was not opened: \(failure.localizedDescription)"
+            : Self.nothingWritten(failure.localizedDescription))
+    }
+
+    static func nothingWritten(_ why: String) -> String {
+        "create_draft did not create this draft: \(why) Nothing was written. Open Mail and call again."
+    }
 
     func record(_ openedNow: Bool) {
         lock.lock(); defer { lock.unlock() }
