@@ -131,7 +131,7 @@ Percent-encoding SHALL be applied only to the URL of a Markdown link, once, by `
 
 After saving an email's attachments, the workflow SHALL insert an attachment block into its Markdown, after the signature and before the thread quote. The thread quote SHALL be taken to start at the first line of the email's own body that matches `差出人:`, `寄件者:`, `From:` or `On .* wrote:`; the frontmatter and the header the archive template writes above the body (the simple template writes a `From:` line there) SHALL NOT be looked at. When no line of the body matches, the block SHALL go at the end of the body.
 
-The block SHALL have up to two sections: `Inline images:` with one `![label](url)` line per image, then `Attachments:` with one `[label](url) (size KB)` line per file. A section with nothing to list SHALL be left out, and an email with neither SHALL get no block, apart from the case in Requirement: Reply without attachments emits cross-reference.
+The block SHALL have up to two sections: `Inline images:` with one `![label](url)` line per image that has a saved file and one note line per image that has none (Requirement: Inline cid images are saved under the email's document folder), then `Attachments:` with one `[label](url) (size KB)` line per file. A section with nothing to list SHALL be left out, and an email with neither SHALL get no block, apart from the case in Requirement: Reply without attachments emits cross-reference.
 
 #### Scenario: A reply with a quoted thread
 
@@ -168,7 +168,7 @@ When `list_attachments` returns nothing for an email but its body holds a marker
 
 For every newly archived email the workflow SHALL read the HTML body, fetching it with `get_email` and `format: "html"` when only text was read or the email was exported by the batch call, and SHALL take each distinct `cid:` image in it, because `list_attachments` does not return them. Each image SHALL be saved to `{documents_dir}/{email_md_stem}/inline/{safe_inline_name}`. `attachment_name` SHALL be the image's original `alt` text, and `safe_inline_name` SHALL come from the same recipe as other filenames, with a fallback name made from a hash of the cid and never from the cid itself. A cid seen again in the same thread SHALL reuse the file already saved for it in this run; different cids SHALL NOT share a file, even when their safe names are equal.
 
-An image whose `alt` is missing or empty, and an image that cannot be saved, SHALL be listed in the `Inline images:` section as a note with its cid instead of a link, and SHALL NOT stop the run. The note SHALL tell apart an image that cannot be downloaded by name, one whose destination was refused or could not be written (with the error code), and one that failed in the server's staging area (`stage_failed`).
+An image whose `alt` is missing or empty, and an image that cannot be saved, SHALL be listed in the `Inline images:` section as a note with its cid instead of a link, and SHALL NOT stop the run. The note SHALL tell apart an image that cannot be downloaded by name, one whose destination was refused or could not be written (with the error code), and one that failed in the server's staging area (`stage_failed`). The cid and, when there is one, the image's name in a note SHALL pass through `markdown_label`, because both come from the sender's HTML.
 
 #### Scenario: An inline image is saved
 
@@ -178,7 +178,7 @@ An image whose `alt` is missing or empty, and an image that cannot be saved, SHA
 #### Scenario: The image cannot be downloaded by name
 
 - **WHEN** `save_attachment` fails for an inline image with an error that is not about the destination or the staging area
-- **THEN** the `Inline images:` section holds a note with the cid and the image's name, and the run goes on
+- **THEN** the `Inline images:` section holds a note with the cid and the image's name, both passed through `markdown_label`, and the run goes on
 
 ---
 ### Requirement: Skill output report summarizes attachment routing
