@@ -429,6 +429,14 @@ claude mcp add --scope user --transport stdio che-apple-mail-mcp -- ~/bin/CheApp
 ~/bin/CheAppleMailMCP --setup
 ```
 
+只想看狀態、不想開視窗時（[#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)）：
+
+- `~/bin/CheAppleMailMCP --print-tcc-path`：印出二進位檔的路徑、macOS 檢查的是哪一個程序、這次執行看到的三項授權，以及因此可用的寫信路徑。不跳授權視窗、不開設定頁面、不啟動 Mail。
+- `~/bin/CheAppleMailMCP --check-installs`：找出 Claude Code 與 Claude Desktop 兩個安裝、檢查每一個，印出一個 JSON 物件。
+- plugin 指令 `/che-apple-mail-mcp:check-tcc`：確認 `~/bin/CheAppleMailMCP` 有 `--check-installs` 之後呼叫它，整理成一張表，每個狀態附下一步。
+
+這些是那次執行看到的狀態；執行中的伺服器自己看到什麼，以它的 `check_fda`、`check_automation`、`check_accessibility` 為準。
+
 若要手動處理：
 
 ```bash
