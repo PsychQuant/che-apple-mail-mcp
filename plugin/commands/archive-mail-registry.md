@@ -1,6 +1,6 @@
 ---
 description: "列出歸檔目標、檢查組織階層與 index 歷史，或依已確認計畫執行／恢復分派"
-argument-hint: "[list | validate | snapshot <target-id> | plan <target-id> <candidates.json> [--skip-unreadable] | execute <plan.json> <manifest.json> | resume <job-id>]"
+argument-hint: "[list | validate | snapshot <target-id> [--skip-unreadable] | plan <target-id> <candidates.json> [--skip-unreadable] | execute <plan.json> <manifest.json> | resume <job-id>]"
 allowed-tools: Read, Write, Glob, Bash(python3:*)
 ---
 
@@ -21,8 +21,8 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 
 - `list` 顯示全部目標的用途、filter 軸、parent/root、路徑與失效項目。
 - `validate` 檢查完整登錄；失效時為非零 exit 與 JSON error，不當成空登錄。
-- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效即停止；不相關樹的問題仍可由 list 看見。加上 `--skip-unreadable` 時（plan 同），讀不到的非根目標改列在 `skipped_targets`（目標與原因），其他目標照常；根目標讀不到或任何目標缺 config 檔仍停止。整棵樹的零參數歸檔用這個旗標（#884）。
-- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。命中被略過的目標、或目的地是被略過的目標時，動作是 `withheld`（附 `skipped_target_ids`），executor 不寫它，manifest 也不得包含它。
+- `snapshot` 讀指定目標**整個組織樹**的 indexes，包含已離開目錄的歷史 ID。`historical_index_only` 是去重證據，不能宣稱知道內容現在在哪裡。任何 scope index 失效即停止；不相關樹的問題仍可由 list 看見。加上 `--skip-unreadable` 時（plan 同），讀不到的非根目標改列在 `skipped_targets`（目標與原因代碼，見〈讀不到的原因〉），其他目標照常；它的 index 還解析得了時，裡面的 Message-ID 列在 snapshot 的 `skipped_history`，不併入 `history`。根目標讀不到，或任何目標的 config 檔讀不到，仍停止。這兩個欄位只在帶旗標時出現，空的也出現。整棵樹的零參數歸檔用這個旗標，帶 filter 的執行不用（#884）。
+- `plan` 是只讀預覽，不代表已執行或已取得分派授權。同祖先鏈取最深匹配、跨支線匹配留最低共同祖先 intake、未匹配留 root intake；所有新信都先 capture 到 root，保留子層獨有候選。帶 `--skip-unreadable` 時，命中被略過的目標、記在它的 index 裡、或目的地是它的信，動作是 `withheld`（附 `skipped_target_ids`），executor 不寫它，manifest 也不得包含它。
 
 候選 JSON 格式：
 
@@ -30,7 +30,24 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 [{"message_id":"<message@example.invalid>","matched_target_ids":["project-a"]}]
 ```
 
-`matched_target_ids` 依 `archive-mail-tree.md` 第 2 節的判準，由每個目標自己的 config 決定；`filter_axis` 只是說明，不是可執行搜尋語法，也不等同信件歸屬。沒有目標認領時用空陣列，不猜一個下層。
+`matched_target_ids` 依 `archive-mail-tree.md` 第 2 節填：整棵樹的執行由每個目標自己的 config 決定，沒有目標認領的信不寫進這份 JSON；帶 filter 的執行只放已確認分類判準命中的目標，沒把握用空陣列，不猜一個下層。`filter_axis` 只是說明，不是可執行搜尋語法，也不等同信件歸屬。
+
+### 讀不到的原因
+
+`skipped_targets` 的 `reason` 是「代碼: 欄位」。它不帶 index 裡的文字，也不帶路徑：index 的內容有一部分是寄件人寫的。路徑看 `list`。以下是全部的代碼：
+
+| 代碼 | 意思 | 修法 |
+|---|---|---|
+| `index-missing` | index 檔不在 | 從備份還原。不可補一個空檔：已歸檔的信會再收一次 |
+| `index-unreadable` | index 檔或它的資料夾沒有讀取權限、是資料夾，或連結打不開 | 修正權限或連結 |
+| `index-not-json` | 不是 UTF-8 的 JSON、有重複的鍵，或巢狀太深 | 改正語法，或從備份還原 |
+| `index-wrong-shape` | 沒有 `"version": "1.0"`，或 `emails` 不是對照表 | 從備份還原 |
+| `index-bad-entry` | 有紀錄的 Message-ID 或 `file` 不合格式，或含無法編碼的字元 | 找出 `emails` 裡鍵不是 `<…@…>`、或 `file` 不是非空字串的紀錄，改正它 |
+| `index-path-outside` | 有紀錄的 `file` 指到 output_dir 以外 | 找出 `file` 是絕對路徑、含 `..`，或經過往外連結的紀錄，改成原檔名加 `distributed_to` |
+| `folder-missing` | workspace、output_dir 或 attachment_roots 不在，或不是資料夾 | 還原資料夾，或改正登錄表的路徑 |
+| `folder-unreadable` | 那個資料夾沒有權限讀取，或打不開 | 修正權限 |
+
+改 index 或登錄表之前先備份並顯示差異，依使用者的授權寫入。
 
 ## 登錄格式
 
@@ -78,6 +95,6 @@ python3 "<plugin-root>/scripts/archive_distribution.py" resume --job-id "32-char
 
 plan/manifest 路徑只是資料引數，不插值為程式碼。`execute` 寫入前會重驗快照；同樹未完成工作必須 resume，不得重複 execute。捕捉或目的地失敗保留 journal；修改任何 scope index 或 registry 會停止復原，須先人工核對，不能改 journal hash 來硬闖。
 
-journal 在 root index 同目錄的 `archive-dispatch/<job-id>/state.json`。`phase: complete` 只代表檔案與歷史 index 分派完成，**仍須**對回傳 `reconcile_targets` 執行原有 threads/date/index reconcile。完成後才回報整體成功。
+journal 在 root index 同目錄的 `archive-dispatch/<job-id>/state.json`。plan 是帶 `--skip-unreadable` 產生的時候，結果另有 `skipped_targets` 與 `withheld`（扣住的 Message-ID），resume 之後也有。`phase: complete` 只代表檔案與歷史 index 分派完成，**仍須**對回傳 `reconcile_targets` 執行原有 threads/date/index reconcile。完成後才回報整體成功。
 
 同樹鎖只協調使用此 executor 的工作；執行期間不要並行執行舊版／未登錄的歸檔寫入。它不能阻止外部程式在檢查後改檔。`unclaimed_temps`、`unclaimed_preparation_files` 或 `prior_preparation_cleanup` 若非空，列入報告，由使用者核對；不得自動刪除無法證明所有權的檔案。

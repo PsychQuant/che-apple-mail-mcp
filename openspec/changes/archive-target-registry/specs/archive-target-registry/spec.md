@@ -8,7 +8,7 @@ The registry SHALL store version 1 and a targets array, each with id, parent_id,
 - **THEN** the registry SHALL preserve that relationship without inferring ancestry from paths
 
 ### Requirement: Index-backed cross-layer history
-A selected target's snapshot SHALL include every target in its organizational tree. Every valid index Message-ID SHALL enter the history set, including entries whose markdown no longer exists. Such entries SHALL be reported as historical_index_only rather than proof of a current file location. Missing or invalid scope indexes SHALL fail the snapshot instead of silently producing partial dedup.
+A selected target's snapshot SHALL include every target in its organizational tree. Every valid index Message-ID SHALL enter the history set, including entries whose markdown no longer exists. Such entries SHALL be reported as historical_index_only rather than proof of a current file location. Missing or invalid scope indexes SHALL fail the snapshot instead of silently producing partial dedup, with one exception: with `--skip-unreadable`, a target other than the root SHALL be left out by name, as `archive-mail-tree-scope` defines.
 
 #### Scenario: Tombstones outnumber remaining markdown
 - **WHEN** an intake index has 377 entries and only 27 corresponding markdown files

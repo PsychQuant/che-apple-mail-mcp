@@ -175,7 +175,7 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 `~/.claude/.mail/archives.json` 與 identity.yaml 分開，使用者明確維護。version 1 的 targets 每項包含 id、parent_id、workspace、config_file、output_dir、index_file、purpose、filter_axis；可選 attachment_roots 宣告 workspace／output 外的附件目錄。路徑全為絕對路徑；父子為組織關係，不從目錄推導。index 所在目錄亦須各自獨立，以綁定 threads.json。父層 output 就是 intake，未知或跨支線歧義留 intake。
 
-詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone），missing/corrupt index 拒絕不完整快照。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
+詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone）。缺少或損壞的 index：預設與帶 filter 的執行拒絕不完整快照；零參數執行（`--skip-unreadable`）略過該非根目標並扣住它的信，根目標或任何 config 讀不到仍停止（#884）。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
 
 [樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。helper 使用 Python 3.9+ 與標準函式庫，不下載套件。
 
@@ -187,7 +187,7 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 | 欄位 | 型別／未設定時 | 消費位置與用途 |
 |---|---|---|
-| `filters` | 字串清單；無預設搜尋對象 | 零參數模式必須有非空清單，做 OR 搜尋；有命令列 filter 時採用命令列。 |
+| `filters` | 字串清單；無預設搜尋對象 | 零參數模式必須有非空清單，做 OR 搜尋；有命令列 filter 時採用命令列。已登錄的目標例外：零參數收整棵樹，清單可以是空的（#884）。 |
 | `output_dir` | 路徑字串；依 workspace layout 判定 | 命令列第二參數 > config > layout detection > `communication/emails`。相對路徑以 workspace root 為準。 |
 | `last_archived` | 日期（`YYYY-MM-DD`），或帶 `Z`／offset 的日期時間；未設定不加時間界線 | Step 1.0 傳給搜尋的 `date_from`；`last_archived`／`both` 去重策略另檢查日期，Step 1.6 讀不出來或帶時間卻沒有時區就停止。值須寫在 key 同一行。 |
 | `exclude_mailboxes` | 字串清單；空清單 | 搜尋時排除指定 mailbox。條目若是 `Inbox`／`Drafts`／`Sent`／`Trash`／`Junk`（不分大小寫），先展開成該帳號 `get_special_mailboxes` 的實名再比對，字面條目保留；完整路徑或末段相等就排除，只靠末段相等排除的匣（可能是使用者自建資料夾）列在 Step 7 報告，不中止；展開不到實名或字面條目在所有帳號都不存在時印警告（不以搜尋零命中判定）。不寫 `Junk` 時垃圾郵件匣照舊進 corpus。 |

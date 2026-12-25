@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -399,6 +400,95 @@ d.execute(sys.argv[2],json.load(open(sys.argv[3])),json.load(open(sys.argv[4])))
         (self.base/'broken/index.json').write_text('{')
         (self.base/'child/index.json').write_text('{')
         with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_a_target_that_breaks_after_a_plan_that_skipped_nothing_is_a_stale_plan(self):
+        # spectra-scenario: archive-mail-tree-scope / A target breaks after a plan that skipped nothing
+        r = Registry.load(self.registry)
+        plan = r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':[]}])
+        self.assertEqual(plan['skipped_targets'], [])
+        (self.base/'child/index.json').write_text('{')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_the_result_names_what_was_left_out(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target unchanged
+        self.assertFalse({'skipped_targets', 'withheld'} & set(execute(self.registry, self.plan, self.manifest)))
+        self.tearDown(); self.doCleanups(); self.setUp()
+        plan = self.skipping_plan()
+        expected = ([{'target_id': 'broken', 'reason': 'index-not-json: index_file'}], ['<held@example.invalid>'])
+        result = execute(self.registry, plan, self.manifest)
+        self.assertEqual((result['skipped_targets'], result['withheld']), expected)
+        result = resume(self.registry, result['job_id'])
+        self.assertEqual((result['skipped_targets'], result['withheld']), expected)
+
+    @unittest.skipIf(os.geteuid() == 0, 'permissions do not bind the superuser')
+    def test_a_folder_without_permission_does_not_stop_the_others_or_the_resume(self):
+        # spectra-scenario: archive-mail-tree-scope / A child folder without permission
+        plan = self.skipping_plan()
+        state = self.base/'broken/state'
+        state.mkdir()
+        data = json.loads(self.registry.read_text())
+        data['targets'][-1]['index_file'] = str(state/'index.json')
+        self.registry.write_text(json.dumps(data))
+        state.chmod(0)
+        self.addCleanup(state.chmod, 0o700)
+        r = Registry.load(self.registry, defer_unreadable=True)
+        plan = r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':['child']}])
+        self.assertEqual(plan['skipped_targets'], [{'target_id': 'broken', 'reason': 'index-unreadable: index_file'}])
+        jobs = []
+        def stop(phase, job):
+            jobs[:] = [job]
+            if phase == 'intake_index': raise RuntimeError('stop')
+        with self.assertRaises(RuntimeError): execute(self.registry, plan, self.manifest, checkpoint=stop)
+        self.assertEqual(resume(self.registry, jobs[0])['phase'], 'complete')
+        self.assert_moved()
+
+    def assert_moved(self):
+        self.assertTrue((self.base/'child/mail/mail.md').is_file())
+        self.assertIn('<m@example.invalid>', self.state('child'))
+
+    def test_no_file_goes_into_a_skipped_target(self):
+        # spectra-scenario: archive-mail-tree-scope / An attachment path inside a skipped target
+        # The root workspace holds the folders of the other targets, so its attachment paths can reach them.
+        def tree():
+            self.tearDown(); self.doCleanups(); self.setUp()
+            plan = self.skipping_plan()
+            data = json.loads(self.registry.read_text())
+            data['targets'][0]['workspace'] = str(self.base)
+            # a healthy target whose folder lies inside the folder of the skipped one
+            inner = self.base/'broken/mail/inner'
+            inner.mkdir()
+            (self.base/'inner.yaml').write_text('filters: []\n')
+            (self.base/'inner.json').write_text('{"version":"1.0","emails":{}}')
+            data['targets'].append(dict(id='inner', parent_id='root', workspace=str(inner), config_file=str(self.base/'inner.yaml'),
+                output_dir=str(inner), index_file=str(self.base/'inner.json'), purpose='inner', filter_axis='test'))
+            self.registry.write_text(json.dumps(data))
+            r = Registry.load(self.registry)
+            return r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':[]}])
+        for path in ['broken/mail/x.csv', 'broken/mail/deep/x.csv', 'Broken/MAIL/x.csv', 'broken/threads.json', 'broken/index.json']:
+            with self.subTest(path):
+                plan = tree()
+                before = sorted((self.base/'broken').rglob('*'))
+                self.manifest['messages'][0]['attachments'][0]['intake_path'] = path
+                with self.assertRaisesRegex(RegistryError, 'skipped target'):
+                    execute(self.registry, plan, self.manifest)
+                self.assertEqual(sorted((self.base/'broken').rglob('*')), before)
+                self.assertFalse((self.base/'root/mail/mail.md').exists())
+        for path in ['broken/mail/inner/x.csv', 'data/x.csv']:
+            with self.subTest(path):
+                plan = tree()
+                self.manifest['messages'][0]['attachments'][0]['intake_path'] = path
+                self.assertEqual(execute(self.registry, plan, self.manifest)['phase'], 'complete')
+                self.assertTrue((self.base/path).is_file())
+
+    def test_mail_that_a_skipped_index_lists_by_now_is_not_captured(self):
+        plan = self.skipping_plan()
+        (self.base/'broken/index.json').write_text(json.dumps(
+            {'version':'1.0','emails':{'<m@example.invalid>':{'file':'../elsewhere/m.md'}}}))
+        with self.assertRaisesRegex(RegistryError, 'stale capture item'):
             execute(self.registry, plan, self.manifest)
         self.assertFalse((self.base/'root/mail/mail.md').exists())
 

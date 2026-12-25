@@ -7,6 +7,7 @@ an execution lock or authorization. See the pending executor contract in #363.
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -14,6 +15,14 @@ import sys
 
 class RegistryError(ValueError):
     pass
+
+
+class Unreadable(RegistryError):
+    """A target that --skip-unreadable leaves out. The reason is a fixed code and a field name, never index text or a
+    path: both can hold what a sender wrote, and the command text shows the reason (#884)."""
+    def __init__(self, tid, code, field='index_file'):
+        self.reason = f"{code}: {field}"
+        super().__init__(f"{tid}: {self.reason}")
 
 
 def _unique_object(pairs):
@@ -45,13 +54,24 @@ def _message_id(value):
             and value.endswith(">") and not any(c.isspace() or ord(c) < 32 for c in value))
 
 
+def _encodable(value):
+    """False for a lone surrogate, which JSON can hold and neither a file name nor the output can."""
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 class Registry:
     FIELDS = {"id", "parent_id", "workspace", "config_file", "output_dir", "index_file",
               "purpose", "filter_axis"}
     PATHS = ("workspace", "config_file", "output_dir", "index_file")
     OPTIONAL_FIELDS = {"attachment_roots"}
 
-    def __init__(self, data, digest=None):
+    def __init__(self, data, digest=None, defer_unreadable=False):
+        """With defer_unreadable, a path that cannot be inspected is left for the reader of that target to meet;
+        without it, one such path refuses the whole registry (#884)."""
         if (not isinstance(data, dict) or set(data) != {"version", "targets"}
                 or type(data["version"]) is not int or data["version"] != 1
                 or not isinstance(data["targets"], list)):
@@ -80,18 +100,21 @@ class Registry:
                 try:
                     target[field] = str(path.resolve())
                 except (OSError, RuntimeError) as error:
-                    raise RegistryError(f"{tid}.{field}: cannot resolve path") from error
+                    if not defer_unreadable:
+                        raise RegistryError(f"{tid}.{field}: cannot resolve path") from error
                 if field != "workspace":
                     # realpath strings alone miss APFS case aliases and hard
                     # links. Never let a future index writer share a config.
                     resolved = Path(target[field])
                     try:
-                        stat = resolved.stat()
-                        inode = (stat.st_dev, stat.st_ino)
+                        info = resolved.stat()
+                        inode = (info.st_dev, info.st_ino)
                     except FileNotFoundError:
                         inode = None  # inventory/scope validation reports stale paths
                     except OSError as error:
-                        raise RegistryError(f"{tid}.{field}: cannot inspect path") from error
+                        if not defer_unreadable:
+                            raise RegistryError(f"{tid}.{field}: cannot inspect path") from error
+                        inode = None
                     if target[field] in used_paths or (inode is not None and inode in used_inodes):
                         raise RegistryError(f"shared canonical config/output/index path: {tid}.{field}")
                     used_paths.add(target[field])
@@ -102,6 +125,10 @@ class Registry:
                 info = index_parent.stat()
                 parent_key = (info.st_dev, info.st_ino)
             except FileNotFoundError:
+                parent_key = str(index_parent)
+            except OSError:
+                if not defer_unreadable:
+                    raise
                 parent_key = str(index_parent)
             if parent_key in used_index_parents:
                 raise RegistryError(f"{tid}: index directories must be distinct (threads.json ownership)")
@@ -114,7 +141,12 @@ class Registry:
                 path = Path(_text(value, f"{tid}.attachment_roots"))
                 if not path.is_absolute():
                     raise RegistryError(f"{tid}.attachment_roots must be absolute")
-                normalized_roots.append(str(path.resolve()))
+                try:
+                    normalized_roots.append(str(path.resolve()))
+                except (OSError, RuntimeError):
+                    if not defer_unreadable:
+                        raise
+                    normalized_roots.append(str(path))
             if len(set(normalized_roots)) != len(normalized_roots):
                 raise RegistryError(f"{tid}.attachment_roots contains duplicate paths")
             target["attachment_roots"] = normalized_roots
@@ -123,9 +155,9 @@ class Registry:
             self.ancestors(tid)  # validate every parent and cycle, including unrelated trees
 
     @classmethod
-    def load(cls, path):
+    def load(cls, path, defer_unreadable=False):
         data, digest = read_json(path)
-        return cls(data, digest)
+        return cls(data, digest, defer_unreadable)
 
     def ancestors(self, tid):
         chain = []
@@ -160,7 +192,7 @@ class Registry:
                  "errors": self.path_errors(tid)} for tid in sorted(self.targets)]
 
     def _target_history(self, key):
-        """The index digest of one target and the location of each of its messages; RegistryError when unreadable."""
+        """The index digest of one target and the location of each of its messages."""
         errors = self.path_errors(key)
         if errors:
             raise RegistryError("; ".join(errors))
@@ -185,36 +217,106 @@ class Registry:
                               "state": "present" if path.is_file() else "historical_index_only"}
         return digest, locations
 
+    def _require_configuration(self, key):
+        """A target whose configuration cannot be read is never left out: its mail could not be told apart (#884)."""
+        try:
+            Path(self.targets[key]["config_file"]).read_bytes().decode("utf-8")
+        except (OSError, ValueError) as error:
+            raise RegistryError(f"{key}.config_file: missing or cannot be read") from error
+
+    def _require_readable(self, key):
+        """Raise Unreadable, naming why, when a folder or the index of a target cannot be read. The checks that
+        _target_history makes come out here with a fixed reason, plus the ones it leaves to the writer."""
+        target = self.targets[key]
+        folders = [("workspace", target["workspace"]), ("output_dir", target["output_dir"])]
+        for field, folder in folders + [("attachment_roots", root) for root in target["attachment_roots"]]:
+            try:
+                with os.scandir(folder) as entries:
+                    next(entries, None)
+                os.stat(os.path.join(folder, "."))  # listing needs read permission, reaching a file needs search
+            except (FileNotFoundError, NotADirectoryError) as error:
+                raise Unreadable(key, "folder-missing", field) from error
+            except OSError as error:
+                raise Unreadable(key, "folder-unreadable", field) from error
+        try:
+            raw = Path(target["index_file"]).read_bytes()
+        except FileNotFoundError as error:
+            raise Unreadable(key, "index-missing") from error
+        except OSError as error:
+            raise Unreadable(key, "index-unreadable") from error
+        try:
+            index = json.loads(raw, object_pairs_hook=_unique_object)
+        except (ValueError, RecursionError) as error:
+            raise Unreadable(key, "index-not-json") from error
+        if (not isinstance(index, dict) or index.get("version") != "1.0"
+                or not isinstance(index.get("emails"), dict)):
+            raise Unreadable(key, "index-wrong-shape")
+        output = Path(target["output_dir"])
+        for mid, entry in index["emails"].items():
+            filename = entry.get("file") if isinstance(entry, dict) else None
+            if (not _message_id(mid) or not _encodable(mid) or not isinstance(filename, str) or not filename
+                    or "\x00" in filename or not _encodable(filename)):
+                raise Unreadable(key, "index-bad-entry")
+            if (Path(filename).is_absolute() or ".." in Path(filename).parts
+                    or not (output / filename).resolve().is_relative_to(output)):
+                raise Unreadable(key, "index-path-outside")
+            try:
+                os.stat(output / filename)
+            except (FileNotFoundError, NotADirectoryError):
+                pass  # history without a file, which the snapshot reports as historical_index_only
+            except OSError as error:
+                raise Unreadable(key, "folder-unreadable", "output_dir") from error
+
+    def _recorded_ids(self, key):
+        """The valid Message-IDs in the index of a target that is left out; none when it does not parse."""
+        try:
+            index = json.loads(Path(self.targets[key]["index_file"]).read_bytes())
+        except (OSError, ValueError, RecursionError):
+            return []
+        emails = index.get("emails") if isinstance(index, dict) else None
+        return [mid for mid in emails if _message_id(mid) and _encodable(mid)] if isinstance(emails, dict) else []
+
     def snapshot(self, tid, skip_unreadable=False):
         """History of the whole tree. With skip_unreadable, an unreadable target other than the root is named in
-        skipped_targets and contributes nothing. The root is never skipped, because every new message is captured
-        there; nor is a target without its configuration file, because its mail could not be told apart (#884)."""
+        skipped_targets and contributes no history; the Message-IDs its index still shows are in skipped_history, so
+        that their mail is not captured again. The root is never skipped, because every new message is captured
+        there; nor is a target whose configuration cannot be read (#884)."""
         root, scope = self.component(tid)
-        history, fingerprints, skipped = {}, {}, []
+        history, fingerprints, skipped, skipped_history = {}, {}, [], {}
+        if skip_unreadable:
+            for key in scope:
+                self._require_configuration(key)
         for key in scope:
-            try:
-                digest, locations = self._target_history(key)
-            except (RegistryError, OSError, RuntimeError) as error:
-                if not skip_unreadable or key == root or not Path(self.targets[key]["config_file"]).is_file():
-                    raise
-                skipped.append({"target_id": key, "reason": str(error)})
-                continue
+            if skip_unreadable:
+                try:
+                    self._require_readable(key)
+                except Unreadable as error:
+                    if key == root:
+                        raise
+                    skipped.append({"target_id": key, "reason": error.reason})
+                    for mid in self._recorded_ids(key):
+                        skipped_history.setdefault(mid, []).append(key)
+                    continue
+            digest, locations = self._target_history(key)
             fingerprints[key] = digest
             for mid, location in locations.items():
                 history.setdefault(mid, []).append(location)
-        return {"root_id": root, "target_ids": [key for key in scope if key in fingerprints],
-                "skipped_targets": skipped, "registry_sha256": self.digest,
-                "index_sha256": fingerprints, "history": history,
-                "unique_message_ids": len(history),
-                "historical_index_only": sum(location["state"] == "historical_index_only"
-                    for locations in history.values() for location in locations)}
+        result = {"root_id": root, "target_ids": [key for key in scope if key in fingerprints],
+                  "registry_sha256": self.digest,
+                  "index_sha256": fingerprints, "history": history,
+                  "unique_message_ids": len(history),
+                  "historical_index_only": sum(location["state"] == "historical_index_only"
+                      for locations in history.values() for location in locations)}
+        # Only with the flag: the fields say that the snapshot may be missing a target.
+        return {**result, "skipped_targets": skipped, "skipped_history": skipped_history} if skip_unreadable else result
 
     def plan(self, snapshot, candidates):
         root = snapshot["root_id"]
         if snapshot["registry_sha256"] != self.digest:
             raise RegistryError("snapshot belongs to a different registry")
         _, scope = self.component(root)
-        skipped = {row["target_id"] for row in snapshot["skipped_targets"]}
+        skipped = {row["target_id"] for row in snapshot.get("skipped_targets", [])}
+        recorded = snapshot.get("skipped_history", {})
         if not isinstance(candidates, list):
             raise RegistryError("candidates must be an array")
         items, seen = [], set()
@@ -242,17 +344,20 @@ class Registry:
                 else:
                     destination = next(key for key in chains[0] if all(key in chain for chain in chains))
                     reason = "ambiguous_intake"
-            # Without this, the root intake would take the mail of a target whose history is unknown (#884).
-            held = sorted(skipped & set(matches)) or sorted(skipped & {destination})
+            # Without this, the root intake would take the mail of a target whose history is unknown, and a sibling
+            # would archive again what the index of that target still lists (#884).
+            held = sorted(skipped & set(matches) | set(recorded.get(mid, []))) or sorted(skipped & {destination})
             if held:
                 items.append({"message_id": mid, "action": "withheld", "skipped_target_ids": held})
                 continue
             items.append({"message_id": mid, "action": "capture", "capture_target_id": root,
                           "destination_target_id": destination, "reason": reason})
-        return {"root_id": root, "registry_sha256": self.digest,
-                "index_sha256": snapshot["index_sha256"], "skipped_targets": snapshot["skipped_targets"],
-                "items": items,
-                "execution_status": "planning_only"}
+        result = {"root_id": root, "registry_sha256": self.digest,
+                  "index_sha256": snapshot["index_sha256"], "items": items,
+                  "execution_status": "planning_only"}
+        if "skipped_targets" in snapshot:
+            result["skipped_targets"] = snapshot["skipped_targets"]
+        return result
 
 
 def main(argv=None):
@@ -279,7 +384,9 @@ def main(argv=None):
             except FileNotFoundError:
                 print(json.dumps({"registered": False, "reason": "registry_absent"}))
                 return 0
-        registry = Registry.load(args.registry)
+        # `match` opens a run over the tree, and one unreadable folder in it must not stop the healthy targets (#884).
+        registry = Registry.load(args.registry, defer_unreadable=args.command == "match"
+                                 or getattr(args, "skip_unreadable", False))
         if args.command == "match":
             output = args.output_dir.resolve()
             matches = [target for target in registry.targets.values()
