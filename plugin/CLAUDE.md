@@ -197,8 +197,8 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 | `distributed_archives` | 歸檔目錄字串清單；空清單 | Step 2.1 讀取已分派歸檔的 Message-ID，併入 capture 層去重集合。 |
 | `sender_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的寄件人符合此軸條件。 |
 | `sender_excludes` | 字串清單；空清單不排除 | Step 4.0：任一寄件人符合即排除整個 thread。 |
-| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To／Cc 符合此軸條件。 |
-| `recipient_excludes` | 字串清單；空清單不排除 | Step 4.0：任一 To／Cc 符合即排除整個 thread。 |
+| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To 符合此軸條件（搜尋列沒有 Cc）。thread 裡有搜尋列沒帶 `to` 時不丟，報告列出數量（#663）。 |
+| `recipient_excludes` | 字串清單；空清單不排除 | Step 4.0：任一 To 符合即排除整個 thread；只在 Cc 的地址不會命中（#663）。 |
 | `subject_includes` | 字串清單；空清單不限制 | Step 4.0：thread 的 bare subject 符合此軸條件。 |
 | `subject_excludes` | 字串清單；空清單不排除 | Step 4.0：bare subject 符合即排除整個 thread。 |
 | `attachment_routing` | 物件；未設定採下列六個內建值 | Step 2／5.5 的附件分類與目標目錄；逐子欄位套用：未提及沿用內建值，明寫整組 replace，不 append。 |
@@ -259,7 +259,7 @@ participant_aliases:
 
 - **附件物件**：六個子欄位為 `data_extensions`、`document_extensions`、`data_keywords`、`document_keywords`、`data_dir`、`documents_dir`；上例列出內建值。這個物件由 Step 2 的 YAML 設定讀取步驟處理，上例的 inline 清單沿用該步驟格式，不是下述 Step 1.0 的清單 parser。自訂時逐子欄位 replace：省略沿用內建值，明寫清單完整取代、`[]` 或空值停用該清單；清單項目轉小寫、空項目丟棄；兩個目錄須為非空字串。未知鍵與型別錯誤具名警告、忽略該鍵，其他合法覆寫仍生效。分類先比使用者寫的清單、再比沿用內建的清單，各自先比檔名 keyword（data 優先）再比副檔名（data 優先），皆未命中則歸類為 document。**BREAKING**：以往沒寫的四個清單是空的，現在沿用內建值；命中你寫的清單的檔案不變，沒命中任何你寫的清單的檔案會再比內建清單（例如 `.csv`、`.xlsx` 可能改歸 data），只寫兩個目錄的設定受影響最大。要維持舊行為請把不要的清單明寫為 `[]`；四個清單都寫出的設定不變。data 寫入 `data_dir`，document 寫入 `documents_dir/{email_md_stem}/`。**沒有頂層 `attachments_dir` 設定或別名**；要改一般附件目錄請用 `attachment_routing.documents_dir`。
 - **兩層篩選**：`filters`／`subject_keywords`／`exclude_mailboxes` 決定搜尋範圍；六個 includes／excludes 在 fetch 後、dedup 前縮小 thread 集合。非空 includes 的每一個軸都必須命中；同軸清單內任一項命中即可。任何 excludes 命中就排除整個 thread，不因另一封信命中 includes 而保留。
-- **比對內容**：不分大小寫的子字串；寄件人及 To／Cc 去除 display name 後比對 email，subject 去除回覆／轉寄前綴後比對。recipient refinement 不宣稱涵蓋 Bcc。空清單、未設定或空項目都不增加該軸限制。
+- **比對內容**：不分大小寫的子字串；寄件人及 To 去除 display name 後比對 email，subject 去除回覆／轉寄前綴後比對。recipient refinement 只看 To，不涵蓋 Cc 與 Bcc。空清單、未設定或空項目都不增加該軸限制。
 - **目前清單 parser**：`filters`、`exclude_mailboxes`、`distributed_archives` 的非空值也必須使用兩格縮排的 block-style 清單。`exclude_mailboxes`／`distributed_archives` 寫成非空 inline list 會被當成空清單而沒有警告，分別失去排除／跨目錄去重效果；零參數模式的 inline `filters` 會得到無 filter 錯誤。六個 refinement 欄位接受 `[]`、空 key，或下例兩格縮排的 block-style 清單；不接受非空 inline list 或 scalar。不要在 key／項目後加 inline comment，也不要替項目加額外引號，因為目前 shell 片段保留原始文字。一般 YAML 支援的寫法不等於此片段都能正規化。
 
 ```yaml
