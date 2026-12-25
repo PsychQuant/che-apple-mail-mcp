@@ -2753,15 +2753,25 @@ class ArchiveArgsStructureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.document = DOCUMENT.read_text()
 
-    def test_the_only_argument_placeholder_is_the_ARGS_RAW_line(self):
+    def assert_only_the_args_raw_line(self, document):
         # Claude Code replaces every unescaped placeholder with the typed text before the agent reads
         # the file, so each extra one re-creates the failure this fixes: the flag showing up as a positional.
         # Escaped means exactly one backslash (#651): `\\$ARGUMENTS` is still replaced, so it counts.
-        hits = [h for h in re.finditer(r"\$ARGUMENTS", self.document)
-                if backslashes_before(self.document, h.start()) != 1]
-        self.assertEqual(len(hits), 1, [self.document.count("\n", 0, h.start()) + 1 for h in hits])
-        start = self.document.rfind("\n", 0, hits[0].start()) + 1
-        self.assertEqual(self.document[start:self.document.find("\n", start)], "ARGS_RAW: $ARGUMENTS")
+        hits = unescaped_arguments(document)
+        self.assertEqual(len(hits), 1, [document.count("\n", 0, hit) + 1 for hit in hits])
+        start = document.rfind("\n", 0, hits[0]) + 1
+        self.assertEqual(document[start:document.find("\n", start)], "ARGS_RAW: $ARGUMENTS")
+
+    def test_the_only_argument_placeholder_is_the_ARGS_RAW_line(self):
+        self.assert_only_the_args_raw_line(self.document)
+
+    def test_the_guard_itself_goes_red_on_a_doubled_or_tripled_backslash(self):
+        # #703: the guard, not only its counting function, is run on a planted line. The old lookbehind misses
+        # both, and an odd/even rule misses the three-backslash one.
+        for planted in ("\\\\$ARGUMENTS", "\\\\\\$ARGUMENTS", "$ARGUMENTS"):
+            with self.subTest(planted=planted), self.assertRaises(AssertionError):
+                self.assert_only_the_args_raw_line(self.document + f"\nsee {planted}\n")
+        self.assert_only_the_args_raw_line(self.document + "\nsee \\$ARGUMENTS\n")   # one backslash does escape
 
     def test_no_indexed_argument_placeholder_survives_even_escaped(self):
         self.assertEqual(re.findall(r"\\?\$ARGUMENTS\[", self.document), [])
