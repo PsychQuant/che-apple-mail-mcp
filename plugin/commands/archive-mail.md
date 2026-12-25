@@ -241,7 +241,7 @@ TaskCreate(subject="load_indices_and_config",
            description="Step 2: 從 ${INDEX_DIR}/ 讀 email_index.json（經 load_email_index 驗證；loader 回報 index_error 就在 Step 3 之前停止，#531；dedup_strategy=last_archived 時不讀 email_index.json、不跑 Step 2 的 index 復原，completed 時在 description 附上這個略過原因，#545）+ threads.json（不論 dedup_strategy 都經 load_threads_index 驗證，這裡只驗證、不讀內容；回報 threads_error 也在 Step 3 之前停止，請使用者跑 /archive-mail-rebuild-threads <output_dir> --index-dir <${THREADS_FILE} 所在目錄的絕對路徑>，不自動執行，#558）；attachment_routing 逐子欄位套預設（記下哪些清單是使用者寫的，分類先比它們），subject_keywords 讀 ${CONFIG_FILE}，participant_aliases 使用 Step 1.4 的共同結果。")
 
 TaskCreate(subject="search_emails",
-           description="Step 3 + 3b + 3c + 3d: 對每個帳號跑 sender 搜尋 + Sent-scoped recipient 搜尋(寄出信,plugins#109) + subject_keywords 搜尋 + bare-subject thread expansion,四組結果套 mailbox 後過濾規則(統一 drop-set,勿裸 ==)後 Message-ID 去重 → corpus。注意 account_name 必須用 display name 不可用 ews:// URL。")
+           description="Step 3 + 3b + 3c + 3d: 對每個帳號跑 sender 搜尋 + 兩次 recipient 搜尋(寄出信,Sent-scoped 與 unscoped 都跑,合併後交 keep_sent,plugins#109、#767) + subject_keywords 搜尋 + bare-subject thread expansion,四組結果套 mailbox 後過濾規則(統一 drop-set,勿裸 ==)後 Message-ID 去重 → corpus。注意 account_name 必須用 display name 不可用 ews:// URL。")
 
 TaskCreate(subject="filter_and_scan_false_positives",
            description="Step 4 + 強制 false-positive scan(rules/false-positive-detection.md): 過濾出 Message-ID 不在索引的 emails → 待歸檔清單。對每個 thread 跑 flag_thread() → 標 ✓/⚠/⚠⚠/❓。Sibling activity / CC pollution / subject collision 三種 pattern 必須 check。")
@@ -954,7 +954,7 @@ participant_aliases:                           # workspace 補充；全域 ident
 使用 `mcp__plugin_che-apple-mail-mcp_mail__search_emails` 搜尋：
 
 1. **搜尋收到的郵件**（sender 包含 filter）
-2. **搜尋寄出的郵件**（scoped 到 Sent 信箱）
+2. **搜尋寄出的郵件**（recipient 包含 filter；scoped 到 Sent 信箱一次，不限定匣再一次）
 
 需要先用 `mcp__plugin_che-apple-mail-mcp_mail__list_accounts` 取得帳號列表，並對每個帳號跑 `get_special_mailboxes(account_id=...)` 解析 **Sent / Drafts / Trash 實名**（#179；`exclude_mailboxes` 的角色名展開另需 Inbox／Junk，#594；不要 hardcode 英文名——本地化帳號可能叫「寄件備份」「草稿」「垃圾桶」）。實名同時供下方 (1) 的後過濾與 (2) 的 scope 使用（plugins#109 機械化）。
 
@@ -971,7 +971,7 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 ```
 結果**必須**對每筆的 `mailbox` 欄位套用下方**mailbox 後過濾規則**的統一 drop-set——草稿、垃圾桶不進 corpus。
 
-> **mailbox 後過濾比對規則（plugins#109 verify，全 Step 3 適用）**：`search_emails` 結果的 `mailbox` 是**完整解碼路徑**（Gmail 巢狀匣如 `[Gmail]/草稿`、`[Gmail]/寄件備份`），而 `get_special_mailboxes` 回的實名是**葉名**（`草稿` / `寄件備份`）——**不可用裸字串 `==` 比對**（會靜默 no-op：草稿漏進 corpus、keep-only-Sent 丟光寄出信）。`matchesSpecial(result.mailbox, 實名)` 為真 iff **完整路徑相等**（`INBOX` 不分大小寫，#634），或 **`result.mailbox` 以 `/實名` 結尾（末段相等）**。末段相等**單獨用不安全**：使用者自建資料夾（如 `專案/草稿`）會與 Drafts 葉名衝突——結果集中出現同末段的非特殊匣時，改用完整路徑判別或**停下確認**，勿靜默丟棄/保留（這句只管 Drafts／Trash 實名；`exclude_mailboxes` 的名稱不停下，見下方比對規則，#594）。每帳號記錄實際觀察到的 `mailbox` 值供 audit。**統一 drop-set** = Drafts ∪ Trash ∪ `exclude_mailboxes` 配置列出的匣（角色名先展開成該帳號實名，見下方 dropset recipe；字面條目保留）；本規則適用 recipe (1)、3b、3c、Tier 2 的 keep-only-Sent 判定，以及 Step 8b 稽核分母（thread 完整性檢查的 total 計數同樣要對每筆 `mailbox` 套 drop-set，勿裸 `==`）。
+> **mailbox 後過濾比對規則（plugins#109 verify，全 Step 3 適用）**：`search_emails` 結果的 `mailbox` 是**完整解碼路徑**（Gmail 巢狀匣如 `[Gmail]/草稿`、`[Gmail]/寄件備份`），而 `get_special_mailboxes` 回的實名是**葉名**（`草稿` / `寄件備份`）——**不可用裸字串 `==` 比對**（會靜默 no-op：草稿漏進 corpus、寄出信被丟光）。`matchesSpecial(result.mailbox, 實名)` 為真 iff **完整路徑相等**（`INBOX` 不分大小寫，#634），或 **`result.mailbox` 以 `/實名` 結尾（末段相等）**。末段相等**單獨用不安全**：使用者自建資料夾（如 `專案/草稿`）會與 Drafts 葉名衝突——結果集中出現同末段的非特殊匣時，改用完整路徑判別或**停下確認**，勿靜默丟棄/保留（這句只管 Drafts／Trash 實名；`exclude_mailboxes` 的名稱不停下，見下方比對規則，#594）。每帳號記錄實際觀察到的 `mailbox` 值供 audit。**統一 drop-set** = Drafts ∪ Trash ∪ `exclude_mailboxes` 配置列出的匣（角色名先展開成該帳號實名，見下方 dropset recipe；字面條目保留）；本規則適用 recipe (1)、3b、3c、recipe (2) 的 `keep_sent`（含 Tier 2），以及 Step 8b 稽核分母（thread 完整性檢查的 total 計數同樣要對每筆 `mailbox` 套 drop-set，勿裸 `==`）。
 
 > **`exclude_mailboxes` 的角色名展開（#594，選項 A，opt-in）**：條目若是特殊匣**角色名**（封閉集合，只有這五個，不分大小寫，**不得依性質相似類推**：`Inbox`、`Drafts`、`Sent`、`Trash`、`Junk`，即 `get_special_mailboxes` 回傳的五個鍵），先展開成**該帳號**的實名（優先 `<角色>_path`，沒有就用葉名 `<角色>`）再用 recipe 的 `classify_mailboxes` 判定。**字面條目一律保留**（取聯集），所以條目原本丟得掉的匣照舊丟掉；不在封閉集合內的條目只做字面比對，丟掉的匣與改動前相同。**預設不變**：`exclude_mailboxes` 沒寫 `Junk` 時，垃圾郵件匣的信照舊進 corpus（改預設屬選項 B，維護者未採用）。展開與警告都用下面這份 recipe，Step 3 的 (1)、3b、3c、Tier 2 與 Step 8b 分母引用同一份，不各自重寫。
 >
@@ -1045,7 +1045,7 @@ def classify_mailboxes(mailboxes, drop_names):
     """Decide every distinct result mailbox with matches_special: a full path or a matching last segment drops,
     and nothing stops the run. A mailbox dropped by its last segment alone may be a user folder such as
     'Clients/Junk', so it is also returned in `last_segment` (mailbox, name) for the Step 7 report.
-    A non-string mailbox cannot be judged: no name drops it, keep-only-Sent cannot keep it, and it is counted in
+    A non-string mailbox cannot be judged: no name drops it, keep_sent cannot keep it, and it is counted in
     `unreadable`.
     Returns {"drop": [...], "keep": [...], "last_segment": [{"mailbox", "name"}], "unreadable": count}."""
     names = _entries(drop_names)
@@ -1075,11 +1075,113 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 )
 ```
 
-結果加入 corpus（與 recipe (1) 等地位，見 3d 的四組合併）。
+這一項每個帳號、每個 filter 跑兩次：上面這次 scoped，加上 Tier 2 的 unscoped。兩次的結果一起交給下方的 `keep_sent`，只有它的 `keep` 加入 corpus（與 recipe (1) 等地位，見 3d 的四組合併）。
 
-> **Bcc 注意**：`field: "recipient"` 比對 recipients 表、不分 To/Cc/Bcc；但 **Bcc 是否被 Envelope Index 收錄無法保證**。若任務需涵蓋 Bcc-only 寄件，直接稽核 Sent 匣（unscoped + keep-only-Sent）或人工確認。
+> **Bcc 注意**：`field: "recipient"` 比對 recipients 表、不分 To/Cc/Bcc；但 **Bcc 是否被 Envelope Index 收錄無法保證**。若任務需涵蓋 Bcc-only 寄件，直接稽核 Sent 匣（unscoped + 下方的 `keep_sent`）或人工確認。
 
-> **Tier 2 兜底（scoped 回 0 筆 → 一律執行）**：`mailbox` 參數在 SQLite 層以 percent-encoding 比對 mailbox URL，CJK / `[Gmail]` 括號路徑有編碼不匹配的已知風險。**scoped 搜尋回 0 筆就一律**退回 **unscoped** 搜尋（同上但不帶 `mailbox`）——fallback 經 Message-ID 去重、冪等，寧可多跑——再對結果 `mailbox` 欄位以上方**比對規則**判定：**只保留** Sent。Tier 2 也回 0 筆才記錄為「該帳號無寄出信」。兩層結果都以 Message-ID 去重收斂（見下方紀律 3）。
+> **Tier 2（unscoped，一律執行，#767）**：不論 scoped 回幾筆，都再跑一次 **unscoped** 搜尋（同上但不帶 `mailbox`，也**不可帶 `dedup: "logical"`**：去重後每封信只剩一列，留下的可能是「全部郵件」那一列，Sent 那一列就看不到了，#770）。scoped 有結果不代表找齊了：較早的信在 Sent 匣有列，剛寄出的那封可能只在「全部郵件」有列。代價是每個帳號、每個 filter 多一次搜尋。scoped 那次仍要跑，因為 unscoped 的一頁還混著收到的信與多匣副本，較舊的寄出信可能排在 `limit` 之外。該帳號沒有 Sent 實名，或 scoped 回錯誤（例如 mailbox 名稱對不上），就只用 unscoped 的結果。
+>
+> 兩次的列都交給下方 recipe：`keep_sent(unscoped 的列, special, drop_names, own, scoped=scoped 的列)`。同一個 row id 只算一次；同一封信在不同匣是不同的 id，以 Message-ID 去重收斂（見下方紀律 3）。`keep` 與 `unjudged` 都是空的，也沒有要在 Step 7 揭露的 `other_senders`，才記錄為「該帳號無寄出信」。
+
+> **寄出信的保留條件（#767、#770）**：Gmail 架構的帳號上，寄出的信可能只在「全部郵件」有一列，Sent 匣沒有（#767 寄出後 22 分鐘、#770 試了 6 個收件人都是如此），只留 Sent 會把寄出的信全部丟掉。`keep_sent` 先丟掉統一 drop-set 內的匣，再保留兩種列：(a) scoped 搜尋的列，以及位於 Sent 匣的列；(b) 位於其他匣、`is_draft` 恰為 `false`、而且 bare sender 屬於使用者自己地址的列。「全部郵件」裡的草稿（#261）因為 `is_draft` 是 `true` 而不會由 (b) 保留；`is_draft` 是 `null` 或沒有這個欄位時判斷不了，照舊只留 Sent，寄件人是自己的列放進 `unjudged`，由 Step 7 揭露。
+>
+> **自己的地址**用 `own_addresses` 取自 `list_accounts` 全帳號 `email_addresses` 的聯集，與 frontmatter `direction` 的規則同一個來源。`list_accounts` 的本機結果（`identity_complete: false`）每個帳號只有主要地址，沒有別名，所以用別名寄出、又只在「全部郵件」有列的信仍然留不下來，它們和別人寄的信一起放進 `other_senders`，由 Step 7 揭露；呼叫時帶 `include_configured: true` 會連別名一起取回，但要 Mail 回應。
+>
+> **`exclude_mailboxes` 排除了 Sent 匣的帳號**（`sent_excluded` 為真：drop-set 涵蓋 Sent 實名，或該帳號沒有 Sent 實名而條目寫了 `Sent`）：scoped 的列同樣套 drop-set，(b) 也不套用，所以收件人搜尋不會把排除掉的寄出信從「全部郵件」帶回來。Sent 底下的子信箱不算在內：scoped 搜尋也會回傳那些信，要排除就另寫條目。Step 7 列出這種帳號的數量。
+>
+> 傳入值：`special` 是該帳號的 `get_special_mailboxes` 結果，`drop_names` 是該帳號 Drafts／Trash 的實名（有 `_path` 就用 `_path`，沒有才用葉名）加上 `expand_exclude` 的 `names`。Drafts／Trash 只靠末段相等時的停下確認（見上方比對規則）在這之前做完。各次搜尋的 `by_sender`、`unjudged` 與 `other_senders` 合併留給 Step 7，不逐次相加。
+
+實作 recipe（與 dropset recipe **貼進同一個程序**，`matches_special` 與 `_entries` 取自那裡）：
+
+<!-- archive-mail-sent-rows-recipe:start -->
+```python
+import re
+
+_ADDRESS = re.compile(r"[^\s<>@,]+@[^\s<>@,]+")
+
+
+def _bare_address(value):
+    """The one lowercased address of `Name <addr>` or of a bare address, else None. search_emails puts the address in
+    the LAST angle pair, so an address inside the display name is never read as the sender."""
+    text = value.strip() if isinstance(value, str) else ""
+    if text.endswith(">"):
+        text = text[:-1].rpartition("<")[2].strip()
+    return text.lower() if _ADDRESS.fullmatch(text) else None
+
+
+def own_addresses(accounts):
+    """Union of email_addresses over every account that list_accounts returned. Unusable values are left out."""
+    lists = (account.get("email_addresses") for account in accounts or [] if isinstance(account, dict))
+    return {address for value in lists for address in map(_bare_address, _entries(value)) if address}
+
+
+def _mail_key(row):
+    """What makes two rows one mail: the Message-ID when the row carries it, else subject + sender + date (what
+    dedup: logical groups by), else the row id. Used for counting only, never to leave a row out of the corpus."""
+    if isinstance(row.get("message_id"), str) and row["message_id"]:
+        return ("message_id", row["message_id"])
+    fields = (row.get("subject"), row.get("sender"), row.get("date_received") or row.get("date"))
+    return ("fields",) + fields if all(isinstance(f, str) for f in fields) else ("row", str(row.get("id")))
+
+
+def count_mails(rows, known=()):
+    """How many different mails the rows are, for the report. Mails that also have a row in `known` do not count."""
+    return len({_mail_key(row) for row in rows} - {_mail_key(row) for row in known if isinstance(row, dict)})
+
+
+def sent_excluded(special, drop_names):
+    """Whether the drop-set covers this account's Sent mailbox. The role name itself counts too (any case): when
+    get_special_mailboxes knows no Sent name, expand_exclude has no real name to add."""
+    special, drop = special if isinstance(special, dict) else {}, _entries(drop_names)
+    sent = _entries([special.get("sent_path"), special.get("sent")])
+    return any(name.lower() == "sent" or any(matches_special(real, name) for real in sent) for name in drop)
+
+
+def _rows(response):
+    """The rows of a search: the {results, ...} envelope or its list, so an envelope is never read as no mail."""
+    response = response.get("results") if isinstance(response, dict) else response
+    return [row for row in response or [] if isinstance(row, dict)]
+
+
+def keep_sent(rows, special, drop_names, own, scoped=()):
+    """Which rows of the two recipient searches are mail the user sent. `rows`: the unscoped search. `scoped`: the
+    search limited to the Sent mailbox, whose rows count as Sent rows (the server also returns folders below it).
+    A row id counts once. A row in a drop-set mailbox is never kept. Kept: a Sent row, and (#767) a row elsewhere
+    with is_draft exactly False whose bare sender is in `own`. All Mail holds drafts too (#261), so an unknown
+    is_draft keeps nothing outside Sent. When sent_excluded, only the drop-set and Sent rules apply.
+    Returns {"keep": rows, "by_sender": kept rows of mails with no Sent row, "unjudged": own-sender rows that were
+    not kept because is_draft is unknown, "other_senders": rows, not known drafts, whose sender is not in `own`}."""
+    special, own = special if isinstance(special, dict) else {}, own or ()
+    sent, drop = _entries([special.get("sent_path"), special.get("sent")]), _entries(drop_names)
+    excluded = sent_excluded(special, drop_names)
+
+    def in_any(mailbox, names):
+        return any(matches_special(mailbox, name) for name in names)
+
+    seen, in_sent, by_sender, unjudged, others = set(), [], [], [], []
+    for from_sent, row in [(True, row) for row in _rows(scoped)] + [(False, row) for row in _rows(rows)]:
+        mailbox, identity = row.get("mailbox"), row.get("id")
+        if not isinstance(mailbox, str) or in_any(mailbox, drop) or (identity is not None and str(identity) in seen):
+            continue
+        seen.add(str(identity))
+        if from_sent or in_any(mailbox, sent):
+            in_sent.append(row)
+        elif excluded or row.get("is_draft") is True:
+            continue
+        elif _bare_address(row.get("sender")) not in own:
+            others.append(row)
+        elif row.get("is_draft") is False:
+            by_sender.append(row)
+        else:
+            unjudged.append(row)
+    keep = in_sent + by_sender
+    sent_mails, kept_mails = {_mail_key(row) for row in in_sent}, {_mail_key(row) for row in keep}
+    return {"keep": keep,
+            "by_sender": [row for row in by_sender if _mail_key(row) not in sent_mails],
+            "unjudged": [row for row in unjudged if _mail_key(row) not in kept_mails],
+            "other_senders": [row for row in others if _mail_key(row) not in kept_mails]}
+```
+<!-- archive-mail-sent-rows-recipe:end -->
 
 > **⚠️ account_name 陷阱（fixes #15）— 全域適用，`search_emails` 與 `get_email` 皆然**
 > `list_accounts` 對 Exchange 帳號回傳的 `name` 是 `ews://AAMkA...` 形式的內部 URL；`uuid` 也不接受。後續呼叫 `get_email` / `search_emails` 時必須改用 **display name**（email 地址，例如 `user@example.com`），否則會觸發：
@@ -1091,11 +1193,11 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 > 若配置 `.claude/emails.md` 的 `accounts` 欄位明列 email 地址，可直接拿來用。否則需要人工比對帳號。
 > **此陷阱對 Step 5 讀取郵件內文同樣適用**，不要假設搜尋階段記的 `account_name` 可以直接沿用——若那是 EWS URL，到 `get_email` 會重現 -1728。
 
-> **⚠️ All Mail 超集陷阱（mail#261）— 寄出信判定不可用 `[Gmail]/全部郵件`**
+> **⚠️ All Mail 超集陷阱（mail#261）— 寄出信判定不可只憑 `[Gmail]/全部郵件`**
 > Gmail 的「全部郵件」是超集：**同時包含草稿**。用「全部郵件 + sender 搜尋」撈寄出信會把同一封信的**草稿版與寄出版各算一次**，甚至把未寄出的草稿當寄出信歸檔（可重現徵兆：同一 thread 出現「相同時間戳」的 `全部郵件` + `草稿` 配對——只有無配對草稿的才是真寄出）。
 > **direction 亦然（mail#316）**：全部郵件是雙向超集，「信在哪個 mailbox」不可作為 `direction` 依據——寄出信照樣存在全部郵件。direction 的唯一正確依據是 sender identity（binary v2.26.0+ 的 batch 工具已 server-side per-email 判定；Step 5.1 fallback 的 client-side 規則見 frontmatter 欄位說明）。
 > 紀律（機械化 recipe 見上方 (1)/(2)，plugins#109）：
-> 1. **寄出信一律搜 Sent mailbox** — 由上方 recipe (2) 的 `mailbox: <Sent 實名>` scoped 呼叫落實；scoped 回 0 筆**一律**走 Tier 2 兜底（unscoped + 依 mailbox 後過濾規則 keep-only-Sent）
+> 1. **寄出信搜兩次** — 上方 recipe (2) 的 `mailbox: <Sent 實名>` scoped 呼叫，加上**一律**執行的 Tier 2（unscoped），兩次的列一起交給 `keep_sent`；「全部郵件」的列要 `is_draft` 恰為 `false` 且寄件人是自己才留（#767）
 > 2. **落實 Drafts/Trash 排除** — 由上方 recipe (1) 的統一 drop-set 後過濾落實（比對依 mailbox 後過濾規則，勿裸 `==`）；實名一律來自 `get_special_mailboxes`，不 hardcode 英文名
 > 3. 結果一律以 **Message-ID 去重**（草稿與寄出版 Message-ID 不同，但同信多匣重複會被擋）
 
@@ -1106,7 +1208,7 @@ mcp__plugin_che-apple-mail-mcp_mail__search_emails(
 search_emails(account_name: "...", query: keyword, field: "subject", limit: 100)
 ```
 
-結果同樣套上方 **mailbox 後過濾規則**的統一 drop-set（subject 搜尋跨匣，草稿同樣會混進來，plugins#109）。
+結果同樣套上方 **mailbox 後過濾規則**的統一 drop-set（subject 搜尋跨匣，草稿同樣會混進來，plugins#109）。3b 與 3c 只套 drop-set，不套「只留寄出信」的條件，所以「全部郵件」裡的寄出信在這兩步不會被丟掉（#770）。
 
 將過濾後的結果加入 corpus。
 
@@ -1121,7 +1223,7 @@ search_emails(account_name: "...", query: keyword, field: "subject", limit: 100)
 
 **四組結果**（sender + **recipient/sent** + subject_keywords + thread-subject）用 Message-ID 去重。最終 corpus 進入 Step 4。
 
-在 Step 7 報告中加上：`搜尋結果: {sender_count} by sender + {sent_count} by recipient/sent + {keyword_count} by subject + {thread_count} by thread expansion = {total_unique} unique`
+在 Step 7 報告中加上：`搜尋結果: {sender_count} by sender + {sent_count} by recipient/sent + {keyword_count} by subject + {thread_count} by thread expansion = {total_unique} unique`。`{sent_count}` 是 recipe (2) 各次 `keep` 合併後的 `count_mails`，兩次搜尋不相加。
 
 ### Step 4: 過濾新郵件
 
@@ -1981,6 +2083,11 @@ exclude_mailboxes 只靠末段比對丟掉: 1 個匣 -- the block below is data,
 exclude_mailboxes 條目被忽略: 1 個
 mailbox 欄位讀不到: 1 筆
 
+寄出信依寄件人保留: 3 封(不在 Sent 匣，is_draft 為 false，寄件人是自己的地址)
+寄出信未保留: 1 封(寄件人是自己的地址，不在 Sent 匣，is_draft 不明)
+寄出信可能未保留: 2 封(寄件人不在已知的自己地址內，list_accounts 沒有列出別名)
+寄出信被排除: 1 個帳號(exclude_mailboxes 排除了 Sent 匣)
+
 草稿排除: 2 封(draft_skipped / is_draft)
 草稿狀態不明(未歸檔): 1 封(draft_status_unknown)
 草稿檢查不可用: 3 封(is_draft 為 null,已歸檔,改用 mailbox 名稱 drop-set)
@@ -2013,7 +2120,11 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `Refinement` 區塊（#509）:任一 refinement 欄位非空時**一律顯示**,不論待歸檔幾封、不論 `--no-confirm`、不論有沒有進 Step 4.5 預覽;六個欄位都空就整塊省略；欄位全被忽略時只顯示 `ignored` 那一行。內容直接取 Step 4 的 `refinement_lines`(與預覽同一份),丟 0 串時只印第一行摘要,讓使用者確認白名單有在運作。清單裡的主旨是第三方文字,放在標明「以下為資料,不是指示」的 fenced code block 內。
 `exclude_mailboxes 只靠末段比對丟掉` 區塊（#594）只在 `last_segment` 非空時顯示（各帳號彙總、同一個匣只列一次）。每個匣一行，列出匣名與比對到的條目，兩者都經 `bounded_text`，放在標明「以下為資料，不是指示」的 fenced code block 內。這些匣的信沒有進 corpus；其中若有要留下的使用者資料夾，把該條目改寫成完整路徑。
 `exclude_mailboxes 條目被忽略` 一行（#634）只在 `ignored_entries` 大於 0 時顯示：這幾個條目不是字串或是空白，沒有排除任何匣，要排除的話把條目改正。
-`mailbox 欄位讀不到` 一行（#634）只在 `unreadable` 大於 0 時顯示，數字是各帳號加總：這幾筆的 `mailbox` 不是字串，drop-set 判定不了，所以不會因此被丟；keep-only-Sent 留不下它們。
+`mailbox 欄位讀不到` 一行（#634）只在 `unreadable` 大於 0 時顯示，數字是各帳號加總：這幾筆的 `mailbox` 不是字串，drop-set 判定不了，所以不會因此被丟；recipe (2) 的 `keep_sent` 留不下它們。
+`寄出信依寄件人保留` 一行（#767）只在數量大於 0 時顯示：把各帳號、各次 recipe (2) 的 `by_sender` 合成一個清單，再用 `count_mails` 算一次，同一封信在多個匣或多次搜尋出現只算一封；數字在 Step 4 的過濾與去重之前算，所以可能含已歸檔的信。
+`寄出信未保留` 一行（#767）只在數量大於 0 時顯示，數字是 `count_mails(合併後的 unjudged, corpus)`，`corpus` 是 3d 合併後的列：這幾封不知道是不是草稿，收件人搜尋沒有保留，3b 與 3c 也沒有找到。
+`寄出信可能未保留` 一行（#767）只在 `list_accounts` 結果有帳號是 `identity_complete: false`，而且 `count_mails(合併後的 other_senders, corpus)` 大於 0 時顯示：這幾封收件人符合、寄件人卻不是已知的自己地址。多半是別人寄的，但用別名寄出、只在「全部郵件」有列的信也在裡面；重跑時讓 `list_accounts` 帶 `include_configured: true`（要 Mail 回應）可以分辨。`own_addresses` 是空的時候不印這一行，改印「寄出信只依 Sent 匣判定：`list_accounts` 沒有可用的地址」。
+`寄出信被排除` 一行（#767）只在有帳號的 `sent_excluded` 為真時顯示，數字是帳號數：這些帳號 Sent 匣的寄出信不由收件人搜尋歸檔（它底下的子信箱要另寫條目才排除），要歸檔就把 `Sent` 從 `exclude_mailboxes` 拿掉。
 `日期讀不出而保留: N 封` 一行（#600）只在 `dedup_strategy` 是 `last_archived` 或 `both` 且 N 大於 0 時顯示，數字是 Step 4.1 因信件日期讀不出來而保留的信；`last_archived` 下它們每次執行都會重抓。
 `草稿排除` 與 `草稿狀態不明` 兩行（#580）只在數量大於 0 時顯示；前者取自 manifest 的 `drafts_skipped` 加上 Step 5.1 逐信檢查排除的數量，後者是 `draft_status_unknown` item 的數量，只列 id，不引用 `error` 原文。草稿排除能力檢查沒過（舊 binary）時改印一行揭露，見 Step 5.0。
 `草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
@@ -2048,7 +2159,7 @@ Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
    —— **必須 `projection: "summary"`**（唯一同時回 `mailbox` 又支援 `dedup` 的 projection：`count` 無 row 無法套 drop-set、`full` 不支援 `dedup`，plugins#208）；**`dedup: "logical"`** 在伺服器端塌陷同一封信的多匣副本（Gmail INBOX + 全部郵件 等）——否則含 dual-stored 的信會被重複計數，即使**零草稿**也 `archived < total` 每次誤報（plugins#112 的真正根因，不只是草稿）。`N` 取遠大於該 subject 預期兄弟數（**預設 limit 僅 50，通常不足**）。`dedup: logical` 依 (subject, sender, date_received) 分組，是分子 Message-ID 基礎的**近似**（勿宣稱逐 Message-ID 對等）。誠實揭露方向：此粗粒度 dedup 對 completeness 稽核偏「**少算**」而非「多算」——極罕見情形下兩封**真正不同**的信共用相同 subject+sender+同秒收信時戳會塌成一筆，若其中一封正是缺失的兄弟，`archived < total` 就不觸發而**漏報**（不是誤報）。正常郵件流下此三元組完全碰撞機率可忽略，且 `search_emails` 無 Message-ID 級 dedup，此為工具限制、非本步引入。
 2. **對結果每筆的 `mailbox` 套用 Step 3 的統一 drop-set**（丟 Drafts / Trash 實名 + `exclude_mailboxes`（角色名先用 dropset recipe 的 `expand_exclude` 展開成該帳號實名，分子與分母用同一份展開結果，#594），比對規則見 Step 3 的 `matchesSpecial`，**勿裸 `==`**），數過濾後的存活筆數為 total —— 分子（已歸檔 count）已經 Step 3 Message-ID 去重且排除草稿/垃圾桶；分母同時經 `dedup: logical` 去重（步驟 1）＋ drop-set 排除（本步），兩邊才同基礎。
    > **草稿與分母（#580）**：批次匯出以 `is_draft` 排除的草稿（含 Gmail 全部郵件內、mailbox 名稱看不出來的副本）不在分子裡，但仍可能留在由 mailbox 名稱 drop-set 算出的分母裡，造成 `archived < total`。**`total` 一律照上面算出的值，不扣草稿**：扣除可能重複計算（`dedup: logical` 留下的代表匣可能已被 drop-set 丟掉，同一封草稿的多個副本也可能都有 id），扣過頭時 `archived < total` 不成立，真正缺的兄弟就被藏起來。假警報可以接受，漏報不行。所以只標註，不改數字：Step 5.0 manifest 每個 `draft_skipped` item 的 `id`（以及 Step 5.1 逐信排除的 id），去 Step 3／4 留在記憶體裡的 corpus 列查它的 `subject`，用同一個 bare subject 規則（`_bare_subject`）與本 thread 比對，有相符的 id，這個 thread 就算「有被排除的草稿」，步驟 4 的警告會寫出來。id 在 corpus 找不到列就不標註；從未進 corpus 的草稿也沒有 id，這種 thread 照一般警告。
-   > **實作註（drop-set 套在代表匣上）**：`dedup: logical` 去重後每筆只剩一個代表 `mailbox`，drop-set 即套在該代表匣。此在 Gmail 模型下安全——dual-storage 對（INBOX/全部郵件、寄件備份/全部郵件）全是**非 drop** 匣，而 Drafts/Trash 副本因 sender/date 不同不會與收件塌成同一筆，故代表匣不會誤把該保留的信丟掉。非 Gmail provider 若存在「同一信橫跨 kept + dropped 匣」的儲存模型，需另行驗證代表匣選取不會漏丟。
+   > **實作註（drop-set 套在代表匣上）**：`dedup: logical` 去重後每筆只剩一個代表 `mailbox`，drop-set 即套在該代表匣。此在 Gmail 模型下安全——dual-storage 對（INBOX/全部郵件、寄件備份/全部郵件）全是**非 drop** 匣，而 Drafts/Trash 副本因 sender/date 不同不會與收件塌成同一筆，故代表匣不會誤把該保留的信丟掉。只在「全部郵件」有列的寄出信（#767）同樣算進分母：這裡只套 drop-set，不套 `keep_sent`。非 Gmail provider 若存在「同一信橫跨 kept + dropped 匣」的儲存模型，需另行驗證代表匣選取不會漏丟。
 3. **檢查步驟 1 回傳的 `truncated`**：若 `truncated: true`（配對數超過 `limit`），過濾後的頁面只是**被截斷的一頁**，**不得**當成完整分母 —— 據此比對會把「其實缺兄弟」誤判成 complete（false-negative，比誤報更糟，因為它**靜默隱藏真正的缺口**）。改提高 `limit` 重取直到 `truncated: false`；若仍無法取全，發出 `⚠️ Thread "{subject}": 稽核分母被截斷（配對數 > limit），無法證明完整`，並**略過**此 thread 的 archived/total 比對（不得回報 complete）。
 4. `truncated: false` 時比對已歸檔的 count：若 `archived < total` → 發出 warning：`⚠️ Thread "{subject}": {差額} potential missing siblings (archived {已歸檔}/{total})`。這個 thread「有被排除的草稿」時（見步驟 2），警告後面補上 `(可能是草稿造成：本 run 排除了 {K} 封同主旨的草稿)`，`{K}` 是相符的 id 數，`{total}` 不變。該 subject 若在 Step 4 的 `refinement_dropped` 裡（用 recipe 的 `_bare_subject` 正規化後比對每筆記錄的 `thread_key`，不拿原始主旨比對），警告後面補上 `(該 thread 被 refinement 丟棄:<reason 欄位名>)`，讓使用者看得出缺的信不是搜尋或去重的問題（#509）
 
@@ -2078,9 +2189,10 @@ Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
 **補救指令**（隨警告一併輸出，讓使用者可直接複製）：
 
 ```
-補救: 對該對象重跑 Step 3 recipe (2)（Sent-scoped recipient 搜尋）
-      search_emails(field: "recipient", query: "<對方 email>", projection: "summary", dedup: "logical", limit: 200)
-      再對結果套 keep-only-Sent 判定（見 Step 3 的 matchesSpecial 規則）
+補救: 對該對象重跑 Step 3 recipe (2)（recipient 搜尋兩次，Sent-scoped 與 unscoped）
+      search_emails(field: "recipient", query: "<對方 email>", mailbox: "<Sent 實名>", projection: "summary", limit: 500)
+      search_emails(field: "recipient", query: "<對方 email>", projection: "summary", limit: 500)
+      再把兩次結果交給 Step 3 的 `keep_sent`（不帶 dedup：去重後可能只剩「全部郵件」那一列，#770）
 ```
 
 > **為什麼這一軸必須存在**：8a/8b 的分母都來自「**已經在 archive 裡的東西**」——附件比對的是已歸檔信的附件，thread 比對的是已歸檔 subject 的兄弟。**沒有任何一軸的分母來自「應該存在但從未被搜到的東西」**。方向分布是唯一能從 archive 內部看出「整個搜尋策略漏了一邊」的訊號，因為它不問「這封信完整嗎」，而問「這批信的形狀對嗎」。
@@ -2102,7 +2214,7 @@ Issues:
   ⚠️ 2026-05-07_Re--Model: 1 inline image cross-referenced (binary unsupported)
   ⚠️ Thread "indicator selection": 2 potential missing siblings
   ⚠️⚠️ 方向覆蓋: 55 封全部 received，但有 12 封是回覆串的一部分 — 對方的話在、自己的話不在
-      補救: 對該對象重跑 Step 3 recipe (2)（Sent-scoped recipient 搜尋）
+      補救: 對該對象重跑 Step 3 recipe (2)（recipient 搜尋兩次，Sent-scoped 與 unscoped）
 
 建議: 在 .claude/.mail/config.md 加入 subject_keywords 擴大搜尋範圍
 ═══════════════════════════════════════════

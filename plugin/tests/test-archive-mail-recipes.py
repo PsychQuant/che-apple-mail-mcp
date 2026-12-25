@@ -773,11 +773,288 @@ class ArchiveDropSetSopTests(unittest.TestCase):
         self.assertIn("Step 7 lists each one", entry)
 
 
+class ArchiveSentRowsRecipeTests(unittest.TestCase):
+    """#767 / #770: on a Gmail-type account the only row of a sent mail can be the one in All Mail."""
+    OWN = {"me@example.org"}
+    GMAIL = {"inbox": "INBOX", "inbox_path": "INBOX", "drafts": "草稿", "drafts_path": "[Gmail]/草稿",
+             "sent": "寄件備份", "sent_path": "[Gmail]/寄件備份", "trash": "垃圾桶", "trash_path": "[Gmail]/垃圾桶"}
+    DROP = ["草稿", "[Gmail]/草稿", "垃圾桶", "[Gmail]/垃圾桶"]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.drop = recipe("dropset")
+        cls.sent = dict(cls.drop)                       # the SOP pastes both recipes into one program
+        exec(compile(recipe_code("sent-rows"), str(DOCUMENT) + ":sent-rows", "exec"), cls.sent)
+
+    def row(self, id, mailbox="[Gmail]/全部郵件", is_draft=False, sender="Me <me@example.org>", subject="Plan",
+            date="2026-11-28T02:00:00Z", **extra):
+        return {"id": id, "mailbox": mailbox, "is_draft": is_draft, "sender": sender, "subject": subject,
+                "date_received": date, **extra}
+
+    def ids(self, rows, drop=None, own=None, special=None, scoped=()):
+        out = self.sent["keep_sent"](rows, self.GMAIL if special is None else special,
+                                     self.DROP if drop is None else drop, self.OWN if own is None else own, scoped)
+        return {name: [r["id"] for r in found] for name, found in out.items()}
+
+    def keep(self, rows, **options):
+        out = self.ids(rows, **options)
+        out.pop("other_senders")                        # its own tests below
+        return out
+
+    def test_an_older_sent_row_does_not_hide_a_mail_that_was_just_sent(self):
+        # review of #767: the scoped search finds the older mail, the new one has an All Mail row only
+        old = self.row("1", mailbox="[Gmail]/寄件備份", subject="Old", date="2026-10-01T02:00:00Z")
+        out = self.keep([self.row("9"), old, self.row("2", subject="Old", date="2026-10-01T02:00:00Z")], scoped=[old])
+        self.assertEqual(sorted(out["keep"]), ["1", "2", "9"])          # row 1 once, though both searches return it
+        self.assertEqual(out["by_sender"], ["9"])
+
+    def test_a_row_id_counts_once_across_the_two_searches(self):
+        old = self.row("1", mailbox="[Gmail]/寄件備份")
+        self.assertEqual(self.keep([old, dict(old, id=1), self.row("7", subject="B"), self.row("7", subject="B")], scoped=[old]),
+                         {"keep": ["1", "7"], "by_sender": ["7"], "unjudged": []})
+        no_id = {key: value for key, value in old.items() if key != "id"}
+        self.assertEqual(len(self.sent["keep_sent"]([no_id, dict(no_id)], self.GMAIL, self.DROP, self.OWN)["keep"]), 2)
+
+    def test_each_search_is_enough_alone(self):
+        old = self.row("1", mailbox="[Gmail]/寄件備份")
+        self.assertEqual(self.keep([], scoped=[old])["keep"], ["1"])            # the old mail is past the unscoped page
+        self.assertEqual(self.keep([self.row("9")], scoped=[])["keep"], ["9"])
+        self.assertEqual(self.keep([self.row("9")], scoped=None)["keep"], ["9"])
+
+    def test_a_scoped_row_is_a_sent_row_whatever_its_path_sender_or_draft_status(self):
+        # the server also returns folders below the Sent mailbox, and mail sent from an alias
+        rows = [self.row("1", mailbox="[Gmail]/寄件備份/2020", sender="Alias <alias@example.org>", is_draft=None)]
+        self.assertEqual(self.ids([], scoped=rows), {"keep": ["1"], "by_sender": [], "unjudged": [], "other_senders": []})
+        self.assertEqual(self.keep([], scoped=rows, drop=self.DROP + ["2020"])["keep"], [])      # the drop-set comes first
+
+    def test_an_envelope_is_read_like_its_rows(self):
+        old = self.row("1", mailbox="[Gmail]/寄件備份")
+        envelope = lambda *rows: {"results": list(rows), "returned": len(rows), "limit": 100, "truncated": False}
+        self.assertEqual(self.keep(envelope(self.row("9")), scoped=envelope(old))["keep"], ["1", "9"])
+
+    def test_mail_from_an_unlisted_address_is_returned_for_the_report(self):
+        # an alias that list_accounts does not list looks like mail from someone else
+        rows = [self.row("1", sender="Alias <alias@example.org>"), self.row("2", sender="alias@example.org", is_draft=True),
+                self.row("3", sender=None, is_draft=None, subject="B"), self.row("4", sender="x@example.invalid", mailbox="[Gmail]/垃圾桶"),
+                self.row("5")]
+        self.assertEqual(self.ids(rows), {"keep": ["5"], "by_sender": ["5"], "unjudged": [], "other_senders": ["1", "3"]})
+
+    def test_a_mail_kept_from_sent_is_not_reported_as_from_an_unlisted_address(self):
+        alias = {"sender": "alias@example.org"}
+        rows = [self.row("1", **alias), self.row("2", mailbox="[Gmail]/寄件備份", **alias)]
+        self.assertEqual(self.ids(rows)["other_senders"], [])
+
+    def test_mails_that_another_search_found_are_not_counted(self):
+        count = self.sent["count_mails"]
+        corpus = [self.row("8", mailbox="INBOX"), None]
+        self.assertEqual(count([self.row("1"), self.row("2", subject="B")], corpus), 1)
+        self.assertEqual(count([self.row("1")], []), 1)
+
+    def test_a_sent_mail_that_only_has_an_all_mail_row_is_kept_and_reported(self):
+        out = self.keep([self.row("1"), self.row("2", mailbox="[Gmail]/垃圾桶", is_draft=True)])     # the rows of #767
+        self.assertEqual(out, {"keep": ["1"], "by_sender": ["1"], "unjudged": []})
+
+    def test_a_draft_in_all_mail_is_never_kept_as_sent(self):
+        # #261: All Mail holds the drafts too, from the same sender and often with the same date
+        out = self.keep([self.row("1"), self.row("2", is_draft=True), self.row("3", mailbox="[Gmail]/草稿", is_draft=True),
+                         self.row("4", is_draft=True, subject="Never sent")])
+        self.assertEqual(out, {"keep": ["1"], "by_sender": ["1"], "unjudged": []})
+
+    def test_an_unknown_draft_status_keeps_only_sent_and_is_reported(self):
+        missing = self.row("5")
+        del missing["is_draft"]
+        rows = [self.row("1", is_draft=None), self.row("2", mailbox="[Gmail]/寄件備份", is_draft=None, subject="Other"),
+                self.row("3", is_draft=0), self.row("4", is_draft="false"), missing]
+        self.assertEqual(self.keep(rows), {"keep": ["2"], "by_sender": [], "unjudged": ["1", "3", "4", "5"]})
+
+    def test_mail_from_someone_else_is_not_sent_mail(self):
+        rows = [self.row("1", sender="Ann <ann@example.org>"),
+                self.row("2", sender="me@example.org <ann@example.org>"),            # an own address as the display name
+                self.row("3", sender="<me@example.org> <ann@example.org>"),
+                self.row("4", sender="Me <me@example.org.example.invalid>"),
+                self.row("5", sender="Me"), self.row("6", sender=None),
+                self.row("7", sender="Ann <ann@example.org>", is_draft=None)]
+        self.assertEqual(self.keep(rows), {"keep": [], "by_sender": [], "unjudged": []})
+
+    def test_the_bare_sender_is_compared_without_case_or_display_name(self):
+        rows = [self.row("1", sender="Lin, Mei <Me@Example.ORG>"), self.row("2", sender=" <me@example.org>"),
+                self.row("3", sender="me@example.org")]
+        self.assertEqual(self.keep(rows)["keep"], ["1", "2", "3"])
+
+    def test_the_drop_set_comes_first(self):
+        rows = [self.row("1", mailbox="[Gmail]/垃圾桶"), self.row("2", mailbox="Old/2020"),
+                self.row("3", mailbox="[Gmail]/草稿", is_draft=None), self.row("4", mailbox="INBOX")]
+        self.assertEqual(self.keep(rows, drop=self.DROP + ["2020"]), {"keep": ["4"], "by_sender": ["4"], "unjudged": []})
+
+    def test_excluding_sent_is_not_undone_through_all_mail(self):
+        names, _ = self.drop["expand_exclude"](["Sent"], self.GMAIL)
+        rows = [self.row("1"), self.row("2", mailbox="[Gmail]/寄件備份"), self.row("3", is_draft=None)]
+        self.assertEqual(self.ids(rows, drop=self.DROP + names, scoped=[rows[1]]),
+                         {"keep": [], "by_sender": [], "unjudged": [], "other_senders": []})
+
+    def test_excluding_sent_holds_when_the_account_reports_no_sent_name(self):
+        special = {key: value for key, value in self.GMAIL.items() if not key.startswith("sent")}
+        for entry in ("Sent", "sent", "SENT"):
+            names, unresolved = self.drop["expand_exclude"]([entry], special)
+            with self.subTest(entry=entry):
+                self.assertEqual(unresolved, [entry])
+                self.assertTrue(self.sent["sent_excluded"](special, self.DROP + names))
+                self.assertEqual(self.keep([self.row("1")], special=special, drop=self.DROP + names)["keep"], [])
+        self.assertEqual(self.keep([self.row("1")], special=special)["keep"], ["1"])      # no exclusion: kept by sender
+
+    def test_sent_excluded_needs_the_sent_mailbox_itself(self):
+        excluded = self.sent["sent_excluded"]
+        for names in (["寄件備份"], ["[Gmail]/寄件備份"], ["Junk", "Sent"]):
+            with self.subTest(names=names):
+                self.assertTrue(excluded(self.GMAIL, names))
+        for names in ([], None, self.DROP, ["Old/寄件備份"], ["Sent/2020"], ["Archive/Sent"], ["Sentinel"]):
+            with self.subTest(names=names):
+                self.assertFalse(excluded(self.GMAIL, names))
+        self.assertFalse(excluded({"sent": "Sent"}, ["Drafts"]))
+        self.assertTrue(excluded({"sent": "寄件備份"}, ["寄件備份"]))      # the leaf name alone, no sent_path
+
+    def test_a_mail_that_also_has_a_sent_row_is_not_counted_as_kept_by_sender(self):
+        rows = [self.row("1"), self.row("2", mailbox="[Gmail]/寄件備份"),
+                self.row("3", subject="B", message_id="<b@example.org>"),
+                self.row("4", subject="B", message_id="<b@example.org>", mailbox="[Gmail]/寄件備份"),
+                self.row("5", subject="C", is_draft=None), self.row("6", subject="C", mailbox="[Gmail]/寄件備份")]
+        out = self.keep(rows)
+        self.assertEqual((sorted(out["keep"]), out["by_sender"], out["unjudged"]), (["1", "2", "3", "4", "6"], [], []))
+
+    def test_the_order_of_the_rows_does_not_change_the_answer(self):
+        rows = [self.row("1"), self.row("2", mailbox="[Gmail]/寄件備份"), self.row("3", subject="B")]
+        for order in itertools.permutations(rows):
+            with self.subTest(order=[r["id"] for r in order]):
+                out = self.keep(order)
+                self.assertEqual((sorted(out["keep"]), out["by_sender"]), (["1", "2", "3"], ["3"]))
+
+    def test_one_mail_counts_once_across_mailboxes_and_searches(self):
+        count = self.sent["count_mails"]
+        copies = [self.row("1"), self.row("2", mailbox="INBOX"), self.row("1")]
+        self.assertEqual(count(copies), 1)
+        self.assertEqual(count(copies + [self.row("3", date="2026-11-28T02:00:01Z")]), 2)
+        self.assertEqual(count([self.row("1", message_id="<a@example.org>"), self.row("2", message_id="<b@example.org>")]), 2)
+        self.assertEqual(count([self.row("1", message_id="<a@example.org>"),
+                                self.row("2", message_id="<a@example.org>", date="2026-11-28T02:00:09Z")]), 1)
+        summary = {"id": "9", "date": "2026-11-28T02:00:00Z", "sender": "Me <me@example.org>", "subject": "Plan"}
+        self.assertEqual(count([self.row("1"), summary]), 1)                            # full and summary rows of one mail
+        self.assertEqual(count([]), 0)
+
+    def test_rows_without_subject_sender_and_date_are_never_merged(self):
+        self.assertEqual(self.sent["count_mails"]([{"id": "1"}, {"id": "2"}, {"id": "2"}]), 2)
+
+    def test_malformed_rows_and_unreadable_mailboxes_are_not_kept(self):
+        rows = [None, "x", self.row("1", mailbox=None), self.row("2", mailbox=3), self.row("3", mailbox=["INBOX"])]
+        self.assertEqual(self.keep(rows), {"keep": [], "by_sender": [], "unjudged": []})
+        self.assertEqual(self.keep(None), {"keep": [], "by_sender": [], "unjudged": []})
+
+    def test_without_own_addresses_or_special_names_the_rule_keeps_less_not_more(self):
+        rows = [self.row("1"), self.row("2", mailbox="[Gmail]/寄件備份", subject="Other")]
+        self.assertEqual(self.keep(rows, own=set())["keep"], ["2"])                 # keep-only-Sent, as before
+        self.assertEqual(self.sent["keep_sent"](rows, None, self.DROP, set())["keep"], [])
+        self.assertEqual(self.sent["keep_sent"](rows, self.GMAIL, self.DROP, None)["keep"], [rows[1]])
+        self.assertEqual(self.keep(rows, own=set(), special={"sent": "寄件備份"})["keep"], ["2"])     # leaf name only
+
+    def test_own_addresses_is_the_union_over_all_accounts(self):
+        own = self.sent["own_addresses"]
+        accounts = [{"email_addresses": ["Me@Example.org", " alias@example.org "]}, {"email_addresses": []},
+                    {"email_addresses": "work@example.invalid"}, {"email_addresses": [None, 5, "", "not-an-address"]},
+                    {"name": "ews://AAMk"}, None]
+        self.assertEqual(own(accounts), {"me@example.org", "alias@example.org", "work@example.invalid"})
+        self.assertEqual(own(None), set())
+
+
+class ArchiveSentRowsSopTests(unittest.TestCase):
+    def paragraph(self, start):
+        text = DOCUMENT.read_text()
+        self.assertEqual(text.count(start), 1)
+        rest = text[text.index(start):]
+        return rest[:rest.index("\n")]
+
+    def test_both_recipient_searches_always_run(self):
+        section = between(DOCUMENT.read_text(), "**(2) 寄出的郵件**", "<!-- archive-mail-sent-rows-recipe:start -->")
+        self.assertIn("每個帳號、每個 filter 跑兩次", section)
+        rule = self.paragraph("> **Tier 2（unscoped，一律執行，#767）**")
+        for word in ("不論 scoped 回幾筆，都再跑一次 **unscoped** 搜尋", "不可帶 `dedup: \"logical\"`", "scoped 那次仍要跑",
+                     "該帳號沒有 Sent 實名，或 scoped 回錯誤"):
+            with self.subTest(word=word):
+                self.assertIn(word, rule)
+        self.assertIn("`keep_sent(unscoped 的列, special, drop_names, own, scoped=scoped 的列)`", section)
+        self.assertIn("只有它的 `keep` 加入 corpus", section)
+
+    def test_no_place_makes_the_unscoped_search_depend_on_the_scoped_one(self):
+        text = DOCUMENT.read_text()
+        for gone in ("scoped 回 0 筆", "scoped 搜尋回 0 筆", "keep-only-Sent", "**只保留** Sent"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, text)
+        task = next(line for line in text.split("\n") if 'description="Step 3 + 3b + 3c + 3d' in line)
+        self.assertIn("Sent-scoped 與 unscoped 都跑", task)
+        self.assertIn("**一律**執行的 Tier 2（unscoped）", self.paragraph("> 1. **寄出信搜兩次**"))
+
+    def test_3b_and_3c_do_not_apply_the_sent_rule(self):
+        self.assertIn("3b 與 3c 只套 drop-set，不套「只留寄出信」的條件", DOCUMENT.read_text())
+
+    def test_excluding_sent_is_described_where_it_is_configured(self):
+        self.assertIn("scoped 的列同樣套 drop-set，(b) 也不套用", self.paragraph("> **`exclude_mailboxes` 排除了 Sent 匣的帳號**"))
+        row = next(line for line in (PLUGIN / "CLAUDE.md").read_text().split("\n") if line.startswith("| `exclude_mailboxes` |"))
+        self.assertIn("排除 `Sent` 時，收件人搜尋不歸檔該帳號 Sent 匣的寄出信（它底下的子信箱要另寫條目）", row)
+
+    def test_the_recipe_inputs_are_described_once(self):
+        rule = self.paragraph("> 傳入值：`special` 是該帳號的")
+        self.assertIn("`by_sender`、`unjudged` 與 `other_senders` 合併留給 Step 7", rule)
+
+    def test_the_own_address_source_is_named(self):
+        rule = self.paragraph("> **自己的地址**用")
+        for word in ("`own_addresses`", "`list_accounts`", "`email_addresses`", "`include_configured: true`"):
+            with self.subTest(word=word):
+                self.assertIn(word, rule)
+
+    def test_no_recipient_search_in_the_sop_passes_logical_dedup(self):
+        text = DOCUMENT.read_text()
+        calls = re.findall(r"search_emails\([^()]*\)", text)
+        recipient = [call for call in calls if re.search(r'field: "recipient"', call)]
+        self.assertGreaterEqual(len(recipient), 3)                                     # recipe (2) and the 8d remedy
+        for call in recipient:
+            with self.subTest(call=call):
+                self.assertNotIn("dedup", call)
+
+    def test_the_8d_remedy_applies_the_same_rule(self):
+        remedy = sop_section("### Step 8: 覆蓋率稽核")
+        remedy = remedy[remedy.index("補救: 對該對象重跑 Step 3 recipe (2)"):][:700]
+        self.assertIn("`keep_sent`", remedy)
+        self.assertEqual(remedy.count('search_emails(field: "recipient"'), 2)
+        self.assertEqual(remedy.count('mailbox: "<Sent 實名>"'), 1)
+
+    def test_step_7_reports_what_an_incomplete_address_list_may_have_missed(self):
+        step7 = sop_section("### Step 7: 輸出報告")
+        self.assertIn("寄出信可能未保留: ", step7)
+        rule = self.paragraph("`寄出信可能未保留` 一行（#767）")
+        for word in ("`identity_complete: false`", "`count_mails(合併後的 other_senders, corpus)` 大於 0", "`include_configured: true`",
+                     "`own_addresses` 是空的時候不印這一行，改印「寄出信只依 Sent 匣判定：`list_accounts` 沒有可用的地址」"):
+            with self.subTest(word=word):
+                self.assertIn(word, rule)
+
+    def test_step_7_reports_accounts_whose_sent_mailbox_is_excluded(self):
+        self.assertIn("寄出信被排除: ", sop_section("### Step 7: 輸出報告"))
+        self.assertIn("`sent_excluded` 為真時顯示", self.paragraph("`寄出信被排除` 一行（#767）"))
+
+    def test_the_sent_count_of_the_search_line_is_not_a_sum_of_two_searches(self):
+        self.assertIn("`{sent_count}` 是 recipe (2) 各次 `keep` 合併後的 `count_mails`，兩次搜尋不相加", DOCUMENT.read_text())
+
+    def test_step_7_reports_both_counts(self):
+        step7 = sop_section("### Step 7: 輸出報告")
+        self.assertIn("寄出信依寄件人保留: ", step7)
+        self.assertIn("寄出信未保留: ", step7)
+        for start in ("`寄出信依寄件人保留` 一行（#767）", "`寄出信未保留` 一行（#767）"):
+            with self.subTest(start=start):
+                self.assertIn("`count_mails", self.paragraph(start))
+
+
 class ArchiveMalformedInputSopTests(unittest.TestCase):
     def test_step_7_reports_unreadable_mailboxes(self):
         step7 = DOCUMENT.read_text()
         self.assertIn("`mailbox 欄位讀不到` 一行（#634）只在 `unreadable` 大於 0 時顯示", step7)
-        self.assertIn("keep-only-Sent 留不下它們", step7)
+        self.assertIn("recipe (2) 的 `keep_sent` 留不下它們", step7)
 
     def test_step_3_carries_unreadable_to_step_7(self):
         text = DOCUMENT.read_text()
