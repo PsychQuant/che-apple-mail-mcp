@@ -40,6 +40,76 @@ def recipe(name):
     return namespace
 
 
+CHANGELOG = DOCUMENT.parents[1] / "CHANGELOG.md"
+LAST_ARCHIVED_AUDIT = "`/archive-mail`: for an unregistered target with `dedup_strategy: last_archived`"   # the #545 entry
+
+
+def changelog_entries(changelog):
+    """The list items of the plugin changelog: a line starting with `- `, with the lines that continue it."""
+    entries = []
+    for line in changelog.split("\n"):
+        if line.startswith("- "):
+            entries.append(line)
+        elif line.startswith("  ") and line.strip() and entries and entries[-1] is not None:
+            entries[-1] += "\n" + line
+        else:
+            entries.append(None)   # a blank line or a heading ends the entry before it
+    return [entry for entry in entries if entry is not None]
+
+
+def changelog_entry(issue, opening, changelog=None):
+    """The one entry about `issue` that starts with `opening`, wherever a release moved it (#775, #850).
+
+    The issue number alone is not enough: a later entry may mention it. The opening alone is not either:
+    several entries start with the same command name."""
+    text = CHANGELOG.read_text() if changelog is None else changelog
+    found = [entry for entry in changelog_entries(text)
+             if entry.startswith("- " + opening) and re.search(rf"#{issue}(?!\d)", entry)]
+    if len(found) != 1:
+        raise AssertionError(f"expected one changelog entry for #{issue} starting {opening!r}, found {len(found)}")
+    return found[0]
+
+
+class ChangelogEntryTests(unittest.TestCase):
+    TEXT = """## [Unreleased]
+
+### Changed
+
+- Later: the scan recipe is mentioned again, and [#604](x) with it. It quotes the old wording.
+
+## [3.0.0] - 2026-10-27
+
+### Changed
+
+- The scan recipe is new ([#604](x)).
+  Its second line belongs to it.
+- The scan recipe is new for #6040 as well.
+
+### Fixed
+
+- Something else ([#604](x)).
+"""
+
+    def test_a_later_mention_and_a_later_heading_do_not_change_the_choice(self):
+        entry = changelog_entry(604, "The scan recipe is new", self.TEXT)
+        self.assertEqual(entry, "- The scan recipe is new ([#604](x)).\n  Its second line belongs to it.")
+
+    def test_none_or_two_matches_fail_by_naming_the_issue(self):
+        for issue, opening in [(604, "Nothing"), (999, "The scan recipe is new"), (604, "")]:
+            with self.subTest(issue=issue, opening=opening), self.assertRaisesRegex(AssertionError, f"#{issue}"):
+                changelog_entry(issue, opening, self.TEXT)
+
+    def test_the_real_entries_survive_a_new_release_on_top(self):
+        text = CHANGELOG.read_text()
+        newer = text.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Changed\n\n- See `archive-mail-scan-recipe` "
+                             "([#604](x), [#545](x), [#540](x)); it still works.\n\n### Fixed\n\n- `--no-confirm` again (#540).\n", 1)
+        self.assertNotEqual(newer, text)
+        for issue, opening in [(604, "`/archive-mail` Step 8.5 now has one fixed directory-scan recipe"),
+                               (545, LAST_ARCHIVED_AUDIT), (540, "`/archive-mail --no-confirm` was never parsed")]:
+            with self.subTest(issue=issue):
+                self.assertEqual(changelog_entry(issue, opening, newer), changelog_entry(issue, opening, text))
+
+
 class ArchiveDateRecipesTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -762,9 +832,7 @@ class ArchiveDropSetSopTests(unittest.TestCase):
                 self.assertIn(word, rule)
 
     def test_the_changelog_no_longer_promises_a_stop_and_its_claim_is_true(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#594]" in line)
+        entry = changelog_entry(594, "`/archive-mail`: `exclude_mailboxes` now expands")
         self.assertNotIn("confirm", entry)
         self.assertNotIn("stops and asks", entry)
         self.assertNotIn("existing configs behave as before", entry)
@@ -875,9 +943,7 @@ class ArchiveSkipDraftsSopTests(unittest.TestCase):
         self.assertIn("`{total}` 不變", warning)
 
     def test_the_changelog_does_not_promise_a_subtraction(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#580]" in line)
+        entry = changelog_entry(580, "`/archive-mail` now uses the server's draft exclusion")
         self.assertNotIn("subtract", entry.replace("subtracting skipped drafts can count one mail twice", ""))
         self.assertNotIn("undecidable", entry)
         self.assertIn("Step 8b keeps `total` as computed", entry)
@@ -921,9 +987,7 @@ class ArchiveSkipDraftsSopTests(unittest.TestCase):
         self.assertIn("mailbox 名稱 drop-set", rule)
 
     def test_the_changelog_states_the_fallback_residual(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#580]" in line)
+        entry = changelog_entry(580, "`/archive-mail` now uses the server's draft exclusion")
         self.assertIn("a draft outside a Drafts-named mailbox can be archived, as it could before", entry)
         self.assertIn("A whole-batch failure still archives mail", entry)
         self.assertNotIn("get_email_metadata", entry)
@@ -1036,9 +1100,7 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
         self.assertIn("要時序的讀取端自己呼叫 `thread_order`，不可假設 `messages[-1]` 是最新一封", item)
 
     def test_the_changelog_states_the_order_change_and_what_readers_do(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#556]" in line)
+        entry = changelog_entry(556, "`/archive-mail`, `/archive-mail-rebuild-threads` and `/archive-mail-view` no longer order message dates as strings")
         self.assertIn("`messages` stays in arrival order", entry)
         self.assertIn("the option to insert an earlier mail at its place is gone", entry)
         self.assertIn("A reader that needs time order calls `thread_order`", entry)
@@ -1441,20 +1503,16 @@ class ArchiveWatermarkTests(unittest.TestCase):
         self.assertIn("界線時刻已在 **Step 1.6** 算好", document)
 
     def test_the_changelog_says_where_the_refusal_lives_and_that_it_is_a_behaviour_change(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#600]" in line and line.startswith("- `/archive-mail` Step 4.1"))
+        entry = changelog_entry(600, "`/archive-mail` Step 4.1 compares instants, not strings")
         self.assertIn("checked in Step 1.6, before Step 3 searches", entry)
         self.assertIn("**Behaviour change**", entry)
-        self.assertNotIn("validated in Step 1 ", unreleased)
-        self.assertNotIn("validated in Step 1)", unreleased)
+        self.assertNotIn("validated in Step 1 ", entry)
+        self.assertNotIn("validated in Step 1)", entry)
 
     def test_the_older_changelog_entry_no_longer_describes_the_string_comparison(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        self.assertNotIn("compares `last_archived` as a string", unreleased)
-        self.assertNotIn("timestamped on or before the value", unreleased)
-        entry = next(line for line in unreleased.split("\n") if "[#545]" in line)
+        entry = changelog_entry(545, LAST_ARCHIVED_AUDIT)
+        self.assertNotIn("compares `last_archived` as a string", entry)
+        self.assertNotIn("timestamped on or before the value", entry)
         self.assertIn("dated before 00:00 local on that day is skipped", entry)
 
     def test_sop_reads_date_received_and_no_longer_compares_strings(self):
@@ -1698,9 +1756,7 @@ class ArchiveScanSopTests(unittest.TestCase):
         self.assertIn("audits every index entry instead", recipe_text)
 
     def test_the_changelog_says_which_branch_uses_the_scan_audit(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "`archive-mail-scan-recipe`" in line)
+        entry = changelog_entry(604, "`/archive-mail` Step 8.5 now has one fixed directory-scan recipe")
         self.assertIn("the `index` / `both` branch keeps auditing every index entry", entry)
         self.assertNotIn("lists and the date audit.", entry)
 
@@ -2893,13 +2949,19 @@ class ArchiveNoConfirmDocsTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\$ARGUMENTS", readme), [])
         self.assertIn("命令列第二個位置參數", readme)
 
-    def test_changelog_records_the_fix_and_both_behaviour_changes_under_unreleased(self):
-        changelog = (PLUGIN / "CHANGELOG.md").read_text()
-        unreleased = between(changelog, "## [Unreleased]", "\n## [2.")
-        changed, fixed = between(unreleased, "### Changed", "### Fixed"), unreleased.split("### Fixed", 1)[1]
+    def test_changelog_records_the_fix_and_both_behaviour_changes(self):
+        # Each entry is found by its issue and opening, so a heading in another release cannot move the window (#850).
+        fixed = changelog_entry(540, "`/archive-mail --no-confirm` was never parsed")
         self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
-        self.assertRegex(changed, r"--no-confirm.*Phase 1.{0,6}3.*#540")
-        self.assertRegex(changed, r"未知.*--.*#540|unknown.*--.*#540")
+        skips = changelog_entry(540, "`/archive-mail --no-confirm` now skips")
+        self.assertRegex(skips, r"--no-confirm.*Phase 1.{0,6}3.*#540")
+        stops = changelog_entry(540, "`/archive-mail` now stops with a named error")
+        self.assertRegex(stops, r"unknown.*--.*#540")
+        release = between(CHANGELOG.read_text(), "\n## [3.0.0]", "\n## [2.")
+        changed = between(release, "\n### Changed", "\n### Fixed")
+        self.assertIn(skips, changed)
+        self.assertIn(stops, changed)
+        self.assertIn(fixed, release.split("\n### Fixed", 1)[1])   # it is under Security, which follows Fixed
 
 
 class ArchiveLastArchivedGateTests(unittest.TestCase):
@@ -3093,8 +3155,7 @@ class ArchiveLastArchivedGateTests(unittest.TestCase):
 
     def test_the_changelog_no_longer_promises_a_plain_switch_back(self):
         # B2 (finding 12): with an old index in place, switching back is not safe until the file is moved aside.
-        changelog = (PLUGIN / "CHANGELOG.md").read_text()
-        entry = next(line for line in changelog.split("\n") if "issues/545" in line)
+        entry = changelog_entry(545, LAST_ARCHIVED_AUDIT)
         self.assertNotIn("still works", entry)
         self.assertIn("moved aside", entry)
         self.assertIn("unregistered", entry)
