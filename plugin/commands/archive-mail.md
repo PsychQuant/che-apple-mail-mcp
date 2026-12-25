@@ -1347,7 +1347,7 @@ def is_new(email):
 new_emails = [e for e in refined if is_new(e)]   # `refined` from Step 4.0 (#509); unrefined configs: refined == fetched
 ```
 
-**`last_archived` 界線（#600）**：`DEDUP_STRATEGY` 是 `last_archived` 或 `both` 且 `LAST_ARCHIVED` 非空時，界線時刻已在 **Step 1.6** 算好（日期 recipe 的 `watermark_instant(LAST_ARCHIVED)`，見該步的界線檢查；Step 3 也把同一個字串傳給 `date_from`，伺服器讀不懂時會靜默不加界線，所以不能等到這裡才驗證）：只有日期的值讀成**本機時區**當天的 00:00（與伺服器對 date-only `date_from` 的規則相同），`Z` 或帶 offset 的值讀成該時刻。**帶時間但沒有時區的值（`2026-06-30T10:00:00`）不接受**：伺服器的 `parseDate` 只認帶時區的 ISO8601 與 `yyyy-MM-dd`，會把它丟掉，Step 3 就會完全沒有界線地搜尋；讀不出來或缺時區時**停止並點名 `last_archived`**（Step 1.6 的那行錯誤），訊息告訴使用者補上 `Z`／offset，或改成只有日期，不略過這道閘（這個策略沒有 index，略過會把已歸檔的信再歸檔一次）。每封信用 `is_after_watermark(date_received 或 date, 界線)` 比時刻，**不可**對字串用 `<=`（`2025-12-31T17:30:00Z` 對 `2026-01-01T00:00:00+08:00` 字串上較小、時間上其實較晚，舊寫法會靜默漏信）。`search_emails` 的預設 `full` projection 只有 `date_received`，沒有 `date`（`summary` 才有），所以兩個欄位都要讀。信件日期讀不出來的當作較晚、保留：`both` 下 index 的 Message-ID 閘仍會擋住已歸檔的信，**`last_archived` 沒有 index，這種信每次執行都會重抓**（Step 5 的 collision guard 寫出 `-N` 重複檔），這是已知代價，Step 7 要列出讀不出日期而被保留的信數。
+**`last_archived` 界線（#600）**：`DEDUP_STRATEGY` 是 `last_archived` 或 `both` 且 `LAST_ARCHIVED` 非空時，界線時刻已在 **Step 1.6** 算好（日期 recipe 的 `watermark_instant(LAST_ARCHIVED)`，見該步的界線檢查；Step 3 也把同一個字串傳給 `date_from`，伺服器讀不懂時會靜默不加界線，所以不能等到這裡才驗證）：只有日期的值讀成**本機時區**當天的 00:00（與伺服器對 date-only `date_from` 的規則相同），`Z` 或帶 offset 的值讀成該時刻。**帶時間但沒有時區的值（`2026-06-30T10:00:00`）不接受**：伺服器的 `parseDate` 只認帶時區的 ISO8601 與 `yyyy-MM-dd`，會把它丟掉，Step 3 就會完全沒有界線地搜尋；讀不出來或缺時區時**停止並點名 `last_archived`**（Step 1.6 的那行錯誤），訊息告訴使用者補上 `Z`／offset，或改成只有日期，不略過這道閘（這個策略沒有 index，略過會把已歸檔的信再歸檔一次）。每封信用 `is_after_watermark(date_received 或 date, 界線)` 比時刻，**不可**對字串用 `<=`（`2025-12-31T17:30:00Z` 對 `2026-01-01T00:00:00+08:00` 字串上較小、時間上其實較晚，舊寫法會靜默漏信）。`search_emails` 的預設 `full` projection 只有 `date_received`，沒有 `date`（`summary` 才有），所以兩個欄位都要讀。`-0000`／`-00:00` 的信件時間當作 UTC 比較，與寫成 `Z` 相同（RFC 5322：時刻是 UTC，未知的只是寄件人當地的 offset，#686）；只有日期或沒寫時區的，以界線的時區讀。信件日期讀不出來的當作較晚、保留：`both` 下 index 的 Message-ID 閘仍會擋住已歸檔的信，**`last_archived` 沒有 index，這種信每次執行都會重抓**（Step 5 的 collision guard 寫出 `-N` 重複檔），這是已知代價，Step 7 要列出讀不出日期而被保留的信數。
 
 `INDEX_FILE` 不存在，或存在但沒有 `emails` key，都是新 index（`emails` 為 `{}`），不是錯誤；以前這個情形在這裡是 `KeyError`（#531）。`emails` 不是 object 則 Step 2 已經停止，這裡不會看到。
 
@@ -2349,11 +2349,11 @@ _RFC_FULL = re.compile(_RFC_HEAD + _ZONE, re.IGNORECASE)
 _ASCTIME = re.compile(_ASCTIME_HEAD + r"\s+(?P<year>[0-9]{2,4})" + _ZONE, re.IGNORECASE)
 _RFC_DATE_ONLY = re.compile(
     _PREFIX + r"(?P<day>[0-9]{1,2})\s+(?P<month>[A-Za-z]+)\s+(?P<year>[0-9]{4})", re.IGNORECASE)
-# Calendar-day reader only (to_ymd): which day a header names does not depend on the weekday word, the field order,
+# Loose reader (to_ymd, and the thread order of a refused value): which day a header names does not depend on the weekday word, the field order,
 # the clock separator, a zone name, AM/PM or a truncated comment, so none of those can exclude an entry.
 _LEAD = r"(?:[^\W\d_]+\.?,\s*|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\.?\s+)?"  # "Di," or an English weekday
 _LOOSE_CLOCK = r"(?P<hour>[0-9]{1,2})[:.](?P<minute>[0-9]{2})(?:[:.](?P<second>[0-9]{2}))?"
-_LOOSE_TAIL = rf"(?:$|[,\s]+{_LOOSE_CLOCK}.*)"
+_LOOSE_TAIL = rf"(?:$|[,\s]+{_LOOSE_CLOCK}(?P<tail>.*))"
 _LOOSE = [re.compile(pattern, re.IGNORECASE) for pattern in (
     _LEAD + r"(?P<day>[0-9]{1,2})[\s-]+(?P<month>[^\W\d_]+)\.?[\s-]+(?P<year>[0-9]{2,4})(?![0-9])" + _LOOSE_TAIL,
     _LEAD + r"(?P<month>[^\W\d_]+)\.?\s+(?P<day>[0-9]{1,2}),?\s+(?P<year>[0-9]{4})(?![0-9])" + _LOOSE_TAIL,
@@ -2407,7 +2407,7 @@ def _loose_month(token):
 
 
 def _is_unknown_offset(zone):
-    """RFC 5322 -0000 / RFC 3339 -00:00 mean "local offset unknown", not UTC."""
+    """RFC 5322 -0000 / RFC 3339 -00:00: the clock is UTC and only the sender's local offset is unknown."""
     return re.fullmatch(r"(?:UT|UTC|GMT)?-0+(?::?0+)*(?:[.,]0+)?", zone, re.IGNORECASE) is not None
 
 
@@ -2437,7 +2437,7 @@ def _numeric_offset(zone):
     return -delta if sign == "-" else delta
 
 
-def _parse_iso(match):
+def _parse_iso(match, unknown_offset):
     if match is None:
         return None
     fields = match.groupdict()
@@ -2450,27 +2450,31 @@ def _parse_iso(match):
             return None
         tz = None
         zone = fields["zone"]
-        if zone and not _is_unknown_offset(zone):
+        if zone and _is_unknown_offset(zone):
+            tz = unknown_offset
+        elif zone:
             delta = (timedelta(0) if zone.upper() in _NAMED_ZONES
                      else _numeric_offset(zone))
             if delta is None:
                 return None
             tz = timezone(delta)
-        elif zone and _numeric_offset(zone) is None:
-            return None
         microsecond = int((fields["fraction"] or "")[:6].ljust(6, "0") or 0)
         return datetime(day.year, day.month, day.day, hour, minute, second, microsecond, tzinfo=tz)
     except (ValueError, OverflowError):
         return None
 
 
-def parse_archive_date(value):
-    """Parse explicit ISO, RFC-style or asctime forms without dropping tokens."""
+def parse_archive_date(value, unknown_offset=None):
+    """Parse explicit ISO, RFC-style or asctime forms without dropping tokens.
+
+    A -0000 / -00:00 time gets the tzinfo `unknown_offset`: None (the default) leaves it naive, so it never becomes
+    a full timestamp; a caller that needs the instant passes timezone.utc, because such a clock is UTC (#686)."""
     if not isinstance(value, str) or not value.strip():
         return None
     value = value.strip().strip("\ufeff").strip()
     if re.match(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
-        return _parse_iso(_ISO.fullmatch(value))  # ISO-looking but invalid text is malformed, never "unfamiliar"
+        # ISO-looking but invalid text is malformed, never "unfamiliar"
+        return _parse_iso(_ISO.fullmatch(value), unknown_offset)
     value = _without_date_comments(value)
     if value is None:
         return None
@@ -2485,7 +2489,9 @@ def parse_archive_date(value):
             return day
         zone = fields.get("zone")
         tz = None
-        if zone and not _is_unknown_offset(zone):  # RFC -0000 / -00:00 mean unknown local offset.
+        if zone and _is_unknown_offset(zone):  # RFC -0000 / -00:00 mean unknown local offset.
+            tz = unknown_offset
+        elif zone:
             delta = (timedelta(hours=_NAMED_ZONES[zone.upper()]) if zone.upper() in _NAMED_ZONES
                      else _numeric_offset(zone))
             if delta is None:
@@ -2497,10 +2503,20 @@ def parse_archive_date(value):
         return None
 
 
-def to_ymd(value):
-    parsed = parse_archive_date(value)
-    if parsed is not None:
-        return (parsed.date() if isinstance(parsed, datetime) else parsed).isoformat()
+def _loose_clock_text(fields):
+    """The written clock as HH:MM:SS, with an AM/PM marker right after it applied to hours 1-12; the start of the day without a clock."""
+    if fields.get("hour") is None:
+        return "00:00:00"
+    hour = int(fields["hour"])
+    marker = re.match(r"\s*([ap])\.?m\b", fields.get("tail") or fields.get("rest") or "", re.IGNORECASE)
+    if marker and 1 <= hour <= 12:
+        hour = hour % 12 + (12 if marker.group(1).lower() == "p" else 0)
+    return "%02d:%02d:%02d" % (hour, int(fields["minute"]), int(fields["second"] or 0))
+
+
+def _loose_day_and_clock(value):
+    """(day, clock) as written, for a value parse_archive_date refuses; None when no day can be read. Any zone or
+    offset in the text is ignored: the clock is the one the sender wrote."""
     if not isinstance(value, str) or re.match(r"\s*[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         return None
     # A truncated or stray comment cannot change the day, so unbalanced parentheses are blanked instead of rejected.
@@ -2526,10 +2542,19 @@ def to_ymd(value):
                 continue  # a date with no clock must name a full 4-digit year, like the strict date-only form
             if clock[0] is not None and (int(clock[0]) > 23 or int(clock[1]) > 59 or int(clock[2] or 0) > 59):
                 continue
-            return _calendar_date({**fields, "month": _loose_month(fields["month"])}).isoformat()
+            day = _calendar_date({**fields, "month": _loose_month(fields["month"])}).isoformat()
+            return day, _loose_clock_text(fields)
         except (KeyError, ValueError, OverflowError):
             continue
     return None
+
+
+def to_ymd(value):
+    parsed = parse_archive_date(value)
+    if parsed is not None:
+        return (parsed.date() if isinstance(parsed, datetime) else parsed).isoformat()
+    loose = _loose_day_and_clock(value)
+    return loose[0] if loose else None
 
 
 def normalize_archive_timestamp(value):
@@ -2608,11 +2633,11 @@ def reconcile_dates(emails, today=None):
 
 def _thread_position(date_text):
     """-> (key without the file name, readable). readable is True only when parse_archive_date reads the value and,
-    with a zone, it converts to UTC; only those values may become first_message / last_message."""
+    when it has a zone, it converts to UTC; only those values may become first_message / last_message."""
     parsed = parse_archive_date(date_text)
     if parsed is None:
-        day = to_ymd(date_text)   # a zone name the recipe refuses (#644): the day as written is still known
-        return ((0, day, "00:00:00"), False) if day else ((1, "", ""), False)
+        loose = _loose_day_and_clock(date_text)   # e.g. a zone name the recipe refuses: the written day and clock
+        return ((0,) + loose, False) if loose else ((1, "", ""), False)
     if isinstance(parsed, datetime):
         if parsed.tzinfo is not None:
             try:
@@ -2623,33 +2648,46 @@ def _thread_position(date_text):
     return (0, parsed.isoformat(), "00:00:00"), True
 
 
+def _with_file(position, file):
+    return position + (file if isinstance(file, str) else "",)
+
+
 def thread_sort_key(date_text, file):
     """Total order for thread messages (#556): placed values before unplaced ones, then by instant, then file name.
 
     A value with a known zone is placed by its UTC day and UTC time (an RFC -0000 time is UTC, so it sits with its Z
-    twin); a date-only or zone-less value by the day as written, at the start of that day for date-only; a value
-    whose zone name the recipe refuses (a bare CST) at the start of the day to_ymd reads (#644). Within about a day,
-    the true order of date-only, zone-less and zone-unknown values cannot be recovered from the archive: the
-    position is an approximation, not data. A value with no readable day sorts last."""
-    return _thread_position(date_text)[0] + (file if isinstance(file, str) else "",)
+    twin); a date-only value at the start of its day; a zone-less value by its written day and time. A value
+    parse_archive_date refuses but the loose reader reads (an RFC-style date with a bare CST, AM/PM, a truncated
+    comment) is placed by its written day and clock, so a refused zone moves it by no more than that zone's offset
+    when the day, the year and AM/PM are read as the sender meant them (#685). Everything else sorts last: no readable day, an ISO-prefixed value that is refused, and a UTC conversion
+    that overflows (year 1 / 9999 with an offset). Within about a day, the true order of date-only, zone-less and
+    zone-unknown values cannot be recovered from the archive: the position is an approximation, not data."""
+    return _with_file(_thread_position(date_text)[0], file)
+
+
+def _placed(messages):
+    """[(sort key, readable, message)] in thread order; each position is computed once."""
+    rows = []
+    for message in messages:
+        position, readable = _thread_position(message.get("date"))
+        rows.append((_with_file(position, message.get("file")), readable, message))
+    return sorted(rows, key=lambda row: row[0])
 
 
 def thread_order(messages):
     """messages: list of {"date", "file"} dicts. Returns (sorted copy, unreadable files). Nothing is dropped.
-    unreadable lists every value parse_archive_date cannot read, including those placed by their day (#644)."""
-    ordered = sorted(messages, key=lambda m: thread_sort_key(m.get("date"), m.get("file")))
-    unreadable = [m.get("file") for m in ordered if not _thread_position(m.get("date"))[1]]
-    return ordered, unreadable
+    unreadable lists, in the returned order, every value parse_archive_date cannot read, including those placed by
+    their written day and clock, and every value whose UTC conversion overflows. File names are unique within an
+    archive directory, so ties always resolve; records that repeat a name and a position keep their input order."""
+    rows = _placed(messages)
+    return [message for _, _, message in rows], [message.get("file") for _, readable, message in rows if not readable]
 
 
 def thread_bounds(messages):
     """first_message / last_message: the raw `date` string of the earliest / latest readable message, else None.
-    A value placed only by its day (#644) is not readable here, so the bounds keep their meaning."""
-    readable = [m for m in messages if _thread_position(m.get("date"))[1]]
-    if not readable:
-        return {"first_message": None, "last_message": None}
-    keyed = sorted(readable, key=lambda m: thread_sort_key(m.get("date"), m.get("file")))
-    return {"first_message": keyed[0]["date"], "last_message": keyed[-1]["date"]}
+    A value the parser refuses is not readable here even when it has a position, so the bounds keep their meaning."""
+    dates = [message["date"] for _, readable, message in _placed(messages) if readable]
+    return {"first_message": dates[0] if dates else None, "last_message": dates[-1] if dates else None}
 
 
 LAST_ARCHIVED_FORMS = "a date (YYYY-MM-DD), or a date and time with Z or an offset"
@@ -2686,8 +2724,10 @@ def watermark_instant(text, local_tz=None):
 def is_after_watermark(email_date, watermark):
     """True when the mail is later than the boundary instant. A mail date that cannot be read counts as after
     (kept), never as already archived. Under `last_archived` there is no index, so such a mail is archived again
-    on every run (Step 5's collision guard then writes a `-N` duplicate); under `both` the index still stops it."""
-    parsed = parse_archive_date(email_date)
+    on every run (Step 5's collision guard then writes a `-N` duplicate); under `both` the index still stops it.
+    A -0000 / -00:00 time is compared as the same clock written with Z (#686); a date-only or zone-less one is read
+    in the boundary's zone."""
+    parsed = parse_archive_date(email_date, unknown_offset=timezone.utc)
     if parsed is None:
         return True
     if not isinstance(parsed, datetime):
