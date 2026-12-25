@@ -36,7 +36,7 @@
 - `list_vip_senders`
 - `list_signatures`、`get_signature`、`list_smtp_servers`、`list_rules`、`get_rule_details` 先讀已知且可核實的本機檔案，缺少資料時只有 `auto` 才可以改用 `D1·I2`。`get_mail_app_info` 的即時欄位需要 Mail，只有本機版本資料時標為 `null`。
 - `list_smart_mailboxes` 直接讀取 plist。`list_smart_mailbox_messages` 在 SQLite 查詢，遇到未知條件或角色無法確認時拒絕整份結果。只在 `auto` 下允許透過 Mail 辨識尚未指定的角色。
-- `list_drafts` 與 `get_special_mailboxes` 先看 `mailbox-roles.json` 有沒有替這個帳號指定角色。有指定就只用索引核對並回答（標示 `source: "configured"`），核對不過即回錯誤，不改問 Mail。沒有指定時（`list_drafts` 只看 `drafts` 這個角色），只有 `auto` 可以請 Mail 辨識（原因見「例外」段，#174、#179、#186）。
+- `list_drafts` 與 `get_special_mailboxes` 先看 `mailbox-roles.json` 有沒有替這個帳號指定角色。設定以帳號 UUID 對照，所以呼叫要帶 `account_id`，或 `account_name` 是 `AccountsMap.plist` 裡只屬於一個帳號的地址；只給顯示名稱或查不到的地址時，即使帳號設定過角色也視為沒有指定，地址屬於多個帳號時直接回錯誤。有指定就只用索引核對並回答（標示 `source: "configured"`），核對不過即回錯誤，不改問 Mail。沒有指定時（`list_drafts` 只看 `drafts` 這個角色），只有 `auto` 可以請 Mail 辨識（原因見「例外」段，#174、#179、#186）。
 
 ## C/U/D 路徑（下列為未選用 IMAP 的 Mail 操作）
 
