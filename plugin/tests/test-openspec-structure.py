@@ -17,9 +17,11 @@ NO_KEYWORD = {("smart-mailboxes", "Limits this version accepts")}
 
 
 def without_blocks(text):
-    """Blank out HTML comments and fenced code, whose lines are not headings or requirement text."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    return re.sub(r"^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", text, flags=re.S | re.M)
+    """Blank out HTML comments and fenced code, whose lines are not headings or requirement text.
+
+    A comment has to start its line: a `<!--` in inline code or a table cell is text, and taking it for a comment would
+    hide everything up to the next `-->`. One pattern reads both, so that a `<!--` inside a fence opens nothing."""
+    return re.sub(r"^ {0,3}<!--.*?-->|^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", text, flags=re.S | re.M)
 
 
 def split_at(marker, text):
@@ -77,9 +79,11 @@ class OpenSpecStructureTests(unittest.TestCase):
     def test_the_check_reports_each_missing_part(self):
         self.assertEqual(structure_problems(GOOD), [])
         summary = GOOD.split("### Requirement:")[0] + "- Does one thing\n"
+        broken = "\n#### Scenario: Broken\n\n- **WHEN** asked\n\n<!-- @trace\nsource: sample\n-->\n"
         cases = {
             "bullet summary, as in #678": (summary, "no `### Requirement:`"),
             "requirement only inside a code fence": (summary + "```\n### Requirement: One\n```\n", "no `### Requirement:`"),
+            "requirement only inside a comment": (summary + "<!--\n### Requirement: One\n-->\n", "no `### Requirement:`"),
             "requirement under another section": (GOOD.replace("## Requirements", "## Requirements\n\n## Notes"),
                                                   "no `### Requirement:`"),
             "no purpose": (GOOD.replace("## Purpose", "## About"), "no `## Purpose`"),
@@ -91,6 +95,8 @@ class OpenSpecStructureTests(unittest.TestCase):
                 "SHALL or MUST: Two"),
             "no scenario": (GOOD.replace("#### Scenario:", "#### Case:"), "without a `#### Scenario:`"),
             "no THEN": (GOOD.replace("**THEN**", "then"), "**WHEN** and **THEN**"),
+            "no THEN after a `<!--` in inline code": (GOOD + "- **AND** it keeps `<!--`\n" + broken, "One / Broken"),
+            "no THEN after a `<!--` in a code fence": (GOOD + "\n```html\n<!-- open\n```\n" + broken, "One / Broken"),
         }
         for name, (text, expected) in cases.items():
             with self.subTest(name):
