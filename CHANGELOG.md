@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `create_draft` opens Mail when it is not running
+  ([#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). It used
+  to refuse and ask you to open Mail. Now it opens Mail in the background, waits
+  up to 20 seconds and goes on, with and without the opt-in direct write; the
+  result says that Mail was opened. A call that can be refused without Mail is
+  refused first and does not open it, and a Mail that does not start ends the
+  call with nothing written. Only `create_draft` does this: every other tool
+  still refuses when Mail is closed, and `CHE_MAIL_APP_ACCESS=never` still never
+  opens it.
+
 ## [6.2.0] - 2026-12-23
 
 ### Added

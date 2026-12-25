@@ -45,6 +45,9 @@ actor MailController {
     /// hand-off deterministically (no real compose window).
     private var openURLOverride: ((URL) -> Bool)?
 
+    /// #887: when set, `openMailIfNotRunning` uses this instead of the real list and LaunchServices.
+    private var mailLauncherOverride: MailLauncher.Environment?
+
     /// #297: when set, overrides the AppleScript execution timeout so tests can
     /// exercise the hang guard with a sub-second deadline instead of the
     /// production default (`defaultScriptTimeout`).
@@ -57,7 +60,8 @@ actor MailController {
         scriptTimeout: TimeInterval? = nil,
         scriptListRunner: ((String) throws -> [String])? = nil,
         automationGranted: Bool? = nil,
-        subprocessCommand: (URL, [String])? = nil
+        subprocessCommand: (URL, [String])? = nil,
+        mailLauncher: MailLauncher.Environment? = nil
     ) {
         scriptRunnerOverride = scriptRunner
         scriptListRunnerOverride = scriptListRunner
@@ -66,6 +70,20 @@ actor MailController {
         refusalOverride = refusal
         openURLOverride = openURL
         scriptTimeoutOverride = scriptTimeout
+        mailLauncherOverride = mailLauncher
+    }
+
+    /// #887: opens Mail in the background when it is not running, and returns whether it did. For
+    /// `create_draft` only. Never opens the real Mail from a unit test (#362): with a script stand-in
+    /// Mail counts as running, and with no stand-in at all the test fails here.
+    func openMailIfNotRunning() throws -> Bool {
+        if let mailLauncherOverride { return try MailLauncher.openIfNotRunning(mailLauncherOverride) }
+        if scriptRunnerOverride != nil || subprocessCommandOverride != nil { return false }
+        if Self.isRunningUnderXCTest && !Self.liveAppleScriptAllowedInTests {
+            throw MailError.operationFailed("MailController.openMailIfNotRunning reached the real Mail under XCTest; "
+                + "install a seam with setTestSeams(mailLauncher:) (#362).")
+        }
+        return try MailLauncher.openIfNotRunning()
     }
 
     // MARK: - AppleScript Execution
@@ -2585,7 +2603,7 @@ actor MailController {
     }
 
     /// Create a draft
-    func createDraft(to: [String], subject: String, body: String, cc: [String]? = nil, bcc: [String]? = nil, attachments: [String]? = nil, accountName: String? = nil, format: BodyFormat = .plain, fromAddress: String? = nil, signature: ComposeSignatureSelection = .mailDefault) throws -> String {
+    func createDraft(to: [String], subject: String, body: String, cc: [String]? = nil, bcc: [String]? = nil, attachments: [String]? = nil, accountName: String? = nil, format: BodyFormat = .plain, fromAddress: String? = nil, signature: ComposeSignatureSelection = .mailDefault, opening: MailOpening? = nil) throws -> String {
         _ = try signature.validated()
         if let refusal = composeLengthPreflight(to: to, subject: subject, body: body, cc: cc, bcc: bcc).refusal {
             throw MailError.invalidParameter(refusal.message)
@@ -2610,7 +2628,15 @@ actor MailController {
                 to: to,
                 draftMode: true, cc: cc ?? [], bcc: bcc ?? []),
             cleanPath: {
-                try composeViaMailto(
+                // #887: after every refusal, before the first script. Without `opening` a closed Mail is refused.
+                if let opening {
+                    do { opening.record(try openMailIfNotRunning()) }
+                    catch let failure as MailLauncher.Failure {
+                        throw MailError.operationFailed("create_draft did not create this draft: \(failure.localizedDescription) "
+                            + "Nothing was written. Open Mail and call again.")
+                    }
+                }
+                return try composeViaMailto(
                     to: to, subject: subject, body: body, cc: cc, bcc: bcc,
                     attachments: attachments, send: false, fromAddress: fromAddress, signature: signature)
             })

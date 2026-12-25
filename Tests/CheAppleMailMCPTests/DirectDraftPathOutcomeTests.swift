@@ -581,7 +581,20 @@ final class FakeDirectDraftMail: DirectDraftMailControl, @unchecked Sendable {
     /// Runs while Mail is asked for the paths of these roles.
     var onConfirm: ((Set<String>) throws -> Void)?
 
-    func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any] { names }
+    /// #887: whether Mail had to be opened, or why it did not start; and how often it was asked for.
+    var opens: Result<Bool, MailLauncher.Failure> = .success(false)
+    private(set) var openRequests = 0
+    private(set) var mailboxRequests = 0
+
+    func openMailIfNotRunning() async throws -> Bool {
+        openRequests += 1
+        return try opens.get()
+    }
+
+    func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any] {
+        mailboxRequests += 1
+        return names
+    }
 
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof {
         try onConfirm?(Set(candidates.map(\.key)))
