@@ -58,7 +58,11 @@ release was broken because the manual `gh release upload` step was forgotten
 
 Prerequisites:
 
-1. CHANGELOG.md has a new `## [X.Y.Z]` section with the release notes
+1. CHANGELOG.md has a new `## [X.Y.Z]` section with the release notes, and
+   `server.json` (the MCP registry entry) names the new version in `version`,
+   `packages[].version` and the tag of `packages[].identifier`
+   ([#796](https://github.com/PsychQuant/che-apple-mail-mcp/issues/796); check with
+   `python3 scripts/check-server-json.py X.Y.Z`)
 2. HEAD is on `main`, working tree is clean, and the commit is pushed to origin
 3. `gh` CLI is authenticated
 
@@ -106,7 +110,10 @@ After the script finishes, **write the shell release entry in
 the new `version` into `.claude-plugin/marketplace.json`'s plugin entry
 (`ManifestVersionTests` pins the two equal; the root manifest deliberately
 carries no `binary_version` — `plugin.json` is the single source for the binary
-pin). Then run `/plugin marketplace update che-apple-mail-mcp` and
+pin). In the same commit set `packages[0].fileSha256` in `server.json` to the
+hash the script prints at the end: the file it describes does not exist before the
+release, so until then the entry carries the previous hash and must not be
+published to the registry. Then run `/plugin marketplace update che-apple-mail-mcp` and
 `/plugin update che-apple-mail-mcp@che-apple-mail-mcp`.
 
 Fresh install (documented nowhere before #335 verify):

@@ -667,16 +667,25 @@ Reads use Apple Mail's local Envelope Index (SQLite) and on-disk `.emlx` files f
 
 | Tool | SQLite/.emlx path | AppleScript fallback |
 |------|------------------|----------------------|
+| `list_accounts` | ✓ (account directories and `AccountsMap.plist`, not the index) | When the directories cannot be read or an account's address is unknown. `include_configured: true` asks Mail only |
+| `get_account_info` | ✓ (the same files) | When the directories cannot be read or no local account matches the request |
+| `list_mailboxes`, `get_unread_count` | ✓ | When the index is unavailable or its query fails |
+| `list_emails` | ✓ | ✓ on any error, except a mailbox name that the index cannot resolve |
 | `get_email` | ✓ | ✓ on any error |
 | `get_emails_batch` | ✓ (per item) | ✓ (per item) |
 | `get_email_headers` | ✓ | ✓ on any error |
 | `get_email_source` | ✓ | ✓ on any error |
 | `search_emails` | ✓ (with `include_message_id`: one bounded `.emlx` header read per row) | Full projection only, without `message_id` |
-| `list_attachments` | ✓ | On index failure. If `.emlx` validation fails, returns unvalidated index metadata. |
+| `list_attachments`, `list_attachments_batch` | ✓ (the batch per item) | On index failure. If `.emlx` validation fails, returns unvalidated index metadata. |
 | `save_attachment` | ✓ | ✓ on extraction errors; destination errors are terminal ([#402](https://github.com/PsychQuant/che-apple-mail-mcp/issues/402)) |
 | `get_email_metadata` | ✓ | ✓ on any error (since [#71](https://github.com/PsychQuant/che-apple-mail-mcp/issues/71)) |
+| `batch_export_emails_markdown` (deprecated alias `export_emails_markdown`) | ✓ (requires the index) | none for messages. `opts.refresh_identity: true` asks Mail for the configured addresses |
+| `list_vip_senders` | ✓ (Mail's VIP plist, not the index) | When the index is unavailable |
+| `list_drafts`, `get_special_mailboxes` | Only for an account whose roles are set in `mailbox-roles.json` (`list_drafts` needs its `drafts` role), and only when the call names it by `account_id`, or by an `account_name` that is an address `AccountsMap.plist` lists for exactly one account | Used otherwise, because the index does not record which mailbox has which role: for every other account, for a configured account named only by its display name, and when `get_special_mailboxes` is given no account. An address listed for several accounts is refused |
+| `list_rules`, `get_rule_details`, `list_signatures`, `get_signature`, `list_smtp_servers` | ✓ (Mail's settings files, not the index) | When the files are missing, unreadable, ambiguous or unsupported |
+| `get_mail_app_info` | Version only | Asked first, because only Mail knows the current values. The local version is returned when Mail does not answer |
 | `list_smart_mailboxes` | ✓ (Mail's `SyncedSmartMailboxes.plist`, not the index) | none: Mail's AppleScript has no smart mailboxes; an unreadable store is `SMART_MAILBOX_STORE_UNREADABLE` |
-| `list_smart_mailbox_messages` | ✓ (the definition as an Envelope Index query) | none: a smart mailbox that cannot be evaluated fails with a named error. Short AppleScript questions only establish which mailboxes are junk, trash and sent |
+| `list_smart_mailbox_messages` | ✓ (the definition as an Envelope Index query) | none: a smart mailbox that cannot be evaluated fails with a named error. Short AppleScript questions only establish which mailboxes are junk, trash and sent, and only for roles that `mailbox-roles.json` leaves open |
 
 `create_smart_mailbox` and `update_smart_mailbox` are writes, so they go through Mail: they fill Mail's own smart mailbox editor through Accessibility (Mail stays in the background when another app is in front; the editor is visible while it is filled) and never write the plist. In live runs an update took about 4 to 17 s for one to eight criteria on macOS 27 / Mail V10, the only versions these two tools were verified on; the change syncs through iCloud. They refuse with `MAIL_BUSY` while Mail has an open window that is not a plain viewer window (a message being written, a message window, settings, or a sheet), and they send no keyboard events. Afterwards they read the plist back directly to report `verified`.
 
