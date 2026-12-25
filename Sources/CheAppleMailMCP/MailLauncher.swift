@@ -65,9 +65,10 @@ enum MailLauncher {
     }
 
     /// A Mail that has just been opened brings its old windows back, and some of them late: in the live check of
-    /// 2026-12-25 a viewer window came back after the call had opened its compose window. The compose script refuses
-    /// when a window with the subject was there before, and takes a new one for its own, so the old ones have to be
-    /// back first. Waits until the window list has not changed for `windowsQuiet`, for at most `windowsLimit`.
+    /// 2026-12-25 a second viewer window was listed only after the call had opened its compose window. The compose
+    /// script refuses when a window with the subject was there before, and takes a new one for its own, so the old
+    /// ones should be back first. This makes a mix-up less likely and does not rule it out: the viewer window was
+    /// late with this wait too. Waits until the window list has not changed for `windowsQuiet`, for at most `windowsLimit`.
     static let windowsQuiet: TimeInterval = 3
     static let windowsLimit: TimeInterval = 10
 
