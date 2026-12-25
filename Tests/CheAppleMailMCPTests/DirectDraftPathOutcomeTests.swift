@@ -582,11 +582,11 @@ final class FakeDirectDraftMail: DirectDraftMailControl, @unchecked Sendable {
     var onConfirm: ((Set<String>) throws -> Void)?
 
     /// #887: whether Mail had to be opened, or why it did not start; and how often it was asked for.
-    var opens: Result<Bool, MailLauncher.Failure> = .success(false)
+    var opens: Result<MailLauncher.Start, MailLauncher.Failure> = .success(.alreadyReady)
     private(set) var openRequests = 0
     private(set) var mailboxRequests = 0
 
-    func openMailIfNotRunning(mayLaunch: Bool) async throws -> Bool {
+    func openMailIfNotRunning(mayLaunch: Bool) async throws -> MailLauncher.Start {
         openRequests += 1
         return try opens.get()
     }

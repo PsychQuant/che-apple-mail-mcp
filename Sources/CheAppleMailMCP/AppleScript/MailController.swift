@@ -73,12 +73,12 @@ actor MailController {
         mailLauncherOverride = mailLauncher
     }
 
-    /// #887: opens Mail in the background when it is not running, and returns whether it did. For
+    /// #887: opens Mail in the background when it is not running, and returns what it had to do. For
     /// `create_draft` only. Never opens the real Mail from a unit test (#362): with a script stand-in
     /// Mail counts as running, and with no stand-in at all the test fails here.
-    func openMailIfNotRunning(mayLaunch: Bool) throws -> Bool {
+    func openMailIfNotRunning(mayLaunch: Bool) throws -> MailLauncher.Start {
         if let mailLauncherOverride { return try MailLauncher.openIfNotRunning(mailLauncherOverride, mayLaunch: mayLaunch) }
-        if scriptRunnerOverride != nil || subprocessCommandOverride != nil { return false }
+        if scriptRunnerOverride != nil || subprocessCommandOverride != nil { return .alreadyReady }
         if Self.isRunningUnderXCTest && !Self.liveAppleScriptAllowedInTests {
             throw MailError.operationFailed("MailController.openMailIfNotRunning reached the real Mail under XCTest; "
                 + "install a seam with setTestSeams(mailLauncher:) (#362).")
@@ -2632,9 +2632,9 @@ actor MailController {
                 if let opening {
                     do { opening.record(try openMailIfNotRunning(mayLaunch: opening.mayLaunch)) }
                     catch let failure as MailLauncher.Failure { throw opening.refusal(failure) }
-                    if !opening.mayLaunch {   // this call opened Mail
-                        try MailLauncher.waitForRestoredWindows(mailLauncherOverride ?? .live) {
-                            try runScript("tell application \"Mail\" to return (id of every window) as text")
+                    if opening.mailJustStarted {
+                        MailLauncher.waitForRestoredWindows(mailLauncherOverride ?? .live) {
+                            try runSubprocessScript("tell application \"Mail\" to return (id of every window) as text", timeout: $0, guiFlow: false)
                         }
                     }
                 }

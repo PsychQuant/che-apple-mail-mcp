@@ -52,8 +52,8 @@ func buildDirectDraftMarkReadScript(rowId: Int64) -> String {
 /// one; tests give `DirectDraftPath` a stand-in, so every outcome after the write
 /// can be exercised without Mail, against a real `DraftStoreWriter` on a test store.
 protocol DirectDraftMailControl: Sendable {
-    /// Opens Mail when it is not running; returns whether it did (#887).
-    func openMailIfNotRunning(mayLaunch: Bool) async throws -> Bool
+    /// Opens Mail when it is not running; returns what it had to do (#887).
+    func openMailIfNotRunning(mayLaunch: Bool) async throws -> MailLauncher.Start
     func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any]
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func triggerDirectDraftUpload(rowId: Int64, timing: Bool) async throws -> String
@@ -132,6 +132,8 @@ struct DirectDraftPath {
         /// mail_default for an account Mail has a signature for (#322 verify, #587).
         case accountSignature
         case version
+        /// The account or its number changed while Mail started (#887).
+        case accountChanged
         case account(count: Int)
         case index
         /// Mail was not running and did not start (#887). No other path is tried: each of them needs Mail.
@@ -153,7 +155,7 @@ struct DirectDraftPath {
             case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
             case .unusableAttachment, .protectedAttachment, .attachmentChanged, .cancelled: return String(describing: DirectDraft.Ineligible.attachments)
             case .version: return "version"
-            case .account: return "account"
+            case .account, .accountChanged: return "account"
             case .accountSignature: return "account_signature"
             case .index: return "index"
             case .mailNotOpened: return "mail_not_opened"
@@ -175,6 +177,7 @@ struct DirectDraftPath {
             case .cancelled: return "the call was cancelled before the draft was written"
             case .unusableAttachment(let why), .protectedAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
+            case .accountChanged: return "the account of from_address changed while Mail started"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
             case .index: return "the Envelope Index is not readable"
@@ -347,7 +350,7 @@ struct DirectDraftPath {
             case .notWritten(.protectedAttachment(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried."
             case .notWritten(.mailNotOpened(let why)):
-                let without = rich == nil && !isReply ? "" : " Without Mail, transport: \"imap\" can write \(what)"
+                let without = rich == nil && !isReply ? "" : " Without Mail, transport: \"imap\" can write \(what) for an account set up for it"
                     + (isReply ? " (threaded, but without the quoted original)." : ".")
                 return MailOpening.nothingWritten(why) + without
             case .notWritten(.attachmentChanged(let why)):
@@ -393,7 +396,12 @@ struct DirectDraftPath {
                                          attachments: attachments, format: format, fromAddress: fromAddress,
                                          signature: signature, reply: reply, original: &original, written: &written, accepted: &accepted, timer: timer)
         timer.finish(outcome)
-        if case .fellBack = outcome { opening.recordReversedWrite() }   // #887
+        // #887: a later step of this call may not say that nothing was written.
+        switch outcome {
+        case .fellBack: opening.recordReversedWrite(uploadRequested: true)
+        case .notAttempted(.insert(_, reversed: true)?): opening.recordReversedWrite(uploadRequested: false)
+        default: break
+        }
         // #479: one more look before a call goes on to the GUI path, which opens the paths again.
         if enabled, format == .plain, reply == nil, outcome.leadsToTheGUIPath {
             // A list that was refused for another reason was not accepted, and may lead into the closed part by now.
@@ -475,14 +483,13 @@ struct DirectDraftPath {
 
         // #887: the first step that needs Mail. Everything above is judged without it, so a call that is
         // refused there does not make Mail appear.
-        let openedNow: Bool
-        do { openedNow = try await controller.openMailIfNotRunning(mayLaunch: opening.mayLaunch) }
+        let start: MailLauncher.Start
+        do { start = try await controller.openMailIfNotRunning(mayLaunch: opening.mayLaunch) }
         catch { return .notAttempted(.mailNotOpened(error.localizedDescription)) }
-        opening.record(openedNow)
+        opening.record(start)
         // Gates 2 and 3 read files that Mail may rewrite while it starts, so they are judged again.
-        if openedNow {
-            let now = accountUUIDs(from)
-            guard now == uuids else { return .notAttempted(.account(count: now.count)) }
+        if start != .alreadyReady {
+            guard accountUUIDs(from) == uuids else { return .notAttempted(.accountChanged) }
             guard DirectDraft.signatureAllowsDirectWrite(signature, accountSignatureIDs: accountSignatureIDs(account)) else {
                 return .notAttempted(.accountSignature)
             }

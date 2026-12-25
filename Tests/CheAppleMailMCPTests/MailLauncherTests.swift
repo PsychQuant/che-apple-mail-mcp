@@ -56,7 +56,7 @@ final class MailLauncherTests: XCTestCase {
     // spec-example: message-composition / a running Mail is not opened again
     func testARunningMailIsNotOpenedAgain() async throws {
         let mail = FakeMail(running: true)
-        XCTAssertFalse(try MailLauncher.openIfNotRunning(mail.environment))
+        XCTAssertEqual(try MailLauncher.openIfNotRunning(mail.environment), .alreadyReady)
         XCTAssertEqual(mail.launches, 0)
         let text = try await call(mail, script: { _ in "Draft created successfully" })
         XCTAssertFalse(text.contains("was opened"), text)
@@ -64,7 +64,7 @@ final class MailLauncherTests: XCTestCase {
 
     func testAClosedMailIsOpenedOnceAndWaitedFor() throws {
         let mail = FakeMail(running: false, startsAfter: 3)
-        XCTAssertTrue(try MailLauncher.openIfNotRunning(mail.environment))
+        XCTAssertEqual(try MailLauncher.openIfNotRunning(mail.environment), .opened)
         XCTAssertEqual(mail.launches, 1)
         XCTAssertEqual(mail.clock, 103, accuracy: 2 * MailLauncher.pollInterval)
     }
@@ -72,7 +72,7 @@ final class MailLauncherTests: XCTestCase {
     func testAMailThatIsStillLaunchingIsWaitedForAndNotOpened() throws {
         let mail = FakeMail(running: false, startsAfter: 3)
         mail.startLaunching()
-        XCTAssertFalse(try MailLauncher.openIfNotRunning(mail.environment))
+        XCTAssertEqual(try MailLauncher.openIfNotRunning(mail.environment), .waited)
         XCTAssertEqual(mail.launches, 0)
         XCTAssertEqual(mail.clock, 103, accuracy: 2 * MailLauncher.pollInterval)
     }
@@ -82,11 +82,21 @@ final class MailLauncherTests: XCTestCase {
         let mail = FakeMail(running: false, startsAfter: nil)
         mail.launchTakes = 5   // the launch request counts towards the limit
         XCTAssertThrowsError(try MailLauncher.openIfNotRunning(mail.environment)) {
-            XCTAssertEqual($0.localizedDescription, "Mail was not running, and it did not finish starting within 20 seconds.")
+            XCTAssertEqual($0.localizedDescription, "Mail was not running, so this call opened it, but it was not ready within 20 seconds; its window may be waiting for an answer.")
         }
         XCTAssertEqual(mail.launches, 1, "no second launch request")
         XCTAssertEqual(mail.permissionReads, 0)
         XCTAssertEqual(mail.clock, 100 + MailLauncher.limit, accuracy: 2 * MailLauncher.pollInterval)
+    }
+
+    /// Someone else opened Mail: the error must not say that it was closed, or that this call opened it.
+    func testAMailStuckInSomeoneElsesLaunchIsReportedAsStarting() {
+        let mail = FakeMail(running: false, startsAfter: nil)
+        mail.startLaunching()
+        XCTAssertThrowsError(try MailLauncher.openIfNotRunning(mail.environment)) {
+            XCTAssertTrue($0.localizedDescription.hasPrefix("Mail is starting, but it was not ready within 20 seconds"), $0.localizedDescription)
+        }
+        XCTAssertEqual(mail.launches, 0)
     }
 
     func testAListedMailThatAppleEventsDoNotFindIsNotReady() {
@@ -166,7 +176,7 @@ final class MailLauncherTests: XCTestCase {
     // spec-example: message-composition / the direct write opens a closed Mail and says so
     func testTheDirectWriteOpensMailAndSaysSo() async throws {
         let mail = FakeDirectDraftMail { try self.store.markUploaded($0) }
-        mail.opens = .success(true)
+        mail.opens = .success(.opened)
         let text = try await direct(mail)
         XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
         XCTAssertTrue(text.contains(MailOpening.note), text)
@@ -183,14 +193,14 @@ final class MailLauncherTests: XCTestCase {
         for format in [BodyFormat.plain, .markdown] {
             let before = try store.rowCounts()
             let mail = FakeDirectDraftMail { _ in XCTFail("nothing to upload") }
-            mail.opens = .failure(MailLauncher.Failure(reason: "it did not finish starting within 20 seconds."))
+            mail.opens = .failure(MailLauncher.Failure(reason: "Mail was not ready."))
             do {
                 _ = try await direct(mail, format: format, gui: { XCTFail("the GUI path needs Mail too"); return "" })
                 XCTFail("expected the refusal")
             } catch MailError.operationFailed(let message) {
-                XCTAssertEqual(message, "create_draft did not create this draft: Mail was not running, and it did not finish starting within "
-                    + "20 seconds. Nothing was written. Open Mail and call again."
-                    + (format == .plain ? "" : " Without Mail, transport: \"imap\" can write format \"markdown\"."))
+                XCTAssertEqual(message, "create_draft did not create this draft: Mail was not ready. Nothing was written. "
+                    + "Make sure that Mail is open and ready, then call again."
+                    + (format == .plain ? "" : " Without Mail, transport: \"imap\" can write format \"markdown\" for an account set up for it."))
             }
             XCTAssertEqual(mail.mailboxRequests, 0)
             XCTAssertEqual(try store.rowCounts(), before)
@@ -218,18 +228,29 @@ final class MailLauncherTests: XCTestCase {
 
     /// Mail may rewrite its account and signature lists while it starts: gates 2 and 3 are judged again.
     func testGatesTwoAndThreeAreJudgedAgainAfterMailWasOpened() async throws {
+        for start in [MailLauncher.Start.opened, .waited] {
         let changes: [(String, (inout DirectDraftPath, FakeDirectDraftMail) -> Void)] = [
-            ("maps to 2", { path, mail in path.accountUUIDs = { _ in mail.openRequests == 0 ? [FixtureDraftStore.account] : ["x", "y"] } }),
+            ("changed while Mail started", { path, mail in path.accountUUIDs = { _ in mail.openRequests == 0 ? [FixtureDraftStore.account] : ["x", "y"] } }),
             ("signature", { path, mail in path.accountSignatureIDs = { _ in mail.openRequests == 0 ? [] : ["S"] } })]
         for (reason, change) in changes {
             let before = try store.rowCounts()
             let mail = FakeDirectDraftMail { _ in XCTFail("nothing to upload") }
-            mail.opens = .success(true)
+            mail.opens = .success(start)
             let text = try await direct(mail, configure: { change(&$0, mail) })
             XCTAssertTrue(text.contains("experimental direct-write not used") && text.contains(reason), text)
             XCTAssertEqual(mail.mailboxRequests, 0)
             XCTAssertEqual(try store.rowCounts(), before)
         }
+        }
+    }
+
+    /// The insert failed and was rolled back, and then Mail cannot be used: something was written before.
+    func testARolledBackInsertIsNotReportedAsNothingWritten() {
+        let opening = MailOpening()
+        opening.recordReversedWrite(uploadRequested: false)
+        let message = opening.refusal(MailLauncher.Failure(reason: "Mail closed again.")).localizedDescription
+        XCTAssertFalse(message.contains("othing was written"), message)
+        XCTAssertTrue(message.contains("rolled back") && message.contains("no upload was requested") && message.contains("call again"), message)
     }
 
     // spec-example: message-composition / a write reversed before Mail closed is not reported as nothing written
@@ -246,7 +267,7 @@ final class MailLauncherTests: XCTestCase {
         } catch {
             let message = error.localizedDescription
             XCTAssertTrue(message.contains("check the Drafts mailbox"), message)
-            XCTAssertTrue(message.contains("did not finish starting"), message)
+            XCTAssertTrue(message.contains("was not ready within"), message)
             for claim in ["othing was written", "did not create", "call again"] { XCTAssertFalse(message.contains(claim), message) }
         }
     }
@@ -255,7 +276,7 @@ final class MailLauncherTests: XCTestCase {
     func testOneCallAsksForAtMostOneLaunch() async throws {
         let launcher = FakeMail(running: false)
         let opening = MailOpening()
-        opening.record(true)
+        opening.record(.opened)
         await MailController.shared.setTestSeams(scriptRunner: { _ in XCTFail("no script"); return "" }, refusal: { nil }, mailLauncher: launcher.environment)
         do {
             _ = try await MailController.shared.createDraft(to: ["a@example.invalid"], subject: "s", body: "b", opening: opening)
@@ -267,7 +288,7 @@ final class MailLauncherTests: XCTestCase {
     /// The direct write opened Mail and then stopped at a later gate: the GUI path's result still says so.
     func testTheNoteSurvivesTheMoveToTheGUIPath() async throws {
         let mail = FakeDirectDraftMail { _ in }
-        mail.opens = .success(true)
+        mail.opens = .success(.opened)
         mail.unconfirmed = ["drafts"]
         let opening = MailOpening()
         let text = try await direct(mail, opening: opening, gui: { "GUI" + opening.disclosure })
@@ -313,8 +334,33 @@ final class MailLauncherTests: XCTestCase {
     func testAWindowListThatKeepsChangingIsNotWaitedForWithoutEnd() async throws {
         let mail = FakeMail(running: false)
         var looks = 0
-        MailLauncher.waitForRestoredWindows(mail.environment) { looks += 1; return "\(looks)" }
+        MailLauncher.waitForRestoredWindows(mail.environment) { _ in looks += 1; return "\(looks)" }
         XCTAssertEqual(mail.clock, 110, accuracy: 0.6)
+    }
+
+    /// Mail was still starting when the call arrived: its old windows are waited for as well.
+    func testTheWindowsOfAMailSomeoneElseOpenedAreWaitedFor() async throws {
+        let mail = FakeMail(running: false, startsAfter: 1)
+        mail.startLaunching()
+        let opening = MailOpening()
+        var looks = 0
+        _ = try await gui(mail, opening: opening, script: { script in
+            if script.contains("id of every window) as text") { looks += 1; return "1" }
+            return "Draft created successfully"
+        })
+        XCTAssertGreaterThan(looks, 1)
+        XCTAssertEqual(opening.disclosure, "", "this call did not open it")
+    }
+
+    func testAFailedLookAtTheWindowsDoesNotEndTheCall() async throws {
+        let mail = FakeMail(running: false)
+        var looks = 0
+        let text = try await gui(mail, opening: MailOpening(), script: { script in
+            if script.contains("id of every window) as text") { looks += 1; throw MailError.scriptFailed(message: "fixture", code: -1712) }
+            return "Draft created successfully"
+        })
+        XCTAssertTrue(text.contains("Draft created successfully"), text)
+        XCTAssertEqual(looks, 1)
     }
 
     func testARunningMailsWindowsAreNotWaitedFor() async throws {
@@ -331,7 +377,7 @@ final class MailLauncherTests: XCTestCase {
             _ = try await gui(FakeMail(running: false, startsAfter: nil), opening: MailOpening(), script: { _ in XCTFail("no script"); return "" })
             XCTFail("expected the refusal")
         } catch MailError.operationFailed(let message) {
-            XCTAssertTrue(message.contains("did not finish starting within 20 seconds"), message)
+            XCTAssertTrue(message.contains("was not ready within 20 seconds"), message)
             XCTAssertTrue(message.contains("Nothing was written."), message)
         }
     }
@@ -391,7 +437,7 @@ final class MailLauncherTests: XCTestCase {
     func testAnErrorAfterMailWasOpenedSaysSo() {
         let opening = MailOpening()
         XCTAssertEqual(opening.disclosing(MailError.operationFailed("x")).localizedDescription, "x")
-        opening.record(true); opening.record(false)
+        opening.record(.opened); opening.record(.alreadyReady)
         XCTAssertEqual(opening.disclosing(MailError.operationFailed("x")).localizedDescription, "x" + MailOpening.note)
         guard case MailError.scriptFailed(let message, let code) = opening.disclosing(MailError.scriptFailed(message: "y", code: -1743)) else { return XCTFail() }
         XCTAssertEqual(message, "y" + MailOpening.note)
