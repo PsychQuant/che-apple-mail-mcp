@@ -241,6 +241,25 @@ Shell 沿革見 [CHANGELOG.md](CHANGELOG.md)，binary/server 沿革見 [根目�
 
 這兩個行為只在 Claude Code 2.1.316 實際測過（#521：同一個探測指令帶引數、不帶引數各跑一次）。這是測過的版本，不是最低版本，其他版本沒有測過。外掛的 manifest 沒有欄位可以宣告需要哪個 Claude Code 版本，所以這裡只能寫成說明，Claude Code 不會檢查它。
 
+### 指令的旗標（#665）
+
+指令的旗標只有這些，不得依性質相似類推；新增指令或旗標時要改這張表，測試（`tests/test-command-placeholders.py`）會比對。
+
+| 指令 | 使用者可以打的旗標 | 引數怎麼讀 |
+|---|---|---|
+| `/archive-mail` | `--no-confirm` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-migrate` | `--dry-run` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-rebuild-threads` | `--index-dir <絕對路徑>` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-repair-synthetic-ids` | `--naive-date-zone <時區>` | Step 0 的 `ARGS_RAW` |
+| `/archive-mail-view` | 沒有旗標 | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-registry` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/archive-mail-tree` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/classify-mail` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/review-draft-render` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/check-tcc` | 沒有旗標 | 不收引數 |
+
+有旗標的四個指令讀到不認得的旗標或不成對的引號時停止，不猜。指令檔裡沒有引數佔位符時，Claude Code 會把使用者打的文字原樣附在內容最後面，前面加 `ARGUMENTS: `（[官方說明](https://code.claude.com/docs/en/skills)）；`commands/` 底下的檔案也是這樣，在 Claude Code 2.1.358 實際測過（同一個探測指令帶引數、不帶引數各跑一次，不帶引數時不附加），其他版本沒有測過。
+
 ### SessionStart FDA assist diagnostics (#422)
 
 The first-run helper probes `--version` and `--check-fda --quiet` for at most
