@@ -230,6 +230,8 @@ final class DraftStoreWriterTests: XCTestCase {
             if case .filePlaced(let path) = step {
                 XCTAssertEqual(path, emlxPath)
                 placedFileSeen = FileManager.default.fileExists(atPath: path)
+                XCTAssertTrue(FileManager.default.fileExists(atPath: shallowestCreated),
+                              "the level computed above is one the insert creates (#666)")
             }
         }
         try withExtendedLifetime(writer) {

@@ -169,7 +169,8 @@ final class DraftStoreWriterDirectoryTests: XCTestCase {
         let ins = try writer.insert(draft(), emlx: Data("x".utf8))
         let other = messagesDir + "/\(Self.rowId + 1).emlx"
         try Data("mail".utf8).write(to: URL(fileURLWithPath: other))
-        XCTAssertNoThrow(try writer.rollback(ins))
+        let log = try capturingStderr { XCTAssertNoThrow(try writer.rollback(ins)) }
+        XCTAssertEqual(log, "", "a directory that is not empty is no failure to report")
         XCTAssertFalse(exists(emlxPath))
         XCTAssertTrue(exists(other))
         XCTAssertTrue(exists(messagesDir))
@@ -210,7 +211,8 @@ final class DraftStoreWriterDirectoryTests: XCTestCase {
         XCTAssertEqual(ins.createdDirectories, [level0, level02, messagesDir])
         try FileManager.default.removeItem(atPath: emlxPath)
         try FileManager.default.removeItem(atPath: messagesDir)
-        XCTAssertNoThrow(try writer.rollback(ins))
+        let log = try capturingStderr { XCTAssertNoThrow(try writer.rollback(ins)) }
+        XCTAssertEqual(log, "", "a vanished directory is no failure to report")
         XCTAssertFalse(exists(level02), "a vanished deeper level must not stop the cleanup")
         XCTAssertFalse(exists(level0))
         XCTAssertTrue(exists(dataDir))
@@ -219,6 +221,7 @@ final class DraftStoreWriterDirectoryTests: XCTestCase {
 
     // spec-example: message-composition / a permission failure on Messages is noted on stderr
     func testAPermissionFailureOnMessagesIsNotedOnStderr() throws {
+        try XCTSkipIf(geteuid() == 0, "root may remove the directory whatever its parent's permissions")
         let writer = try DraftStoreWriter(databasePath: databasePath)
         let ins = try writer.insert(draft(), emlx: Data("x".utf8))
         // rmdir needs write permission on the parent: a read-only Data/0/2 makes Messages unremovable.
@@ -242,5 +245,113 @@ final class DraftStoreWriterDirectoryTests: XCTestCase {
         try writer.rollback(ins)
         XCTAssertFalse(exists(level0))
         XCTAssertTrue(exists(dataDir))
+    }
+
+    // MARK: - #666: the order of the cleanup, and what the mkdir loop records
+
+    /// Whether another connection can take the store's write lock right now (no busy wait).
+    private func canTakeWriteLock() -> Bool {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        guard sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK else { return false }
+        sqlite3_busy_timeout(db, 0)
+        guard sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK else { return false }
+        sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+        return true
+    }
+
+    // spec-example: message-composition / the file and directories are gone before the write lock is released
+    func testTheFileAndDirectoriesAreGoneBeforeTheWriteLockIsReleased() throws {
+        try failAfterPlacement()
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var steps: [DraftStoreWriter.PlacementStep] = []
+        writer.placementHook = { [self] step in
+            steps.append(step)
+            guard step == .cleanedUp else { return }
+            XCTAssertFalse(exists(emlxPath), "the file goes before ROLLBACK")
+            XCTAssertFalse(exists(level0), "and so do the directories")
+            XCTAssertFalse(canTakeWriteLock(), "no other write may start before the cleanup is done")
+        }
+        try withExtendedLifetime(writer) {
+            XCTAssertThrowsError(try writer.insert(draft(), emlx: Data("x".utf8))) {
+                XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("no WriteTransactionGeneration"))
+            }
+            XCTAssertTrue(canTakeWriteLock(), "the transaction has ended when insert returns")
+        }
+        XCTAssertEqual(steps, [.creatingDirectory(level0), .creatingDirectory(level02), .creatingDirectory(messagesDir),
+                               .directoriesReady(messagesDir), .filePlaced(emlxPath), .cleanedUp])
+        XCTAssertEqual(messageRows(), 1)
+    }
+
+    /// Another process creates `Data/0` after the walk-up found it missing and before this write's mkdir.
+    private func anotherProcessCreatesLevel0(_ writer: DraftStoreWriter) {
+        writer.placementHook = { [level0] step in
+            guard step == .creatingDirectory(level0) else { return }
+            try FileManager.default.createDirectory(atPath: level0, withIntermediateDirectories: false)
+        }
+    }
+
+    // spec-example: message-composition / a level another process created first survives a reversal
+    func testALevelAnotherProcessCreatedFirstSurvivesAReversal() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        anotherProcessCreatesLevel0(writer)
+        let ins = try writer.insert(draft(), emlx: Data("x".utf8))
+        XCTAssertEqual(ins.createdDirectories, [level02, messagesDir], "a level whose mkdir says EEXIST is not recorded")
+        try writer.rollback(ins)
+        XCTAssertFalse(exists(level02))
+        XCTAssertTrue(exists(level0), "it is empty now, but it is not this write's")
+    }
+
+    func testALevelAnotherProcessCreatedFirstSurvivesAFailedWrite() throws {
+        try failAfterPlacement()
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        anotherProcessCreatesLevel0(writer)
+        XCTAssertThrowsError(try writer.insert(draft(), emlx: Data("x".utf8)))
+        XCTAssertFalse(exists(level02))
+        XCTAssertTrue(exists(level0))
+    }
+
+    // spec-example: message-composition / a directory that cannot be created names itself and leaves no level behind
+    func testADirectoryThatCannotBeCreatedNamesItselfAndLeavesNoLevelBehind() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        writer.placementHook = { [level02, messagesDir] step in
+            // Data/0 and Data/0/2 are made by now; without Data/0/2 the mkdir of Messages fails.
+            guard step == .creatingDirectory(messagesDir) else { return }
+            try FileManager.default.removeItem(atPath: level02)
+        }
+        XCTAssertThrowsError(try writer.insert(draft(), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError,
+                           .emlxWrite("could not create \(messagesDir): \(String(cString: strerror(ENOENT)))"))
+        }
+        XCTAssertFalse(exists(level0), "the level made before the failure is removed")
+        XCTAssertTrue(exists(dataDir))
+        XCTAssertEqual(messageRows(), 1)
+    }
+
+    /// EEXIST for something that is no directory is a failure, not a level someone else made.
+    func testAFileWhereADirectoryShouldGoFailsTheWriteAndStays() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        writer.placementHook = { [level0] step in
+            guard step == .creatingDirectory(level0) else { return }
+            try Data("other".utf8).write(to: URL(fileURLWithPath: level0))
+        }
+        XCTAssertThrowsError(try writer.insert(draft(), emlx: Data("x".utf8))) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError,
+                           .emlxWrite("could not create \(level0): \(String(cString: strerror(EEXIST)))"))
+        }
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: level0)), Data("other".utf8))
+        XCTAssertEqual(messageRows(), 1)
+    }
+
+    /// ENOTDIR is not "gone": the removal stops there and says so.
+    func testAFileInPlaceOfACreatedDirectoryIsNotedAndStopsTheCleanup() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let ins = try writer.insert(draft(), emlx: Data("x".utf8))
+        try FileManager.default.removeItem(atPath: messagesDir)
+        try Data("other".utf8).write(to: URL(fileURLWithPath: messagesDir))
+        let log = try capturingStderr { XCTAssertNoThrow(try writer.rollback(ins)) }
+        XCTAssertTrue(log.contains("could not remove created directory \(messagesDir) ("), log)
+        XCTAssertEqual(try Data(contentsOf: URL(fileURLWithPath: messagesDir)), Data("other".utf8))
+        XCTAssertTrue(exists(level02))
     }
 }

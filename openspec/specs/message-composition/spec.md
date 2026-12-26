@@ -834,7 +834,7 @@ The direct write protects against Mail's own store shapes and against stores tha
 
 Until #480 records a live check of a draft written this way, the `create_draft` tool description SHALL state that writing `cc` recipients and display names directly has not yet been run against a real Mail store, and SHALL name #480.
 
-The write SHALL happen inside a single `BEGIN IMMEDIATE` transaction, with the `.emlx` file renamed into place inside that transaction. A failure during the write SHALL roll the transaction back and remove the file, and the call SHALL take the GUI path; when the rollback fails, or the file is neither removed nor known to be absent afterwards, no call SHALL take the GUI path, whatever its format, and the call SHALL fail with the error of that stage. The write SHALL record, as the directories it created, only the directory levels its own creation call made; a level that already existed, or that another process created first, SHALL NOT be recorded. When the write fails, and when a committed write is reversed, the system SHALL remove the recorded directories after the `.emlx` file, deepest first, removing a directory only while it is empty and without removing anything inside it. A recorded directory that no longer exists SHALL be skipped and the removal SHALL go on to the next level up; the removal SHALL stop at the first recorded directory that still exists and cannot be removed. When a removal fails for a reason other than the directory not being empty or no longer existing, the system SHALL write a line naming the directory and the reason to stderr. Removing those directories SHALL NOT change the error a failed write reports, and a directory that cannot be removed SHALL NOT make reversing the write fail.
+The write SHALL happen inside a single `BEGIN IMMEDIATE` transaction, with the `.emlx` file renamed into place inside that transaction. A failure during the write SHALL remove the file and roll the transaction back, and the call SHALL take the GUI path; when the rollback fails, or the file is neither removed nor known to be absent afterwards, no call SHALL take the GUI path, whatever its format, and the call SHALL fail with the error of that stage. The write SHALL record, as the directories it created, only the directory levels its own creation call made; a level that already existed, or that another process created first, SHALL NOT be recorded. When the write fails, and when a committed write is reversed, the system SHALL remove the recorded directories after the `.emlx` file, deepest first, removing a directory only while it is empty and without removing anything inside it. When the write fails, the file and the directories SHALL be removed before the transaction is rolled back, while the write lock is still held, because the rollback frees the row id and another write could then place its own file at the same path; the exception is a transaction the store has already ended by itself. When a committed write is reversed, they SHALL be removed after the reversal commits. The directories are recorded by path, not by identity: one that another process removed and created again at the same path is removed as well, while it is empty; this is a known limit (#666). A recorded directory that no longer exists SHALL be skipped and the removal SHALL go on to the next level up; the removal SHALL stop at the first recorded directory that still exists and cannot be removed. When a removal fails for a reason other than the directory not being empty or no longer existing, the system SHALL write a line naming the directory and the reason to stderr. Removing those directories SHALL NOT change the error a failed write reports, and a directory that cannot be removed SHALL NOT make reversing the write fail.
 
 After the write commits, the system SHALL ask Mail to upload the draft by toggling the draft's read status to unread and back to read. The upload request succeeds when that toggle completes without error. If it fails, the system SHALL reverse the write exactly and take the GUI path. If the write cannot be reversed because Mail has already uploaded the draft, the system SHALL report the draft as created and SHALL NOT take the GUI path. If it cannot be reversed for any other reason, the system SHALL report the draft as created with its upload pending, SHALL NOT claim that it was uploaded or when it will be, and SHALL NOT take the GUI path. Once the upload request has succeeded, the system SHALL NOT take the GUI path for that call, because doing so would create a second draft. A reversed direct write that continues on the GUI path is not a retry through a body-assigning path; Requirement: Runtime composing failures propagate without falling back continues to govern failures of the GUI path itself.
 
@@ -884,8 +884,8 @@ Whenever a `plain` call that is not a reply takes the GUI path after the direct 
 #### Scenario: A failed write removes the directories it created and keeps the rest
 
 - **WHEN** the write fails after the `.emlx` file was placed, or while placing it after its directories were created
-- **THEN** the system SHALL remove every directory level the write created for the file
-- **AND** the system SHALL NOT remove a directory level that existed before the write
+- **THEN** the system SHALL remove every directory level the write created for the file that is empty by then and can be removed, before it rolls the transaction back
+- **AND** the system SHALL NOT remove a directory level that existed before the write, or that another process created first
 - **AND** the error the call reports SHALL be the error of the failed step
 
 ##### Example: a new hash block is removed after a later step fails
@@ -897,6 +897,16 @@ Whenever a `plain` call that is not a reply takes the GUI path after the direct 
 - **GIVEN** the same store and row id
 - **WHEN** placing the file fails after `Data/0/2/Messages` was created and before the file was written
 - **THEN** `Data/0` no longer exists and `Data` still exists
+
+##### Example: the file and directories are gone before the write lock is released
+- **GIVEN** the same store and row id
+- **WHEN** the write places the file and then fails at a later step
+- **THEN** `20000.emlx` and `Data/0` no longer exist at a moment when another connection still cannot take the store's write lock, and that connection can take it once the write has reported its error
+
+##### Example: a directory that cannot be created names itself and leaves no level behind
+- **GIVEN** the same store and row id, and another process that removes `Data/0/2` right after the write created it
+- **WHEN** the write cannot create `Data/0/2/Messages`
+- **THEN** the write reports `could not create`, the path of `Data/0/2/Messages` and the reason, `Data/0` no longer exists, and `Data` still exists
 
 #### Scenario: A directory that is not empty is kept
 
@@ -918,13 +928,18 @@ Whenever a `plain` call that is not a reply takes the GUI path after the direct 
 #### Scenario: Reversing a committed write removes the directories it created
 
 - **WHEN** a committed write that created directories for its `.emlx` file is reversed
-- **THEN** the system SHALL remove those directories once the file is removed
-- **AND** the system SHALL NOT remove a directory level that existed before the write
+- **THEN** once the file is removed, the system SHALL remove every directory level the write created for the file that is empty by then and can be removed
+- **AND** the system SHALL NOT remove a directory level that existed before the write, or that another process created first
 
 ##### Example: reversal removes only the levels the write created
 - **GIVEN** a store where `Data/0` already exists, and a committed write that created `Data/0/2` and `Data/0/2/Messages` for `20000.emlx`
 - **WHEN** the write is reversed
 - **THEN** `Data/0/2` no longer exists and `Data/0` still exists
+
+##### Example: a level another process created first survives a reversal
+- **GIVEN** a store without `Data/0`, and another process that creates `Data/0` after the write found it missing and before the write creates it
+- **WHEN** the write commits and is then reversed
+- **THEN** `Data/0/2` no longer exists and `Data/0` still exists, although it is empty
 
 #### Scenario: A file already at the target path is not touched
 
@@ -940,7 +955,7 @@ Whenever a `plain` call that is not a reply takes the GUI path after the direct 
 #### Scenario: A recorded directory that no longer exists is skipped
 
 - **WHEN** a committed write that created directories for its `.emlx` file is reversed, and another process has already removed the deepest of those directories
-- **THEN** the system SHALL skip that directory and remove the remaining directories the write created
+- **THEN** the system SHALL skip that directory, go on, and remove every directory level the write created for the file that is empty by then and can be removed
 - **AND** reversing the write SHALL succeed
 
 ##### Example: a vanished Messages directory does not stop the cleanup

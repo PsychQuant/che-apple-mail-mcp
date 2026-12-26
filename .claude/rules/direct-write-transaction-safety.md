@@ -100,9 +100,11 @@ opt-in 直接寫入（`create_draft` + `CHE_MAIL_EXPERIMENTAL_DIRECT_DRAFT=1`，
 - **第 1 項**：`DraftStoreWriterTests` 與 `DraftStoreWriterDirectoryTests` 有測交易內失敗的行為測試，只涵蓋 writer 本身，不涵蓋 `attemptSteps` 怎麼呼叫它：
   - 檔案寫不進去（`testInsertLeavesNothingBehindWhenTheFileCannotBeWritten`）；
   - `.emlx` 放好之後才失敗（`testInsertRemovesThePlacedFileWhenALaterStepFails`）：檢查放檔已執行（writer 只給測試用的放檔掛點在檔案放好時看到它）、writer 的交易確實結束（另一條連線拿得到寫入鎖）、沒有留下任何資料列、檔案或這次建立的目錄。拿掉 ROLLBACK、拿掉刪檔、把失敗移到放檔之前、或拿掉目錄清理，這條都會轉紅。
-  - 放檔時建立的目錄（#503）：只記下這次 `mkdir` 自己建立的層，寫入失敗（放檔之後、或放檔途中）與 commit 之後的 `rollback()` 都以 `rmdir` 由深到淺移除：已不存在的層略過、繼續往上；停在第一個仍然存在卻移除不了的層（不是空的，或其他原因；「不是空的」與「已不存在」以外的原因寫到 stderr）。清理不改變拋出的錯誤、也不讓 `rollback()` 失敗。`DraftStoreWriterDirectoryTests` 用合成的 store 測（不需 Full Disk Access）：放檔之後失敗、放檔途中失敗、還原三種情況都移除新建的層，原本就存在的層保留，新建目錄裡多了別的檔案時（失敗與還原各一條）連同上層都保留，目標路徑已有 `.emlx` 時不動它，已不存在的 `Messages` 不擋住上層的清理，權限造成的移除失敗寫到 stderr 並停下（#503 fix round 1）。
-  - 殘留競態（#503）：清理移除這次建立的空目錄時，Mail 若剛好找到這個目錄、還沒寫檔，移除可能早於 Mail 寫檔。前提是這次失敗的寫入是該 Drafts mailbox 在這個千位區塊的第一列：row id 全域共用、雜湊目錄卻是每個 mailbox 各自一份，所以 Drafts 訊息少時這很常見，不是罕見情況。另有兩項在 #666：`insert` 的清理在 `ROLLBACK` 之後才做（重用 row id 的同一路徑），以及目錄只以路徑記錄、不比對身分。
-  - 缺口：交易一開始就拿寫入鎖（`BEGIN IMMEDIATE`）沒有測試，改成一般的 `BEGIN` 這些測試都不會轉紅；「別的程序先建立的層不記錄」（`EEXIST`）沒有測試（#666）。
+  - 放檔時建立的目錄（#503）：只記下這次 `mkdir` 自己建立的層，寫入失敗（放檔之後、或放檔途中）與 commit 之後的 `rollback()` 都以 `rmdir` 由深到淺移除：已不存在的層略過、繼續往上；停在第一個仍然存在卻移除不了的層（不是空的，或其他原因；「不是空的」與「已不存在」以外的原因寫到 stderr）。清理不改變拋出的錯誤、也不讓 `rollback()` 失敗。`DraftStoreWriterDirectoryTests` 用合成的 store 測（不需 Full Disk Access）：放檔之後失敗、放檔途中失敗、還原三種情況都移除新建的層，原本就存在的層保留，新建目錄裡多了別的檔案時（失敗與還原各一條）連同上層都保留，目標路徑已有 `.emlx` 時不動它，已不存在的 `Messages` 不擋住上層的清理，權限造成的移除失敗寫到 stderr 並停下（#503 fix round 1）；不是空的與已不存在的目錄不寫 stderr，路徑變成一般檔案（`ENOTDIR`）時寫 stderr 並停下（#666）。
+  - 殘留競態（#503）：清理移除這次建立的空目錄時，Mail 若剛好找到這個目錄、還沒寫檔，移除可能早於 Mail 寫檔。前提是這次失敗的寫入是該 Drafts mailbox 在這個千位區塊的第一列：row id 全域共用、雜湊目錄卻是每個 mailbox 各自一份，所以 Drafts 訊息少時這很常見，不是罕見情況。目錄只以路徑記錄、不比對身分，是同一類的已知限制（#666）：這次建立的目錄若被別的程序刪除又在同一路徑重建，清理時還是空的就會一併移除。比對 `(st_dev, st_ino)` 只能縮小這個範圍，關不掉。
+  - 清理的順序（#666）：`insert` 失敗時先刪檔、再移除目錄，最後才 `ROLLBACK`，全程握著寫入鎖。`ROLLBACK` 會讓 row id 可以重用，先放掉鎖，別的寫入就可能在同一路徑放好自己的檔案而被刪掉。例外是 SQLite 已經自己結束交易，那時鎖在清理之前就放掉了。`rollback()` 的順序相反（先 `COMMIT`，再刪檔與目錄）：提交之前讀取端還看得到那一列，而且刪除資料列不會退回 `sqlite_sequence`，row id 不會重用。`testTheFileAndDirectoriesAreGoneBeforeTheWriteLockIsReleased` 在清理做完、`ROLLBACK` 之前的掛點檢查檔案與目錄已移除、寫入鎖還在；把 `ROLLBACK` 移到前面就會轉紅。
+  - 建立目錄的迴圈（#666）：`DraftStoreWriterDirectoryTests` 在每次 `mkdir` 之前的掛點改動目錄，測「別的程序先建立的層不記錄」（`EEXIST`，失敗與還原各一條）、`mkdir` 失敗時的錯誤文字與已建立的層會移除，以及該路徑是一般檔案時寫入失敗。
+  - 缺口：交易一開始就拿寫入鎖（`BEGIN IMMEDIATE`）沒有測試，改成一般的 `BEGIN` 這些測試都不會轉紅；SQLite 自己結束交易之後的清理沒有測試。
 - **第 2、3、6、7 項**：`DirectDraftPathOutcomeTests`（#484）走真的 `attemptSteps` 與真的 `DraftStoreWriter`，只有 Mail 是替身，store 是測試自己建的 SQLite 檔（有 writer 驗證的表與欄位，沒有 Mail 的 trigger）。替身照 Mail 改真 store 的方式改那個檔。這批測試斷言結果代碼與 `direct` 步驟序列：
   - 上傳確認 → `created`，步驟走到 `uploaded`、`read_ensured`；
   - 上傳期限內沒有確認 → `created:upload_pending`，不走 GUI 路徑，不回報已上傳；
