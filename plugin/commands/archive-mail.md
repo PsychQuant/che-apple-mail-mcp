@@ -21,7 +21,7 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_c
 
 - 第一個參數(**v2.12.0+ 可選**):Email 過濾條件(寄件人或收件人包含此字串)
 - 第二個參數(可選):輸出目錄,預設 `communication/emails`
-- `--no-confirm`(可選,#540):等同使用者說「直接做」,略過 Phase 1–3 的確認(Step 1.5 的 mail#334 例外與 Step 4.5 的略過範圍不變,Step 7 報告會揭露)。只認這一次叫用實際打的旗標
+- `--no-confirm`(可選,#540):等同使用者說「直接做」,略過 Phase 1–3 的確認(Step 1.5 的 mail#334 例外與 Step 4.5 的略過範圍不變,Step 7 報告會揭露)。已登錄的目標帶 filter 時,寫進別的目標仍會先問(#884)。只認這一次叫用實際打的旗標
 - 其他以 `--` 開頭的旗標(含智慧破折號打成的 `—no-confirm`)會回 `不認得的旗標` 並停止,不會被當成輸出目錄;引號不成對也會停止
 
 #### 零參數模式
@@ -43,6 +43,8 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_c
 | `distributed_archives` | YAML 清單:分派去向的 archive 目錄(不限 symlink、不限在 `output_dir` 底下)。Step 2.1 把這些目錄的 `message_id` 併入 capture 層 dedup set,支援 capture-then-distribute 工作流(v2.38.0+, #285)|
 
 兩層 corpus model:`filters` / `subject_keywords` / `exclude_mailboxes` 是 Layer 1 search-time(定義 corpus);6 個 `*_includes` / `*_excludes` 是 Layer 2 post-fetch refinement(thread-coherent narrowing,excludes-precedence on same axis,case-insensitive substring)。完整契約見 spec `openspec/specs/archive-mail-corpus-refinement/spec.md`。
+
+本工作區是已登錄的歸檔目標時,零參數會收整棵登錄樹,每個目標用自己的 config,本目標沒設 `filters` 也可以(Step 1.3,#884)。
 
 命令列參數仍可覆寫 config(傳一個 filter 就只用該 filter,不讀 config 的 filters 清單)。詳細 schema 見 plugin CLAUDE.md。
 
@@ -229,7 +231,7 @@ TaskCreate(subject="resolve_filter_and_paths",
            description="Step 1 引數解析(ARGS_RAW → POSITIONAL + NO_CONFIRM,未知旗標具名停止) + 1.6: filter + output_dir. 計算 .claude/.mail/state/archives/{slug} 路徑。Auto-migrate legacy .email_index.json / .threads.json / .claude/emails.md。")
 
 TaskCreate(subject="registered_archive_route",
-           description="Step 1.3: 只讀比對全域 registry；已登錄則保留本次 filter 範圍，轉入 archive-mail-tree 並由其完成，不繼續 legacy 寫入。未登錄沿用現有流程。")
+           description="Step 1.3: 只讀比對全域 registry；已登錄則轉入 archive-mail-tree 並由其完成，不繼續 legacy 寫入：零參數涵蓋整棵登錄樹，帶 filter 維持該 filter 的範圍（#884）。未登錄沿用現有流程。")
 
 TaskCreate(subject="load_participant_identity",
            description="Step 1.4: 在消歧義之前讀全域 identity.yaml 與 workspace aliases，保留全域優先及衝突／格式警告；workspace 條目原樣使用、不丟棄（沒有 identity 檔時的例外見 Step 1.4 第 4 項）；不寫入身份檔、不新增確認授權。")
@@ -459,12 +461,8 @@ if [ "${#POSITIONAL[@]}" -eq 0 ]; then
     fi
 
     # filters → list,作 OR-search 的 filter set
+    # 是空的先不停止:已登錄的目標不需要自己的 filters,由 Step 1.3 決定(#884)
     FILTERS=$(awk '/^filters:/{flag=1;next} /^[a-z_]+:/{flag=0} flag && /^  - /{sub(/^  - /,"");print}' "${CONFIG_FILE}")
-
-    if [ -z "$FILTERS" ]; then
-        echo "Error: ${CONFIG_FILE} 沒設定 filters。請補 filters 或傳命令列參數。" >&2
-        exit 1
-    fi
 fi
 ```
 
@@ -536,9 +534,27 @@ fi
 python3 "<plugin-root>/scripts/archive_registry.py" match --workspace "/absolute/workspace" --output-dir "/absolute/output"
 ```
 
-`registered: false` 時沿用以下既有流程，不建立 registry。`registered: true` 時確認 registry 的 config_file 與本次選取的 config 相同，將 target_id、原 filter／範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。不可因登錄而默默擴張成整棵樹的搜尋範圍。
+`registered: false` 時，零參數而 `FILTERS` 為空就停止；其餘沿用以下既有流程，不建立 registry（`MATCH_REASON` 是 helper 回答的 `reason`）：
 
-helper 非零 exit（例如 registry 壞掉或路徑歸屬衝突）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
+```bash
+if [ "${#POSITIONAL[@]}" -eq 0 ] && [ -z "$FILTERS" ]; then
+    echo "Error: ${CONFIG_FILE} 沒設定 filters。請補 filters 或傳命令列參數。" >&2
+    # 在這裡停止就看不到 Step 7 的報告,所以下方的提示先印
+    if [ "$MATCH_REASON" = "registry_absent" ] && [ -n "$DISTRIBUTED_ARCHIVES" ]; then
+        echo "這個工作區有相關的歸檔目標,但還沒有登錄表。用 /archive-mail-registry 建立之後,這裡不需要自己的 filters,零參數會收整棵登錄樹。" >&2
+    fi
+    exit 1
+fi
+```
+
+`registered: true` 時確認 helper 回答的 `config_file`（解析過連結的路徑）與本次選取的 config 是同一個檔，將 target_id、範圍及已取得的確認交給 `archive-mail-tree.md`，**由該流程完成本次操作後返回，不再繼續下方 legacy 寫入步驟**。範圍只有兩種（#884）：
+
+- `POSITIONAL` 為空（零參數，含只給 `--no-confirm`）：範圍是整棵登錄樹，從根目標開始，每個目標用自己的 config；不另外詢問要不要擴大範圍。`NO_CONFIRM` 照常適用，涵蓋整棵樹的那一次預覽。
+- `POSITIONAL` 有 filter：保留這個 filter 的範圍，不搜尋其他目標的 config。寫進別的目標之前一律先問，`NO_CONFIRM` 不涵蓋（`archive-mail-tree.md` 第 2 節）。
+
+零參數執行遇到 `reason: registry_absent`，而 config 設了 `distributed_archives` 時，在 Step 7 報告加一行（在上面就停止的執行改由那一段印出）：這個工作區有相關的歸檔目標，但還沒有登錄表，所以這次只收了本目標；用 `/archive-mail-registry` 建立登錄表之後，零參數就會一併收。不另做替代流程。帶 filter 的執行不加這一行：它本來就只收那個 filter。
+
+helper 非零 exit（例如 registry 壞掉、路徑歸屬衝突，或有目標的資料夾讀不到、無法判斷是不是這個工作區）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
 
 ### Step 1.4: 跨工作區參與者別名（mail#334）
 
@@ -655,7 +671,7 @@ Error: last_archived in '${CONFIG_FILE}' must be a date (YYYY-MM-DD), or a date 
 | `last_archived` | skip | filter received-date `>` last_archived | skip | 唯讀稽核：scan md + date audit in memory, write no index, no rebuild-threads (#545) |
 | `both` | load | union: not-in-index AND date `>` last_archived | append (索引 still maintained) | Phase 0 + Phase 1, write index |
 
-表中的 skip 只適用**未登錄**的 target。已登錄的 target 在 Step 1.3 交給 `archive-mail-tree`，那條流程需要每個 target 的 index（缺少或損壞就停止），而且即使本地設 `last_archived` 也照做 registry 去重（`archive-mail-tree.md` 第 1 節第 1、4 項）；本地的 `dedup_strategy` 不會讓它略過 index。
+表中的 skip 只適用**未登錄**的 target。已登錄的 target 在 Step 1.3 交給 `archive-mail-tree`，那條流程需要每個 target 的 index（缺少或損壞時，零參數執行略過該 target 並扣住它的信，其餘情況停止），而且即使本地設 `last_archived` 也照做 registry 去重（`archive-mail-tree.md` 第 1 節第 1、4 項）；本地的 `dedup_strategy` 不會讓它略過 index。
 
 **Auto-migrate from legacy paths**(silent,只在新位置不存在時觸發):
 
@@ -1437,7 +1453,9 @@ False-positive flagging 規則見 `rules/false-positive-detection.md`:
 - `NO_CONFIRM` 成立（#540）—— `--no-confirm` **等價於「直接做」**，所以 Phase 1–3 都略過，範圍與「直接做」
   相同，不多不少：不放寬也不收緊「直接做」對 ⚠⚠ thread 的處理，Step 1.5 的 mail#334 例外照舊。來源同樣須符合
   Provenance 第 2 類（只能是這一次叫用的 `ARGS_RAW`，見 Step 1）；用上時 Step 7 報告會揭露
-- 使用者已明確採用 `.claude/.mail/config.yaml` 的 `confirmation: skip`（`.md` 為 legacy fallback）。僅存在於 workspace 不足以授權；須符合 Provenance 第 3 類。
+- 使用者已明確採用 `.claude/.mail/config.yaml` 的 `confirmation: skip`（`.md` 為 legacy fallback）。僅存在於 workspace 不足以授權；須符合 Provenance 第 3 類。一次收整棵登錄樹時，每個會被寫入的目標都要有它才算（#884，`archive-mail-tree.md` 第 2 節）
+
+上面的略過條件不涵蓋一種寫入：已登錄的目標帶 filter 時，寫進目前目標以外的目的地一律先問（#884，`archive-mail-tree.md` 第 2 節）。
 
 詳見 `skills/bulk-operation-preview/SKILL.md` 和 `rules/confirmation-triggers.md`。
 
@@ -2017,6 +2035,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 `日期讀不出而保留: N 封` 一行（#600）只在 `dedup_strategy` 是 `last_archived` 或 `both` 且 N 大於 0 時顯示，數字是 Step 4.1 因信件日期讀不出來而保留的信；`last_archived` 下它們每次執行都會重抓。
 `草稿排除` 與 `草稿狀態不明` 兩行（#580）只在數量大於 0 時顯示；前者取自 manifest 的 `drafts_skipped` 加上 Step 5.1 逐信檢查排除的數量，後者是 `draft_status_unknown` item 的數量，只列 id，不引用 `error` 原文。草稿排除能力檢查沒過（舊 binary）時改印一行揭露，見 Step 5.0。
 `草稿檢查不可用: N 封` 一行（#580）只在 Step 5.1 有信的 `is_draft` 缺席或 `null` 時顯示，全 run 只印一行、只給總數，不逐信列出：這 N 封已歸檔，是否為草稿由 mailbox 名稱 drop-set 判定，Step 5.1 的殘留風險適用於它們。
+`還沒有登錄表` 一行（#884）只在零參數執行、Step 1.3 回 `registry_absent` 而 config 設了 `distributed_archives` 時顯示，內容見 Step 1.3。
 Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
 
 ### Step 8: 覆蓋率稽核（Coverage Audit）（v2.4.0+）

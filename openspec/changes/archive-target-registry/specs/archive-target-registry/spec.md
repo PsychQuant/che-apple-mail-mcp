@@ -8,14 +8,14 @@ The registry SHALL store version 1 and a targets array, each with id, parent_id,
 - **THEN** the registry SHALL preserve that relationship without inferring ancestry from paths
 
 ### Requirement: Index-backed cross-layer history
-A selected target's snapshot SHALL include every target in its organizational tree. Every valid index Message-ID SHALL enter the history set, including entries whose markdown no longer exists. Such entries SHALL be reported as historical_index_only rather than proof of a current file location. Missing or invalid scope indexes SHALL fail the snapshot instead of silently producing partial dedup.
+A selected target's snapshot SHALL include every target in its organizational tree. Every valid index Message-ID SHALL enter the history set, including entries whose markdown no longer exists. Such entries SHALL be reported as historical_index_only rather than proof of a current file location. Missing or invalid scope indexes SHALL fail the snapshot instead of silently producing partial dedup, with one exception: with `--skip-unreadable`, a target other than the root SHALL be left out by name, as `archive-mail-tree-scope` defines.
 
 #### Scenario: Tombstones outnumber remaining markdown
 - **WHEN** an intake index has 377 entries and only 27 corresponding markdown files
 - **THEN** all 377 Message-IDs SHALL prevent recapture and 350 SHALL be disclosed as historical_index_only
 
 ### Requirement: Preserve independent capture and intake routing
-The planner SHALL preserve new candidates discovered only by a child. Confirmed matched_target_ids SHALL determine a unique deepest destination for one ancestor chain. Cross-branch ambiguity SHALL stay at the lowest common ancestor intake; no match SHALL stay at root intake. Already archived IDs SHALL disclose their existing locations without recapture.
+The planner SHALL preserve new candidates discovered only by a child. Confirmed matched_target_ids SHALL determine a unique deepest destination for one ancestor chain. Cross-branch ambiguity SHALL stay at the lowest common ancestor intake; no match SHALL stay at root intake, except that a plan made with `--skip-unreadable` SHALL refuse a candidate without a match, as `archive-mail-tree-scope` defines. Already archived IDs SHALL disclose their existing locations without recapture.
 
 #### Scenario: Child-only discovery
 - **WHEN** a child discovers a new ID absent from parent filters and the history set

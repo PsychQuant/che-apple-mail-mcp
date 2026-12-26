@@ -2896,7 +2896,9 @@ class ArchiveNoConfirmDocsTests(unittest.TestCase):
     def test_changelog_records_the_fix_and_both_behaviour_changes_under_unreleased(self):
         changelog = (PLUGIN / "CHANGELOG.md").read_text()
         unreleased = between(changelog, "## [Unreleased]", "\n## [2.")
-        changed, fixed = between(unreleased, "### Changed", "### Fixed"), unreleased.split("### Fixed", 1)[1]
+        # The entries have been released, so look in their own version: a later one may have its own Changed (#884).
+        release = next(part for part in unreleased.split("\n## [") if "\n- `/archive-mail --no-confirm`" in part)
+        changed, fixed = between(release, "### Changed", "### Fixed"), release.split("### Fixed", 1)[1]
         self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
         self.assertRegex(changed, r"--no-confirm.*Phase 1.{0,6}3.*#540")
         self.assertRegex(changed, r"未知.*--.*#540|unknown.*--.*#540")

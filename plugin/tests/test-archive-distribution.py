@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 import importlib.util
 import json
+import os
 from pathlib import Path
+import shutil
 import sys
 import tempfile
 import unittest
@@ -358,6 +360,216 @@ d.execute(sys.argv[2],json.load(open(sys.argv[3])),json.load(open(sys.argv[4])))
         self.assertEqual(list(old.glob('blob-*')),[])
         self.assertEqual(sentinel.read_text(),'keep')
         self.assert_complete()
+
+    # --- #884: a plan with skipped targets ------------------------------------------------------------------
+    def skipping_plan(self):
+        """The tree gains `broken`, whose index is not JSON; one message is captured, one is withheld."""
+        directory = self.base / 'broken'
+        directory.mkdir(); (directory / 'mail').mkdir()
+        (directory / 'config.yaml').write_text('filters: []\n')
+        (directory / 'index.json').write_text('{')
+        data = json.loads(self.registry.read_text())
+        data['targets'].append(dict(id='broken', parent_id='root', workspace=str(directory),
+            config_file=str(directory/'config.yaml'), output_dir=str(directory/'mail'),
+            index_file=str(directory/'index.json'), purpose='broken', filter_axis='test'))
+        self.registry.write_text(json.dumps(data))
+        r = Registry.load(self.registry)
+        return r.plan(r.snapshot('root', skip_unreadable=True), [
+            {'message_id':'<m@example.invalid>','matched_target_ids':['child']},
+            {'message_id':'<held@example.invalid>','matched_target_ids':['broken']}])
+
+    def test_skipped_target_does_not_stop_the_others(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target unchanged
+        plan = self.skipping_plan()
+        result = execute(self.registry, plan, self.manifest)
+        self.assertEqual(result['phase'], 'complete')
+        self.assertEqual(set(result['reconcile_targets']), {'root', 'child'})
+        self.assertIn('<m@example.invalid>', self.state('child'))
+        for tid in ('root', 'child'):
+            self.assertNotIn('<held@example.invalid>', self.state(tid))
+        self.assertEqual((self.base/'broken/index.json').read_text(), '{')
+        self.assertEqual(list((self.base/'broken/mail').iterdir()), [])
+        self.assertEqual(resume(self.registry, result['job_id'])['phase'], 'complete')
+
+    def test_changed_set_of_skipped_targets_is_a_stale_plan(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target repaired after planning
+        plan = self.skipping_plan()
+        (self.base/'broken/index.json').write_text('{"version":"1.0","emails":{}}')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+        (self.base/'broken/index.json').write_text('{')
+        (self.base/'child/index.json').write_text('{')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_a_target_that_breaks_after_a_plan_that_skipped_nothing_is_a_stale_plan(self):
+        # spectra-scenario: archive-mail-tree-scope / A target breaks after a plan that skipped nothing
+        r = Registry.load(self.registry)
+        plan = r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':['root']}])
+        self.assertEqual(plan['skipped_targets'], [])
+        (self.base/'child/index.json').write_text('{')
+        with self.assertRaisesRegex(RegistryError, 'stale plan'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_the_result_names_what_was_left_out(self):
+        # spectra-scenario: archive-mail-tree-scope / Skipped target unchanged
+        self.assertFalse({'skipped_targets', 'withheld'} & set(execute(self.registry, self.plan, self.manifest)))
+        self.tearDown(); self.doCleanups(); self.setUp()
+        plan = self.skipping_plan()
+        expected = ([{'target_id': 'broken', 'reason': 'index-not-json: index_file'}], ['<held@example.invalid>'])
+        result = execute(self.registry, plan, self.manifest)
+        self.assertEqual((result['skipped_targets'], result['withheld']), expected)
+        result = resume(self.registry, result['job_id'])
+        self.assertEqual((result['skipped_targets'], result['withheld']), expected)
+
+    @unittest.skipIf(os.geteuid() == 0, 'permissions do not bind the superuser')
+    def test_a_folder_without_permission_does_not_stop_the_others_or_the_resume(self):
+        # spectra-scenario: archive-mail-tree-scope / A child folder without permission
+        plan = self.skipping_plan()
+        state = self.base/'broken/state'
+        state.mkdir()
+        data = json.loads(self.registry.read_text())
+        data['targets'][-1]['index_file'] = str(state/'index.json')
+        self.registry.write_text(json.dumps(data))
+        state.chmod(0)
+        self.addCleanup(state.chmod, 0o700)
+        r = Registry.load(self.registry, defer_unreadable=True)
+        plan = r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':['child']}])
+        self.assertEqual(plan['skipped_targets'], [{'target_id': 'broken', 'reason': 'index-unreadable: index_file'}])
+        jobs = []
+        def stop(phase, job):
+            jobs[:] = [job]
+            if phase == 'intake_index': raise RuntimeError('stop')
+        with self.assertRaises(RuntimeError): execute(self.registry, plan, self.manifest, checkpoint=stop)
+        self.assertEqual(resume(self.registry, jobs[0])['phase'], 'complete')
+        self.assert_moved()
+
+    def assert_moved(self):
+        self.assertTrue((self.base/'child/mail/mail.md').is_file())
+        self.assertIn('<m@example.invalid>', self.state('child'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'permissions do not bind the superuser')
+    def test_an_unreadable_root_of_another_tree_does_not_stop_the_resume(self):
+        # spectra-scenario: archive-mail-tree-scope / A job beside an unreadable tree
+        state = self.base/'stranger/state'
+        (self.base/'stranger/mail').mkdir(parents=True); state.mkdir()
+        (self.base/'stranger/config.yaml').write_text('filters: []\n')
+        (state/'index.json').write_text('{"version":"1.0","emails":{}}')
+        data = json.loads(self.registry.read_text())
+        data['targets'].append(dict(id='stranger', parent_id=None, workspace=str(self.base/'stranger'),
+            config_file=str(self.base/'stranger/config.yaml'), output_dir=str(self.base/'stranger/mail'),
+            index_file=str(state/'index.json'), purpose='stranger', filter_axis='test'))
+        self.registry.write_text(json.dumps(data))
+        plan = self.skipping_plan()
+        jobs = []
+        def stop(phase, job):
+            jobs[:] = [job]
+            if phase == 'intake_index': raise RuntimeError('stop')
+        with self.assertRaises(RuntimeError): execute(self.registry, plan, self.manifest, checkpoint=stop)
+        state.chmod(0)
+        self.addCleanup(state.chmod, 0o700)
+        with self.assertRaisesRegex(RegistryError, 'job missing.*stranger'):
+            resume(self.registry, '0' * 32)
+        self.assertEqual(resume(self.registry, jobs[0])['phase'], 'complete')
+        self.assert_moved()
+
+    @unittest.skipIf(os.geteuid() == 0, 'permissions do not bind the superuser')
+    def test_without_the_flag_a_locked_folder_stops_execute_before_anything_is_written(self):
+        # spectra-scenario: archive-mail-tree-scope / An unreadable target in a run with a filter
+        folder = self.base/'child/mail'
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o700)
+        with self.assertRaisesRegex(RegistryError, 'child.output_dir'):
+            execute(self.registry, self.plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+        self.assertEqual(self.state('root'), {})
+        folder.chmod(0o700)
+        self.assertEqual(execute(self.registry, self.plan, self.manifest)['phase'], 'complete')  # no job was left open
+
+    def nested_tree(self, matched, remove=()):
+        """A plan for one message. The root workspace holds the folders of every target, so attachment paths can reach
+        them. `broken` is skipped; `inner` is readable and has its workspace inside the folder of `broken`."""
+        self.tearDown(); self.doCleanups(); self.setUp()
+        self.skipping_plan()
+        for name in ['shared', 'common', 'states/broken', 'states/inner', 'broken/mail/inner/mail', 'broken/mail/more']:
+            (self.base/name).mkdir(parents=True)
+        for name in ['broken', 'inner']:
+            (self.base/(name + '.yaml')).write_text('filters: []\n')
+        (self.base/'states/broken/index.json').write_text('{')
+        (self.base/'states/inner/index.json').write_text('{"version":"1.0","emails":{}}')
+        data = json.loads(self.registry.read_text())
+        data['targets'][0]['workspace'] = str(self.base)
+        data['targets'][1]['attachment_roots'] = [str(self.base/'common')]
+        data['targets'][-1].update(config_file=str(self.base/'broken.yaml'), index_file=str(self.base/'states/broken/index.json'),
+                                   attachment_roots=[str(self.base/'shared'), str(self.base/'common')])
+        inner = self.base/'broken/mail/inner'
+        data['targets'].append(dict(id='inner', parent_id='root', workspace=str(inner), config_file=str(self.base/'inner.yaml'),
+            output_dir=str(inner/'mail'), index_file=str(self.base/'states/inner/index.json'), purpose='inner', filter_axis='test',
+            attachment_roots=[str(self.base/'broken/mail/more')]))
+        for name in remove:
+            shutil.rmtree(self.base/name)
+        self.registry.write_text(json.dumps(data))
+        r = Registry.load(self.registry)
+        return r.plan(r.snapshot('root', skip_unreadable=True), [{'message_id':'<m@example.invalid>','matched_target_ids':matched}])
+
+    def test_no_file_goes_into_a_skipped_target(self):
+        # spectra-scenario: archive-mail-tree-scope / An attachment path inside a skipped target
+        for path, remove in [('broken/mail/x.csv', []), ('broken/mail/deep/x.csv', []), ('Broken/MAIL/x.csv', []),
+                             ('shared/x.csv', []), ('states/broken/x.csv', []), ('states/broken/index.json', []),
+                             ('states/broken/threads.json', []), ('broken.yaml', []),
+                             # a file at the exact path of a missing folder would stand in the way of the repair
+                             ('broken/mail', ['broken/mail']), ('broken', ['broken']), ('shared', ['shared']),
+                             ('states/broken', ['states/broken'])]:
+            with self.subTest(path, remove=remove):
+                plan = self.nested_tree(['root'], remove)
+                before = sorted(p for p in self.base.rglob('*') if 'archive-dispatch' not in p.parts)
+                self.manifest['messages'][0]['attachments'][0]['intake_path'] = path
+                with self.assertRaisesRegex(RegistryError, 'skipped target'):
+                    execute(self.registry, plan, self.manifest)
+                after = sorted(p for p in self.base.rglob('*') if 'archive-dispatch' not in p.parts)
+                self.assertEqual([p for p in after if p not in before and p.name != '.archive-registry.lock'], [])
+
+    def test_a_readable_target_inside_a_skipped_one_keeps_its_own_folders(self):
+        # spectra-scenario: archive-mail-tree-scope / An attachment path inside a skipped target
+        # its workspace, its attachment root, and a folder that both targets register (`common`, by `child`)
+        for path in ['broken/mail/inner/x.csv', 'broken/mail/more/x.csv', 'common/x.csv', 'data/x.csv']:
+            with self.subTest(path):
+                plan = self.nested_tree(['root'])
+                self.manifest['messages'][0]['attachments'][0]['intake_path'] = path
+                self.assertEqual(execute(self.registry, plan, self.manifest)['phase'], 'complete')
+                self.assertTrue((self.base/path).is_file())
+        plan = self.nested_tree(['inner'])
+        self.assertEqual(execute(self.registry, plan, self.manifest)['phase'], 'complete')
+        self.assertTrue((self.base/'broken/mail/inner/assets/asset.csv').is_file())
+
+    def test_mail_that_a_skipped_index_lists_by_now_is_not_captured(self):
+        plan = self.skipping_plan()
+        (self.base/'broken/index.json').write_text(json.dumps(
+            {'version':'1.0','emails':{'<m@example.invalid>':{'file':'../elsewhere/m.md'}}}))
+        with self.assertRaisesRegex(RegistryError, 'stale capture item'):
+            execute(self.registry, plan, self.manifest)
+        self.assertFalse((self.base/'root/mail/mail.md').exists())
+
+    def test_withheld_message_cannot_enter_through_the_manifest_or_a_forged_plan(self):
+        plan = self.skipping_plan()
+        held = json.loads(json.dumps(self.manifest))
+        held['messages'][0]['message_id'] = '<held@example.invalid>'
+        with self.assertRaises(RegistryError):
+            execute(self.registry, plan, held)
+        for forged in [
+            {**plan, 'items': [plan['items'][0], {**plan['items'][1], 'skipped_target_ids': ['child']}]},
+            {**plan, 'items': [plan['items'][0], {**plan['items'][1], 'skipped_target_ids': []}]},
+            {**plan, 'items': [plan['items'][0], {**plan['items'][0], 'message_id': '<held@example.invalid>', 'destination_target_id': 'broken'}]},
+            {**plan, 'skipped_targets': 'broken'},
+            {**plan, 'skipped_targets': []},
+        ]:
+            with self.subTest(forged=forged):
+                with self.assertRaises(RegistryError):
+                    execute(self.registry, forged, self.manifest)
+                self.assertFalse((self.base/'root/mail/mail.md').exists())
 
     def test_unclassified_message_remains_in_intake(self):
         r=Registry.load(self.registry)

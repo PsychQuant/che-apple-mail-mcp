@@ -20,7 +20,7 @@ from urllib.parse import quote, unquote, urlsplit
 import uuid
 import unicodedata
 
-from archive_registry import Registry, RegistryError, _unique_object, _message_id, read_json
+from archive_registry import Registry, RegistryError, _unique_object, _message_id, look, read_json
 
 CHUNK = 1024 * 1024
 DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
@@ -258,16 +258,29 @@ def _check_attachment_links(markdown, stage, markdown_path, attachment_path, can
             raise RegistryError('noncanonical attachment link; use a plain URL-encoded inline link')
 
 
+def _planned_snapshot(registry, root, plan):
+    """The snapshot the plan was made from, or RegistryError when the tree or its skipped targets changed. A plan made
+    with --skip-unreadable has the field even when it is empty, and is read back the same way: a target that broke
+    since then makes the plan stale (#884)."""
+    skipped = plan.get('skipped_targets', [])
+    if not isinstance(skipped, list) or any(not isinstance(row, dict) or not isinstance(row.get('target_id'), str)
+                                            for row in skipped):
+        raise RegistryError('plan skipped_targets must be an array of targets')
+    current = registry.snapshot(root, skip_unreadable='skipped_targets' in plan)
+    if (plan.get('registry_sha256') != registry.digest or plan.get('index_sha256') != current['index_sha256']
+            or {row['target_id'] for row in skipped} != {row['target_id'] for row in current.get('skipped_targets', [])}):
+        raise RegistryError('stale plan; re-plan before capture')
+    return current
+
+
 def _prepare(registry, plan, manifest, job, job_id):
     root = plan['root_id']
-    current = registry.snapshot(root)
-    if (plan.get('registry_sha256') != registry.digest
-            or plan.get('index_sha256') != current['index_sha256']):
-        raise RegistryError('stale plan; re-plan before capture')
+    current = _planned_snapshot(registry, root, plan)
+    skipped = {row['target_id'] for row in current.get('skipped_targets', [])}
     items = plan.get('items')
     if not isinstance(items, list):
         raise RegistryError('plan items must be an array')
-    actions = {}
+    actions, withheld = {}, set()
     for item in items:
         if not isinstance(item, dict) or not _message_id(item.get('message_id')):
             raise RegistryError('invalid plan Message-ID')
@@ -275,12 +288,21 @@ def _prepare(registry, plan, manifest, job, job_id):
             if item['message_id'] not in current['history']:
                 raise RegistryError('plan claims unknown ID is already archived')
             continue
+        if item.get('action') == 'withheld':
+            held = item.get('skipped_target_ids')
+            if not isinstance(held, list) or not held or any(key not in skipped for key in held):
+                raise RegistryError('withheld item must name skipped targets')
+            withheld.add(item['message_id'])
+            continue
         mid = item.get('message_id')
         destination = item.get('destination_target_id')
         if (item.get('action') != 'capture' or item.get('capture_target_id') != root
-                or destination not in current['target_ids'] or mid in current['history'] or mid in actions):
+                or destination not in current['target_ids'] or mid in current['history'] or mid in actions
+                or mid in current.get('skipped_history', {})):
             raise RegistryError('invalid or stale capture item')
         actions[mid] = destination
+    if withheld & set(actions):
+        raise RegistryError('a message cannot be both withheld and captured')
     if not isinstance(manifest, dict) or set(manifest) != {'stage_root', 'messages'}:
         raise RegistryError('manifest requires stage_root and messages')
     stage = Path(manifest['stage_root']).resolve(strict=True)
@@ -299,9 +321,22 @@ def _prepare(registry, plan, manifest, job, job_id):
     historical_paths = {path_key(Path(registry.targets[target]['output_dir']) / entry['file'])
                         for target, index in indexes.items() for entry in index['emails'].values()}
 
+    # Attachment paths are free below a workspace, which may hold the folder of a skipped target. A path belongs to the
+    # closest registered folder around it, and to a readable target when both kinds register that folder (#884).
+    owners, skipped_files = {}, set()
+    for key in [*skipped, *current['target_ids']]:
+        target, index = registry.targets[key], Path(registry.targets[key]['index_file'])
+        folders = [target['output_dir'], *target['attachment_roots'], index.parent if key in skipped else target['workspace']]
+        owners.update({path_key(folder) + '/': key for folder in folders})
+        if key in skipped:
+            skipped_files |= {path_key(path) for path in [target['workspace'], target['config_file'], index, index.with_name('threads.json')]}
+
     def add_file(target, anchor, relative, blob, sha, phase, retain):
         parts(relative)
         absolute = str(Path(_anchor_base(registry, target, anchor)) / relative)
+        around = [folder for folder in owners if (path_key(absolute) + '/').startswith(folder)]
+        if path_key(absolute) in skipped_files or (around and owners[max(around, key=len)] in skipped):
+            raise RegistryError('bundle file would be written into a skipped target')
         if path_key(absolute) in historical_paths:
             raise RegistryError('filename reserved by historical index entry, including tombstones')
         if absolute in paths:
@@ -392,11 +427,14 @@ def _prepare(registry, plan, manifest, job, job_id):
         'intake_index': [_index_op(registry, root, current['index_sha256'][root], captured)],
         'destination_indexes': [_index_op(registry, t, current['index_sha256'][t], destinations[t]) for t in changed],
         'tombstones': [_index_op(registry, root, digest(encoded(captured)), final_root)]}
-    return {'version': 1, 'job_id': job_id, 'root_id': root, 'registry_sha256': registry.digest,
-            'phase': 'prepared', 'files': records, 'ops': ops, 'blobs': blobs,
-            'preparation_blobs': state_read(job)['preparation_blobs'],
-            'scope_sha256': current['index_sha256'],
-            'reconcile_targets': sorted({root, *changed})}
+    state = {'version': 1, 'job_id': job_id, 'root_id': root, 'registry_sha256': registry.digest,
+             'phase': 'prepared', 'files': records, 'ops': ops, 'blobs': blobs,
+             'preparation_blobs': state_read(job)['preparation_blobs'],
+             'scope_sha256': current['index_sha256'],
+             'reconcile_targets': sorted({root, *changed})}
+    if 'skipped_targets' in current:
+        state.update(skipped_targets=current['skipped_targets'], withheld=sorted(withheld))
+    return state
 
 
 def _publish(registry, job, state, record):
@@ -559,6 +597,8 @@ def _advance(registry, job, state, checkpoint):
 def _result(state):
     result = {key: state[key] for key in ['job_id','root_id','phase','reconcile_targets']}
     result['reconcile_required'] = True
+    if 'skipped_targets' in state:  # the run left something out, and the caller reports it (#884)
+        result.update(skipped_targets=state['skipped_targets'], withheld=state['withheld'])
     if state.get('unclaimed_temps'):
         result['unclaimed_temps'] = state['unclaimed_temps']
     if state.get('unclaimed_preparation_files'):
@@ -569,13 +609,14 @@ def _result(state):
 
 
 def execute(registry_path, plan, manifest, checkpoint=lambda phase, job: None):
-    registry = Registry.load(registry_path)
+    defer = 'skipped_targets' in plan
+    registry = Registry.load(registry_path, defer_unreadable=defer)
     root = plan['root_id']
     if registry.ancestors(root)[-1] != root:
         raise RegistryError('plan root must be the organizational root')
     with tree_lock(registry, root) as journals:
         prior_cleanup = []
-        if Registry.load(registry_path).digest != registry.digest:
+        if Registry.load(registry_path, defer_unreadable=defer).digest != registry.digest:
             raise RegistryError('registry changed before capture')
         if journals.exists():
             for previous in journals.iterdir():
@@ -591,9 +632,7 @@ def execute(registry_path, plan, manifest, checkpoint=lambda phase, job: None):
                     if previous_state['phase'] not in {'complete', 'aborted_preparation'}:
                         raise RegistryError('unfinished distribution; resume job ' + previous.name)
         # Reject stale plans before creating a journal or any archive file.
-        current = registry.snapshot(root)
-        if plan.get('registry_sha256') != registry.digest or plan.get('index_sha256') != current['index_sha256']:
-            raise RegistryError('stale plan; re-plan before capture')
+        _planned_snapshot(registry, root, plan)
         job_id = uuid.uuid4().hex
         job = journals / job_id
         with parent_at(journals, job_id, create=True) as (fd, name):
@@ -618,13 +657,15 @@ def execute(registry_path, plan, manifest, checkpoint=lambda phase, job: None):
 def resume(registry_path, job_id, checkpoint=lambda phase, job: None):
     if not isinstance(job_id, str) or not re.fullmatch(r'[0-9a-f]{32}', job_id):
         raise RegistryError('invalid job id')
-    registry = Registry.load(registry_path)
+    registry = Registry.load(registry_path, defer_unreadable=True)  # the journal says whether a target may be unreadable
     roots = [t for t in registry.targets if registry.targets[t]['parent_id'] is None]
-    matches = [(root, Path(registry.targets[root]['index_file']).parent / 'archive-dispatch' / job_id)
-               for root in roots]
-    matches = [(root, path) for root, path in matches if path.is_dir()]
+    places = [(root, Path(registry.targets[root]['index_file']).parent / 'archive-dispatch' / job_id)
+              for root in roots]
+    found = {root: look(path) for root, path in places}
+    matches = [(root, path) for root, path in places if found[root] and stat.S_ISDIR(found[root].st_mode)]
     if len(matches) != 1:
-        raise RegistryError('job missing or ambiguous')
+        unclear = [root for root in roots if found[root] is None]
+        raise RegistryError('job missing or ambiguous' + ('; cannot look below the index folder of: ' + ', '.join(unclear) if unclear else ''))
     root, job = matches[0]
     with tree_lock(registry, root):
         state = state_read(job)
@@ -633,6 +674,8 @@ def resume(registry_path, job_id, checkpoint=lambda phase, job: None):
             raise RegistryError('preparation aborted before archive writes; submit a corrected new plan')
         if state['job_id'] != job_id or state['root_id'] != root:
             raise RegistryError('journal identity mismatch')
+        if 'skipped_targets' not in state:
+            Registry.load(registry_path)
         try:
             return _result(_advance(registry, job, state, checkpoint))
         except (RegistryError, OSError) as error:

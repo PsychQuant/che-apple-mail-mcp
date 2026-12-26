@@ -21,6 +21,25 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING** `/archive-mail` without arguments in a registered target now covers the whole registered tree ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Each target is searched with its own configuration and receives its own mail, after one preview for the whole tree and without a question about widening the scope. Before, only the current target was searched, so mail of a related folder was missed until someone ran the command there. `/archive-mail-tree <target-id>` without a filter works the same way. A run with a filter keeps its scope and its routing. Unregistered targets keep their workflow, and a run without arguments now says when a registry would help.
+- In a run over the tree, a target owns a message when its own `filters` or `subject_keywords` select it and it passes the target's refinement fields, which run once on the mail that the target selects; the date bound no longer decides ownership ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Mail that two sibling targets select stays in the intake above them. A destination that you name in the preview replaces the other matches. Mail that is excluded by every target that found it is not archived. Mail that is already in the folder of a readable target, or in a `distributed_archives` folder of any target, is not archived again, whichever target found it.
+- A registered target no longer needs `filters` of its own to start a run over the tree ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)).
+- `confirmation: skip` skips the one preview of a run over the tree only when every target that would be written to has it ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). `--no-confirm` skips it when you give the flag to `/archive-mail`, and the report says so; `/archive-mail-tree` does not take the flag.
+- A run with a filter in a registered target asks before it writes to any other target, also for a single message and with `--no-confirm` ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). The shared thresholds used to let fewer than five messages through without a question.
+- `archive_registry.py validate`, `snapshot` and `plan`, and `archive_distribution.py execute`, stop when a registered folder of the tree cannot be listed ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Before, mail was captured first, and the job then stayed open and blocked the next run. With `--skip-unreadable` such a target is left out instead.
+
+### Added
+
+- `archive_registry.py snapshot` and `plan` take `--skip-unreadable` ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). One target with a broken index used to stop the whole tree. With the flag, a target whose index or folders cannot be read is left out and named in `skipped_targets` with a fixed reason code; `/archive-mail-registry` lists the codes and the repairs. New mail that belongs to it, or that its index still lists, is planned as `withheld` instead of falling into the intake above, where it could be archived twice. The root and any target whose configuration file cannot be read still stop the command. With the flag, `plan` refuses a message without a matched target.
+- `archive_distribution.py execute` accepts such a plan. It refuses the plan as stale when the set of unreadable targets has changed, refuses a file that would land in a folder of a skipped target, and names the skipped targets and the withheld mail in its result ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)).
+
+### Fixed
+
+- `archive_registry.py match` answers when another target of the registry sits in a folder that cannot be read ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). It used to stop, and every `/archive-mail` run with it. When it cannot tell whether the folder is that target, it stops and names the target. The answer now includes `config_file`.
+- `archive_registry.py list` shows all targets when one of them cannot be read, and names the path in the `errors` of that target ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). It used to stop.
+
 ## [6.2.0] - 2026-12-23
 
 - `binary_version` 6.1.0 → 6.2.0, so the plugin ships the binary that uses its own permissions when that adds one and loses none ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)), and that has reply drafts and attachments on the opt-in direct write. The full list is the server CHANGELOG's [6.2.0].
