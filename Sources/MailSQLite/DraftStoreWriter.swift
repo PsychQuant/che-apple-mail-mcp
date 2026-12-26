@@ -181,8 +181,14 @@ public final class DraftStoreWriter {
             let missing = needed.filter { !have.contains($0) }
             if !missing.isEmpty { drift.append("\(table) lacks \(missing.joined(separator: ","))") }
         }
-        if (try? scalarInt("SELECT seq FROM sqlite_sequence WHERE name = 'messages'")) == nil {
-            drift.append("sqlite_sequence has no messages row")
+        // Both refuse; a read that failed is not reported as a missing row (#659).
+        do {
+            if try scalarInt("SELECT seq FROM sqlite_sequence WHERE name = 'messages'") == nil {
+                drift.append("sqlite_sequence has no messages row")
+            }
+        } catch {
+            logReadFailure("sqlite_sequence", error)
+            drift.append("sqlite_sequence could not be read")
         }
         return drift
     }
