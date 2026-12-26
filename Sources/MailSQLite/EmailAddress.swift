@@ -45,9 +45,9 @@ public enum EmailAddress {
             candidate = withoutComments
         }
 
-        let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = candidate.trimmingCharacters(in: fieldWhiteSpace)
         guard isAddressShaped(trimmed) else { return nil }
-        return trimmed.lowercased()
+        return lowercased(trimmed)
     }
 
     /// One configured mailbox, with no dropped list entries or trailing data.
@@ -96,7 +96,7 @@ public enum EmailAddress {
         }
         let comparable = configuredAddressWithoutCFWS(candidate)
         guard isAddressShaped(comparable) else { return nil }
-        return comparable.lowercased()
+        return lowercased(comparable)
     }
 
     /// CFWS can surround addr-spec separators; it cannot join two atom words.
@@ -196,8 +196,8 @@ public enum EmailAddress {
             let withoutComments = strippingComments(mailbox)
             guard !hasUnbalancedDelimiters(mailbox) else { return nil }
             let candidate = firstTopLevelAngleAddr(withoutComments) ?? withoutComments
-            let trimmed = candidate.trimmingCharacters(in: .whitespacesAndNewlines)
-            return isAddressShaped(trimmed) ? trimmed.lowercased() : nil
+            let trimmed = candidate.trimmingCharacters(in: fieldWhiteSpace)
+            return isAddressShaped(trimmed) ? lowercased(trimmed) : nil
         }
     }
 
@@ -213,7 +213,21 @@ public enum EmailAddress {
     /// missing value would be worse than an imperfect one (filenames, the
     /// rendered `sender:` line). Falls back to the trimmed, lowercased input.
     public static func display(_ raw: String) -> String {
-        canonical(raw) ?? raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        canonical(raw) ?? lowercased(raw.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The white space that may stand next to an address (RFC 5322 §3.2.2). A control character or a Unicode space
+    /// is not that: trimming it made another address look like the plain one (#847).
+    private static let fieldWhiteSpace = CharacterSet(charactersIn: " \t\r\n")
+
+    /// `text` in lower case, where no other character becomes an ASCII letter: `String.lowercased()` reads KELVIN SIGN
+    /// (U+212A) as `k` and U+0130 as an `i` with a dot, so an address with one was taken for the plain ASCII one (#847).
+    /// Every reader here and the comparisons with what they return must use this one function.
+    static func lowercased(_ text: String) -> String {
+        text.unicodeScalars.reduce(into: "") { result, scalar in
+            let lower = scalar.properties.lowercaseMapping
+            result += !scalar.isASCII && lower.unicodeScalars.contains(where: \.isASCII) ? String(scalar) : lower
+        }
     }
 
     // MARK: - Scanning

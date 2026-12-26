@@ -560,7 +560,7 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
 
         fileprivate init(id: String, mapped: String?) {
             self.id = id
-            if let mapped, !mapped.contains("://"), EmailAddress.singleCanonical(mapped) == mapped.lowercased() {
+            if let mapped, !mapped.contains("://"), EmailAddress.singleCanonical(mapped) == EmailAddress.lowercased(mapped) {
                 address = mapped
             } else {
                 address = nil

@@ -79,6 +79,9 @@ public enum RFC822Parser {
     /// The characters that end a header line: CR and LF only (#555).
     private static let lineBreaks = CharacterSet(charactersIn: "\r\n")
 
+    /// The white space that may stand between a field name and its colon (RFC 5322 §4.5).
+    private static let spaceAndTab = CharacterSet(charactersIn: " \t")
+
     private static func parseHeaderBlock(_ data: Data, decodingWords: Bool) -> [String: String] {
         let text = ByteDecoding.utf8OrLatin1(data)
 
@@ -100,7 +103,9 @@ public enum RFC822Parser {
             .components(separatedBy: RFC822Parser.lineBreaks)
         for line in lines {
             guard let colonIdx = line.unicodeScalars.firstIndex(of: ":") else { continue }
-            let name = String(line.unicodeScalars[..<colonIdx]).lowercased().trimmingCharacters(in: .whitespaces)
+            // Space and tab only: `.whitespaces` also holds U+00A0, U+3000 and others, so a malformed line such as
+            // `<U+00A0>From: …` counted as `From` and replaced the real one (#847).
+            let name = String(line.unicodeScalars[..<colonIdx]).lowercased().trimmingCharacters(in: spaceAndTab)
             let value = String(line.unicodeScalars[line.unicodeScalars.index(after: colonIdx)...]).trimmingCharacters(in: .whitespaces)
             // Structured MIME headers (Content-Type, Content-Disposition, …)
             // are NOT RFC 2047-decoded at the raw-header level. Per RFC 2047

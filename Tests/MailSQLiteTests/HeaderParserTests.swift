@@ -36,6 +36,28 @@ final class HeaderParserTests: XCTestCase {
         XCTAssertEqual(headers["subject"], "First part second part")
     }
 
+    // MARK: - Field names (#847)
+
+    // spec-example: emlx-parser / a field name with other white space next to it
+    func testAFieldNameWithOtherWhiteSpaceNextToItIsAnotherField() {
+        for space in ["\u{A0}", "\u{200B}", "\u{3000}", "\u{2003}", "\u{0B}", "\u{85}"] {
+            for line in ["\(space)From: b@x.example", "From\(space): b@x.example"] {
+                let before = RFC822Parser.parseHeaders(from: Data("\(line)\r\nFrom: a@x.example\r\n\r\n".utf8))
+                XCTAssertEqual(before["from"], "a@x.example", line.debugDescription)
+                let after = RFC822Parser.parseHeaders(from: Data("From: a@x.example\r\n\(line)\r\n\r\n".utf8))
+                XCTAssertEqual(after["from"], "a@x.example", line.debugDescription)
+                XCTAssertNil(RFC822Parser.parseHeaders(from: Data("\(line)\r\n\r\n".utf8))["from"], line.debugDescription)
+            }
+        }
+    }
+
+    // spec-example: emlx-parser / a field name with other white space next to it
+    func testSpacesAndTabsBeforeTheColonAreStillTrimmed() {
+        for line in ["From : a@x.example", "From\t: a@x.example", "FROM \t :a@x.example"] {
+            XCTAssertEqual(RFC822Parser.parseHeaders(from: Data("Subject: s\r\n\(line)\r\n\r\n".utf8))["from"], "a@x.example", line)
+        }
+    }
+
     // MARK: - RFC 2047 encoded-word
 
     func testDecodeBase64UTF8() {
