@@ -2138,8 +2138,14 @@ final class CheAppleMailMCPServer: Sendable {
         // VIP Tools
         case "list_vip_senders":
             if let reader = try readIndex(for: invokedTool) {
-                let vips = reader.listVIPSenders()
-                return formatJSON(vips)
+                do {
+                    return formatJSON(try reader.listVIPSenders())
+                } catch {
+                    // #661: a list that was not read is not an empty list.
+                    if appAccess == .never { throw MailAccessPolicy.unavailable(invokedTool, error.localizedDescription) }
+                    Diagnostics.emit("\(invokedTool) local read failed (\(error.localizedDescription)); "
+                        + "falling through to AppleScript\n")
+                }
             }
             let vips = try await mailController.listVIPSenders()
             return formatJSON(vips)

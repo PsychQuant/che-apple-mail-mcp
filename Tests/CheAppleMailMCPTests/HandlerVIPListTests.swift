@@ -2,6 +2,7 @@ import CheMCPKit
 import SQLite3
 import XCTest
 @testable import CheAppleMailMCP
+@testable import MailSQLite
 
 /// #656: `list_vip_senders` over a server built with a VIP list path reads only that file, so a
 /// handler test does not depend on the developer's VIP list. The index is a throwaway SQLite file
@@ -16,13 +17,15 @@ final class HandlerVIPListTests: XCTestCase {
         var all: [String] { lock.lock(); defer { lock.unlock() }; return seen }
     }
 
-    private func installSeams() async -> Scripts {
+    /// `mailAnswers`: what Mail's list script returns; nil fails it.
+    private func installSeams(mailAnswers: [String]? = nil) async -> Scripts {
         let scripts = Scripts()
         await MailController.shared.setTestSeams(scriptRunner: { script in
             scripts.add(script)
             throw MailError.operationFailed("HandlerVIPListTests: no Mail in this test")
         }, refusal: nil, scriptListRunner: { script in
             scripts.add(script)
+            if let mailAnswers { return mailAnswers }
             throw MailError.operationFailed("HandlerVIPListTests: no Mail in this test")
         }, automationGranted: false)
         addTeardownBlock { await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil) }
@@ -33,6 +36,10 @@ final class HandlerVIPListTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("handler656-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: root) }
+        // Were the server's VIP list path ignored, the default would lead here, not to the user's list.
+        let original = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = root.appendingPathComponent("Mail").path
+        addTeardownBlock { EnvelopeIndexReader.mailStoragePathOverride = original }
         return root
     }
 
@@ -62,5 +69,58 @@ final class HandlerVIPListTests: XCTestCase {
         let decoded = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: String]]
         XCTAssertEqual(decoded, [["address": "vip@example.invalid"]], text)
         XCTAssertTrue(scripts.all.isEmpty, "no AppleScript may run: \(scripts.all)")
+    }
+
+    private func server(vipList: Data?, appAccess: MailAccessPolicy) async throws -> CheAppleMailMCPServer {
+        let root = try makeRoot()
+        let index = root.appendingPathComponent("Envelope Index").path
+        try writeIndex(at: index)
+        let vip = root.appendingPathComponent("VIPMailboxes.plist")
+        try vipList?.write(to: vip)
+        return try await CheAppleMailMCPServer(
+            databasePath: index, initialSync: false,
+            classificationDirectory: root.appendingPathComponent("classification", isDirectory: true),
+            accountMapping: [:], vipMailboxesPath: vip.path, appAccess: appAccess)
+    }
+
+    // spec-example: sqlite-query-engine / a failed read of the VIP list is logged and Mail is asked
+    func testAFailedReadIsLoggedWithItsCauseAndMailIsAsked() async throws {
+        let scripts = await installSeams(mailAnswers: ["mail@example.invalid"])
+        for (list, cause) in [(nil, "does not exist"), (Data("no plist".utf8), "is not a property list")] as [(Data?, String)] {
+            let server = try await server(vipList: list, appAccess: .auto)
+            let before = scripts.all.count
+            var text = ""
+            let stderr = try await capturingStderr {
+                text = try await server.executeToolCall(name: "list_vip_senders", arguments: [:])
+            }
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String], ["mail@example.invalid"], text)
+            XCTAssertEqual(scripts.all.count, before + 1)
+            XCTAssertTrue(stderr.contains("list_vip_senders local read failed") && stderr.contains(cause), stderr)
+        }
+    }
+
+    func testAnEmptyListIsAnAnswerAndMailIsNotAsked() async throws {
+        let scripts = await installSeams(mailAnswers: ["mail@example.invalid"])
+        let empty = try PropertyListSerialization.data(fromPropertyList: [Any](), format: .xml, options: 0)
+        for mode in [MailAccessPolicy.auto, .never] {
+            let server = try await server(vipList: empty, appAccess: mode)
+            let text = try await server.executeToolCall(name: "list_vip_senders", arguments: [:])
+            XCTAssertEqual((try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [Any])?.count, 0, text)
+        }
+        XCTAssertEqual(scripts.all, [])
+    }
+
+    // spec-example: sqlite-query-engine / under never a failed read of the VIP list is a named failure
+    func testUnderNeverAFailedReadIsANamedFailure() async throws {
+        let scripts = await installSeams(mailAnswers: ["mail@example.invalid"])
+        let server = try await server(vipList: nil, appAccess: .never)
+        do {
+            let text = try await server.executeToolCall(name: "list_vip_senders", arguments: [:])
+            XCTFail("answered \(text)")
+        } catch {
+            let text = error.localizedDescription
+            XCTAssertTrue(text.contains("LOCAL_DATA_UNAVAILABLE: list_vip_senders: The VIP list file does not exist."), text)
+        }
+        XCTAssertEqual(scripts.all, [])
     }
 }

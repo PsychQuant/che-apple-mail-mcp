@@ -884,16 +884,44 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
         ]
     }
 
-    /// List VIP senders from VIPMailboxes.plist (the injected path, if any; #656).
-    public func listVIPSenders() -> [[String: Any]] {
-        let path = vipMailboxesPath ?? Self.defaultVIPMailboxesPath
-        guard let data = FileManager.default.contents(atPath: path),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data, options: [], format: nil
-              ) as? [[String: Any]] else {
-            return []
+    /// Why the VIP list could not be read (#661). The texts carry no path and nothing of what
+    /// the file holds.
+    public enum VIPListFailure: Error, LocalizedError, Equatable {
+        case missing
+        case unreadable(String)
+        case notAPropertyList
+        case unexpectedShape
+
+        public var errorDescription: String? {
+            switch self {
+            case .missing: return "The VIP list file does not exist."
+            case .unreadable(let reason): return "The VIP list file could not be read: \(reason)."
+            case .notAPropertyList: return "The VIP list file is not a property list."
+            case .unexpectedShape: return "The VIP list file is a property list but not a list of entries."
+            }
         }
-        return plist
+    }
+
+    /// List VIP senders from VIPMailboxes.plist (the injected path, if any; #656). An empty
+    /// result means that the file was read and lists nobody.
+    /// - Throws: `VIPListFailure` when it was not read, an absent file included (#661).
+    public func listVIPSenders() throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: vipMailboxesPath ?? Self.defaultVIPMailboxesPath)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            throw VIPListFailure.missing
+        } catch {
+            // The domain and code, not the description: that one can quote the path.
+            let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError ?? error as NSError
+            throw VIPListFailure.unreadable("\(cause.domain) \(cause.code)")
+        }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) else {
+            throw VIPListFailure.notAPropertyList
+        }
+        guard let entries = plist as? [[String: Any]] else { throw VIPListFailure.unexpectedShape }
+        return entries
     }
 
     // MARK: - Message Lookup
