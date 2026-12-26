@@ -74,6 +74,32 @@ final class SmartMailboxReadbackTests: XCTestCase {
         ])
     }
 
+    /// The stored text decides which messages match, and SQLite compares it scalar by scalar: the
+    /// same text in another Unicode spelling is a difference, and the line shows both spellings.
+    // spec-example: smart-mailboxes / text in another Unicode spelling
+    func testAnotherUnicodeSpellingIsADifference() {
+        func definition(_ name: String, _ value: String) -> SmartMailboxDefinition {
+            SmartMailboxDefinition(name: name, match: .all, includeSent: false, includeTrash: false,
+                                   criteria: [.flagged(true), .text(.subject, .contains, value)])
+        }
+        func lines(_ requested: SmartMailboxDefinition, _ stored: SmartMailboxDefinition) -> [String] {
+            SmartMailboxReadback.diff(requested: requested, stored: listed("A", stored).mailbox)
+        }
+        let composed = definition("測試", "測試 Caf\u{E9}"), decomposed = definition("測試", "測試 Cafe\u{301}")
+        let note = " (the same text in two Unicode spellings)"
+        XCTAssertEqual(lines(composed, composed), [])
+        XCTAssertEqual(lines(decomposed, decomposed), [])
+        XCTAssertEqual(lines(composed, decomposed), [
+            #"criteria[1]: requested subject contains "測試 Caf\u{E9}", stored subject contains "測試 Cafe\u{301}""# + note])
+        XCTAssertEqual(lines(decomposed, composed), [
+            #"criteria[1]: requested subject contains "測試 Cafe\u{301}", stored subject contains "測試 Caf\u{E9}""# + note])
+        XCTAssertEqual(lines(definition("\u{212B}", "x"), definition("\u{C5}", "x")), [
+            #"name: requested "\u{212B}", stored "\u{C5}""# + note])
+        // Texts that differ in more than their spelling are shown as they are.
+        XCTAssertEqual(lines(composed, definition("測試", "Cafe\u{301}")), [
+            "criteria[1]: requested subject contains \"測試 Caf\u{E9}\", stored subject contains \"Cafe\u{301}\""])
+    }
+
     // MARK: - locating the written mailbox
 
     func testLocateCreatedNeedsANewIdWithTheName() {
@@ -89,6 +115,22 @@ final class SmartMailboxReadbackTests: XCTestCase {
         XCTAssertNil(SmartMailboxReadback.locateCreated(before: before, name: requested.name,
                                                         in: [listed("N1", requested), listed("N2", requested)]),
                      "two new mailboxes with the name are ambiguous, not guessed")
+    }
+
+    /// A new mailbox whose name Mail stored in another Unicode spelling is found, so that the
+    /// caller gets its id and the difference, not `pending`.
+    // spec-example: smart-mailboxes / text in another Unicode spelling
+    func testACreateStoredWithTheNameInAnotherSpellingIsAMismatchNotPending() {
+        var wanted = requested, stored = requested
+        wanted.name = "Caf\u{E9}"
+        stored.name = "Cafe\u{301}"
+        var clock = Date(timeIntervalSince1970: 0)
+        let result = SmartMailboxReadback.poll(
+            requested: wanted, read: { [self.listed("NEW", stored)] },
+            locate: { SmartMailboxReadback.locateCreated(before: [], name: wanted.name, in: $0) },
+            now: { clock }, sleep: { clock.addTimeInterval($0) })
+        XCTAssertEqual(result, .mismatch(id: "NEW", diff: [
+            #"name: requested "Caf\u{E9}", stored "Cafe\u{301}" (the same text in two Unicode spellings)"#]))
     }
 
     // MARK: - polling

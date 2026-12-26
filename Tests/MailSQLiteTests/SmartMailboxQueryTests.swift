@@ -173,6 +173,34 @@ final class SmartMailboxQueryTests: XCTestCase {
         ]
     }
 
+    // MARK: - The read-back and the evaluation agree on equal text (#805)
+
+    /// A stored text the read-back verifies matches the messages the requested one would, and
+    /// one that would match others is reported as a difference.
+    // spec-example: smart-mailboxes / text in another Unicode spelling
+    func testTheReadBackAndTheEvaluationAgreeOnWhichTextIsTheSame() throws {
+        let reader = try makeReader([
+            Row(id: 1, subject: "Caf\u{E9}", received: 1_795_000_002),
+            Row(id: 2, subject: "Cafe\u{301}", received: 1_795_000_001),
+        ])
+        for qualifier in SmartMailboxTextQualifier.allCases {
+            for (requested, requestedIds) in [("Caf\u{E9}", [1]), ("Cafe\u{301}", [2])] {
+                for (stored, storedIds) in [("Caf\u{E9}", [1]), ("Cafe\u{301}", [2])] {
+                    let want = SmartMailboxCriterion.text(.subject, qualifier, requested)
+                    let have = SmartMailboxCriterion.text(.subject, qualifier, stored)
+                    if qualifier != .doesNotContain {
+                        XCTAssertEqual(try ids(reader, [want]), requestedIds, qualifier.rawValue)
+                        XCTAssertEqual(try ids(reader, [have]), storedIds, qualifier.rawValue)
+                    }
+                    let definition = SmartMailboxDefinition(name: "test", match: .all, includeSent: false,
+                                                            includeTrash: false, criteria: [want])
+                    let verified = SmartMailboxReadback.diff(requested: definition, stored: mailbox([have])).isEmpty
+                    XCTAssertEqual(verified, try ids(reader, [want]) == ids(reader, [have]), qualifier.rawValue)
+                }
+            }
+        }
+    }
+
     // MARK: - Mailboxes of accounts Mail no longer has (#763 task 2.3 live fix)
 
     /// `unavailable` is excluded whatever include_sent / include_trash say: Mail does not show
