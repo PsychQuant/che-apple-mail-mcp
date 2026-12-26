@@ -208,6 +208,32 @@ final class ByteDecodingTests: XCTestCase {
     // MARK: - #641: a hex escape is two ASCII hex digits
 
     // spec-example: hex-escape-decoding / hex escape decoding
+    /// Every row of the Example table, through the two decoders of this target. The third, the AppleScript
+    /// fallback's, runs in `MailControllerHtmlExtractionTests` and `QuotedPrintableLinearWorkTests`.
+    func testTheHexEscapeTable() {
+        let fullwidth = "\u{FF10}\u{FF15}"
+        let rows: [(pair: String, quotedPrintable: Data, percent: String?)] = [
+            ("*C3*A9", Data([0xC3, 0xA9]), "é"),
+            ("*c3*a9", Data([0xC3, 0xA9]), "é"),
+            ("*+5", Data("=+5".utf8), nil),
+            ("*-0", Data("=-0".utf8), nil),
+            ("*+a", Data("=+a".utf8), nil),
+            ("*ZZ", Data("=ZZ".utf8), nil),
+            ("*\(fullwidth)", Data("=\(fullwidth)".utf8), nil),
+        ]
+        for row in rows {
+            let escaped = row.pair.replacingOccurrences(of: "*", with: "=")
+            XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(escaped), row.quotedPrintable, escaped)
+            if !row.pair.contains(fullwidth) {   // see testAFullwidthPairStaysLiteral
+                XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(Data(escaped.utf8)), row.quotedPrintable, escaped)
+            }
+            let percent = row.pair.replacingOccurrences(of: "*", with: "%")
+            XCTAssertEqual(MIMEParser.decodePercentEncoded(percent, charset: "utf-8"), row.percent, percent)
+        }
+        // Cut off at the end; the table gives no percent decoder for this one.
+        XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes("abc=4"), Data("abc=4".utf8))
+        XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(Data("abc=4".utf8)), Data("abc=4".utf8))
+    }
 
     func testHexEscapeReadsTwoASCIIHexDigits() {
         XCTAssertEqual(HexEscape.byte("C", "3"), 0xC3)
@@ -233,11 +259,19 @@ final class ByteDecodingTests: XCTestCase {
     }
 
     /// Inputs that must stay literal text in both quoted-printable overloads.
-    private static let notAnEscape = ["a=+5b", "a=-0b", "a=+ab", "a=ZZb", "a=\u{FF10}\u{FF15}b", "a=5 b", "a= 5b", "a=%5b"]
+    private static let notAnEscape = ["a=+5b", "a=-0b", "a=+ab", "a=ZZb", "a=5 b", "a= 5b", "a=%5b"]
 
-    func testASignedOrNonASCIIPairStaysLiteralInBothQuotedPrintableOverloads() {
+    func testASignedOrOtherwiseMalformedPairStaysLiteralInBothQuotedPrintableOverloads() {
         for input in Self.notAnEscape + ["=+5", "=ZZ", "=-0"] {
             XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(Data(input.utf8)), Data(input.utf8), input)
+            XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(input), Data(input.utf8), input)
+        }
+    }
+
+    /// Only the `String` overload can meet a fullwidth digit: the `Data` one reads each byte as one scalar below
+    /// U+0100, so there the three bytes of such a digit are three characters and prove nothing about the digit.
+    func testAFullwidthPairStaysLiteral() {
+        for input in ["a=\u{FF10}\u{FF15}b", "=\u{FF14}1", "=4\u{FF11}", "=\u{FF21}\u{FF21}"] {
             XCTAssertEqual(RFC822Parser.decodeQuotedPrintableBytes(input), Data(input.utf8), input)
         }
     }
