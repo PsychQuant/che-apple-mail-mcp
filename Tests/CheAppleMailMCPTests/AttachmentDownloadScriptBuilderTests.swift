@@ -138,13 +138,13 @@ final class AttachmentDownloadScriptBuilderTests: XCTestCase {
 
     /// A reference box so the fake runner can count save attempts across the
     /// actor boundary without tripping value-capture semantics.
-    private final class SaveCounter { var saves = 0; var triggers = 0 }
+    private final class SaveCounter: @unchecked Sendable { var saves = 0; var triggers = 0 }
 
     /// Tiny budget so the loop's real `Task.sleep`s are negligible.
     private let fastPolicy = DownloadRetryPolicy(timeout: 0.1, pollInterval: 0.005)
 
     private func withSeam(
-        _ runner: @escaping (String) throws -> String,
+        _ runner: @escaping @Sendable (String) throws -> String,
         _ body: () async throws -> Void
     ) async throws {
         await MailController.shared.setTestSeams(scriptRunner: runner, refusal: nil)

@@ -268,7 +268,7 @@ final class ComposeRefusalTests: XCTestCase {
         // replacement.
         // The locate step is a READ and may run; what must not happen is the
         // create or the delete.
-        var mutations: [String] = []
+        nonisolated(unsafe) var mutations: [String] = []
         await MailController.shared.setTestSeams(
             scriptRunner: { script in
                 if script.contains("delete") || script.contains("outgoing message") {
@@ -301,7 +301,7 @@ final class ComposeRefusalTests: XCTestCase {
     /// seam is set: the real derivation runs, and reason 9 does not depend on
     /// this machine's Accessibility grant because it is checked first.
     func testReplyWithAttachments_refusedBeforeAnyScript_draftAndSend() async throws {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; return "Reply saved as draft (paste path)" },
             refusal: nil)
@@ -347,7 +347,7 @@ final class ComposeRefusalTests: XCTestCase {
     /// pre-flight refusal. It must still run there: an invalid address fails by
     /// name and no script runs.
     func testReplyInvalidCc_failsByName_afterThePreflight_noScript() async throws {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; return "Reply saved as draft (paste path)" },
             refusal: { nil })
@@ -388,7 +388,7 @@ final class ComposeRefusalTests: XCTestCase {
     func testRuntimeFailure_propagates_neverRetried() async throws {
         enum Boom: Error, LocalizedError { case gui
             var errorDescription: String? { "GUI step failed" } }
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; throw Boom.gui },
             refusal: { nil })
@@ -407,7 +407,7 @@ final class ComposeRefusalTests: XCTestCase {
         // #242: once the send keystroke has been dispatched the state is
         // UNKNOWN. A raw POSTDISPATCH token invites an auto-retrying caller to
         // re-send, so the message must say what to check instead.
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in
                 calls += 1

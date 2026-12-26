@@ -1,6 +1,6 @@
 import Foundation
 import MailSQLite
-import MCP
+import CheMCPKit
 
 /// Only the explicit IMAP branch of create_draft. No Mail composer or
 /// local draft writer participates in this operation.

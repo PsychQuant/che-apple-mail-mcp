@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 /// What the server did with one APPEND (#744).
 enum AppendOutcome: Equatable, Sendable {

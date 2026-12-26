@@ -23,14 +23,14 @@ actor MailController {
     /// When set, `runScript` routes through this closure instead of
     /// NSAppleScript — lets production-site behavioral tests drive the real
     /// compose/reply/forward methods with a fake script runner (no live Mail).
-    private var scriptRunnerOverride: ((String) throws -> String)?
-    private var scriptListRunnerOverride: ((String) throws -> [String])?
+    private var scriptRunnerOverride: (@Sendable (String) throws -> String)?
+    private var scriptListRunnerOverride: (@Sendable (String) throws -> [String])?
     private var automationGrantedOverride: Bool?
     private var subprocessCommandOverride: (URL, [String])?
     /// When set, both pre-flight refusal probes return this closure's value
     /// (nil = proceed) instead of probing Accessibility — lets tests select the
     /// branch deterministically.
-    private var refusalOverride: (() -> ComposeRefusal?)?
+    private var refusalOverride: (@Sendable () -> ComposeRefusal?)?
     /// #404 (PR #407 R1 #4): the recipient receipt's verdict for the most recent
     /// draft created through `composeViaMailto`, so `updateDraft` can gate its
     /// delete on a DEFINITIVE mismatch. Reset before every successful
@@ -43,7 +43,10 @@ actor MailController {
     /// #287: when set, `openMailtoURL` calls this instead of
     /// `NSWorkspace.shared.open` — lets tests exercise the LaunchServices
     /// hand-off deterministically (no real compose window).
-    private var openURLOverride: ((URL) -> Bool)?
+    private var openURLOverride: (@Sendable (URL) -> Bool)?
+
+    /// #887: when set, `openMailIfNotRunning` uses this instead of the real list and LaunchServices.
+    private var mailLauncherOverride: MailLauncher.Environment?
 
     /// #297: when set, overrides the AppleScript execution timeout so tests can
     /// exercise the hang guard with a sub-second deadline instead of the
@@ -51,13 +54,14 @@ actor MailController {
     private var scriptTimeoutOverride: TimeInterval?
 
     func setTestSeams(
-        scriptRunner: ((String) throws -> String)?,
-        refusal: (() -> ComposeRefusal?)?,
-        openURL: ((URL) -> Bool)? = nil,
+        scriptRunner: (@Sendable (String) throws -> String)?,
+        refusal: (@Sendable () -> ComposeRefusal?)?,
+        openURL: (@Sendable (URL) -> Bool)? = nil,
         scriptTimeout: TimeInterval? = nil,
-        scriptListRunner: ((String) throws -> [String])? = nil,
+        scriptListRunner: (@Sendable (String) throws -> [String])? = nil,
         automationGranted: Bool? = nil,
-        subprocessCommand: (URL, [String])? = nil
+        subprocessCommand: (URL, [String])? = nil,
+        mailLauncher: MailLauncher.Environment? = nil
     ) {
         scriptRunnerOverride = scriptRunner
         scriptListRunnerOverride = scriptListRunner
@@ -66,6 +70,20 @@ actor MailController {
         refusalOverride = refusal
         openURLOverride = openURL
         scriptTimeoutOverride = scriptTimeout
+        mailLauncherOverride = mailLauncher
+    }
+
+    /// #887: opens Mail in the background when it is not running, and returns what it had to do. For
+    /// `create_draft` only. Never opens the real Mail from a unit test (#362): with a script stand-in
+    /// Mail counts as running, and with no stand-in at all the test fails here.
+    func openMailIfNotRunning(mayLaunch: Bool) throws -> MailLauncher.Start {
+        if let mailLauncherOverride { return try MailLauncher.openIfNotRunning(mailLauncherOverride, mayLaunch: mayLaunch) }
+        if scriptRunnerOverride != nil || subprocessCommandOverride != nil { return .alreadyReady }
+        if Self.isRunningUnderXCTest && !Self.liveAppleScriptAllowedInTests {
+            throw MailError.operationFailed("MailController.openMailIfNotRunning reached the real Mail under XCTest; "
+                + "install a seam with setTestSeams(mailLauncher:) (#362).")
+        }
+        return try MailLauncher.openIfNotRunning(mayLaunch: mayLaunch)
     }
 
     // MARK: - AppleScript Execution
@@ -236,15 +254,17 @@ actor MailController {
     /// script keeps driving Mail (keystrokes and all) until it finishes on its
     /// own — raising the GUI deadline so healthy flows are never killed is the
     /// primary mitigation; the message warns about the residue.
-    private func runGuarded<T>(
+    /// `body` is `@Sendable`, so that it does not belong to this actor: in the Swift 6 language mode a closure of the
+    /// actor that runs on another thread ends the process.
+    private func runGuarded<T: Sendable>(
         timeout: TimeInterval? = nil,
         automationGranted: Bool = true,
-        _ body: @escaping () throws -> T
+        _ body: @escaping @Sendable () throws -> T
     ) throws -> T {
         let deadline = scriptTimeoutOverride ?? timeout ?? Self.defaultScriptTimeout
         let sem = DispatchSemaphore(value: 0)
         let lock = NSLock()
-        var outcome: Result<T, Error>?
+        nonisolated(unsafe) var outcome: Result<T, Error>?   // Every use holds `lock`.
         Thread.detachNewThread {
             let r: Result<T, Error>
             do { r = .success(try body()) } catch { r = .failure(error) }
@@ -752,7 +772,7 @@ actor MailController {
     /// resolution cannot recover the email for EWS accounts (per #9 and #11).
     /// Mail.app's `user name` / `email addresses` AppleScript attributes are
     /// the only reliable source.
-    func listAccounts() throws -> [[String: Any]] {
+    func listAccounts() throws -> sending [[String: Any]] {
         let raw = try runScript(Self.accountsScript)
         let parsed = AccountsScriptParser.parse(raw)
         return parsed.map { $0.asDictionary() }
@@ -817,7 +837,7 @@ actor MailController {
     }
 
     /// Get account details
-    func getAccountInfo(accountName: String, accountId: String? = nil) throws -> [String: Any] {
+    func getAccountInfo(accountName: String, accountId: String? = nil) throws -> sending [String: Any] {
         // #202: select via resolveAccountRef — UUID selector when accountId is
         // present, else the legacy `account "<name>"` form (byte-identical).
         let acctRef = resolveAccountRef(accountId: accountId, accountName: accountName)
@@ -846,7 +866,7 @@ actor MailController {
     // MARK: - Mailbox Operations
 
     /// List mailboxes for an account
-    func listMailboxes(accountName: String? = nil, accountId: String? = nil) throws -> [[String: Any]] {
+    func listMailboxes(accountName: String? = nil, accountId: String? = nil) throws -> sending [[String: Any]] {
         // Simplified: get mailbox names
         let namesScript: String
         let hasSelector = (accountId.map { !$0.isEmpty } ?? false)
@@ -927,7 +947,7 @@ actor MailController {
     ///
     /// Result: 3× IPC reduction + count-of-messages bottleneck removed.
     /// Empty-mailbox case handled by AppleScript returning empty arrays.
-    func listEmails(mailbox: String, accountName: String, accountId: String? = nil, limit: Int = 50) throws -> [[String: Any]] {
+    func listEmails(mailbox: String, accountName: String, accountId: String? = nil, limit: Int = 50) throws -> sending [[String: Any]] {
         // Single batched script: resolve mailbox once, fetch all three
         // properties in one IPC. Returns a list of three lists in fixed
         // order: [{ids}, {subjects}, {senders}].
@@ -1001,7 +1021,7 @@ actor MailController {
     /// - format: "html" (default) returns HTML body with links preserved;
     ///           "text" returns plain text content;
     ///           "source" returns full MIME source
-    func getEmail(id: String, mailbox: String, accountName: String, accountId: String? = nil, format: String = "html") throws -> [String: Any] {
+    func getEmail(id: String, mailbox: String, accountName: String, accountId: String? = nil, format: String = "html") throws -> sending [String: Any] {
         let ref = msgRef(id, mailbox: mailbox, account: accountName, accountId: accountId)
 
         let subjectScript = """
@@ -1231,7 +1251,7 @@ actor MailController {
     /// limitation:** `field == .any` here covers subject+sender only; recipient-only
     /// matches require the SQLite index (a stderr note is emitted when this path
     /// runs with `field == .any`).
-    func searchEmails(query: String, mailbox: String? = nil, accountName: String? = nil, accountId: String? = nil, limit: Int = 20, sort: String = "desc", field: SearchField = .any, dateFrom: Date? = nil, dateTo: Date? = nil) throws -> [[String: Any]] {
+    func searchEmails(query: String, mailbox: String? = nil, accountName: String? = nil, accountId: String? = nil, limit: Int = 20, sort: String = "desc", field: SearchField = .any, dateFrom: Date? = nil, dateTo: Date? = nil) throws -> sending [[String: Any]] {
         let escapedQuery = appleScriptEscape(query)
         let sep = "⏐"  // Separator unlikely to appear in email fields
 
@@ -2296,7 +2316,7 @@ actor MailController {
     /// unified `drafts mailbox`'s children instead of the pre-#174 hardcoded
     /// `whose name is "Drafts"` lookup, which failed -1719 on Gmail accounts
     /// whose drafts mailbox carries a localized name like `草稿`).
-    func listDrafts(accountName: String, accountId: String? = nil) throws -> [[String: Any]] {
+    func listDrafts(accountName: String, accountId: String? = nil) throws -> sending [[String: Any]] {
         let script = buildListDraftsScript(accountId: accountId, accountName: accountName)
         do {
             // #276: the script now emits GS/RS-delimited id+subject groups
@@ -2339,7 +2359,7 @@ actor MailController {
         to: [String], subject: String, body: String, cc: [String]? = nil, bcc: [String]? = nil,
         attachments: [String]? = nil, format: BodyFormat = .plain,
         fromAddress: String? = nil, signature: ComposeSignatureSelection = .mailDefault
-    ) throws -> [String: Any] {
+    ) throws -> sending [String: Any] {
         _ = try signature.validated()
         if let refusal = composeLengthPreflight(to: to, subject: subject, body: body, cc: cc, bcc: bcc).refusal {
             throw MailError.invalidParameter(refusal.message)
@@ -2585,7 +2605,7 @@ actor MailController {
     }
 
     /// Create a draft
-    func createDraft(to: [String], subject: String, body: String, cc: [String]? = nil, bcc: [String]? = nil, attachments: [String]? = nil, accountName: String? = nil, format: BodyFormat = .plain, fromAddress: String? = nil, signature: ComposeSignatureSelection = .mailDefault) throws -> String {
+    func createDraft(to: [String], subject: String, body: String, cc: [String]? = nil, bcc: [String]? = nil, attachments: [String]? = nil, accountName: String? = nil, format: BodyFormat = .plain, fromAddress: String? = nil, signature: ComposeSignatureSelection = .mailDefault, opening: MailOpening? = nil) throws -> String {
         _ = try signature.validated()
         if let refusal = composeLengthPreflight(to: to, subject: subject, body: body, cc: cc, bcc: bcc).refusal {
             throw MailError.invalidParameter(refusal.message)
@@ -2610,7 +2630,17 @@ actor MailController {
                 to: to,
                 draftMode: true, cc: cc ?? [], bcc: bcc ?? []),
             cleanPath: {
-                try composeViaMailto(
+                // #887: after every refusal, before the first script. Without `opening` a closed Mail is refused.
+                if let opening {
+                    do { opening.record(try openMailIfNotRunning(mayLaunch: opening.mayLaunch)) }
+                    catch let failure as MailLauncher.Failure { throw opening.refusal(failure) }
+                    if opening.mailJustStarted {
+                        MailLauncher.waitForRestoredWindows(mailLauncherOverride ?? .live) {
+                            try runSubprocessScript("tell application \"Mail\" to return (id of every window) as text", timeout: $0, guiFlow: false)
+                        }
+                    }
+                }
+                return try composeViaMailto(
                     to: to, subject: subject, body: body, cc: cc, bcc: bcc,
                     attachments: attachments, send: false, fromAddress: fromAddress, signature: signature)
             })
@@ -2622,7 +2652,7 @@ actor MailController {
     // MARK: - Attachment Operations
 
     /// List attachments of an email
-    func listAttachments(id: String, mailbox: String, accountName: String, accountId: String? = nil) throws -> [[String: Any]] {
+    func listAttachments(id: String, mailbox: String, accountName: String, accountId: String? = nil) throws -> sending [[String: Any]] {
         let ref = msgRef(id, mailbox: mailbox, account: accountName, accountId: accountId)
         let namesScript = """
         tell application "Mail"
@@ -2800,7 +2830,7 @@ actor MailController {
     // MARK: - Rule Operations
 
     /// List mail rules
-    func listRules() throws -> [[String: Any]] {
+    func listRules() throws -> sending [[String: Any]] {
         let script = """
         tell application "Mail"
             get name of every rule
@@ -2826,7 +2856,7 @@ actor MailController {
     }
 
     /// Get detailed rule information
-    func getRuleDetails(name: String) throws -> [String: Any] {
+    func getRuleDetails(name: String) throws -> sending [String: Any] {
         let enabledScript = """
         tell application "Mail"
             get enabled of rule "\(appleScriptEscape(name))"
@@ -2985,7 +3015,7 @@ actor MailController {
     }
 
     /// Get email metadata (was forwarded, replied to, redirected)
-    func getEmailMetadata(id: String, mailbox: String, accountName: String, accountId: String? = nil) throws -> [String: Any] {
+    func getEmailMetadata(id: String, mailbox: String, accountName: String, accountId: String? = nil) throws -> sending [String: Any] {
         let ref = msgRef(id, mailbox: mailbox, account: accountName, accountId: accountId)
 
         let forwardedScript = """
@@ -3037,7 +3067,7 @@ actor MailController {
     // MARK: - Signature Operations
 
     /// List all signatures
-    func listSignatures() throws -> [[String: Any]] {
+    func listSignatures() throws -> sending [[String: Any]] {
         // First check if there are any signatures
         let countScript = """
         tell application "Mail"
@@ -3064,7 +3094,7 @@ actor MailController {
     }
 
     /// Get signature content
-    func getSignature(name: String) throws -> [String: Any] {
+    func getSignature(name: String) throws -> sending [String: Any] {
         let contentScript = """
         tell application "Mail"
             get content of signature "\(appleScriptEscape(name))"
@@ -3082,7 +3112,7 @@ actor MailController {
     // MARK: - SMTP Server Operations
 
     /// List SMTP servers
-    func listSMTPServers() throws -> [[String: Any]] {
+    func listSMTPServers() throws -> sending [[String: Any]] {
         let namesScript = """
         tell application "Mail"
             get name of every smtp server
@@ -3140,7 +3170,7 @@ actor MailController {
     /// provider) via the unified-children reverse-lookup; otherwise returns the
     /// app-level unified names unchanged (backward-compat). Default-nil parameters
     /// keep existing no-arg callers source-compatible.
-    func getSpecialMailboxes(accountId: String? = nil, accountName: String? = nil) throws -> [String: Any] {
+    func getSpecialMailboxes(accountId: String? = nil, accountName: String? = nil) throws -> sending [String: Any] {
         // Per-account mode (#179): an account selector is supplied.
         let hasAccount = !(accountId ?? "").isEmpty || !(accountName ?? "").isEmpty
         if hasAccount {
@@ -3214,7 +3244,7 @@ actor MailController {
     // MARK: - Application Operations
 
     /// Get Mail application info
-    func getMailAppInfo() throws -> [String: Any] {
+    func getMailAppInfo() throws -> sending [String: Any] {
         let versionScript = """
         tell application "Mail"
             get application version

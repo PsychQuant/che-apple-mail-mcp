@@ -18,7 +18,7 @@ final class SearchTieBreakTests: XCTestCase {
         let tmpDir = fm.temporaryDirectory.appendingPathComponent(
             "SearchTieBreakTests-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: tmpDir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmpDir) }
 
         let dbPath = tmpDir.appendingPathComponent("Envelope Index").path
         var db: OpaquePointer?
