@@ -2805,7 +2805,8 @@ final class CheAppleMailMCPServer: Sendable {
             "date_received": ISO8601DateFormatter().string(from: r.dateReceived),
             "account_name": r.accountName,
             "mailbox": r.mailboxPath,
-            "to": r.toRecipients
+            "to": r.toRecipients,
+            "cc": r.ccRecipients
         ]
         if let aid = r.accountId, !aid.isEmpty {
             dict["account_id"] = aid

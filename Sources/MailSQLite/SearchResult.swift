@@ -19,6 +19,8 @@ public struct SearchResult: Sendable {
     public let isRead: Bool
     public let isFlagged: Bool
     public let toRecipients: [String]
+    /// The Cc addresses, in the form of `toRecipients` (#771). Mail's index holds no Bcc rows.
+    public let ccRecipients: [String]
     /// Observed type: 5=true, 0=false; unavailable/unsupported evidence=nil.
     public let isDraft: Bool?
     /// The raw `mailboxes.url` of the row's mailbox, which `search_emails` needs to find the
@@ -37,6 +39,7 @@ public struct SearchResult: Sendable {
         isRead: Bool,
         isFlagged: Bool,
         toRecipients: [String],
+        ccRecipients: [String] = [],
         isDraft: Bool? = nil,
         mailboxURL: String? = nil
     ) {
@@ -51,6 +54,7 @@ public struct SearchResult: Sendable {
         self.isRead = isRead
         self.isFlagged = isFlagged
         self.toRecipients = toRecipients
+        self.ccRecipients = ccRecipients
         self.isDraft = isDraft
         self.mailboxURL = mailboxURL
     }

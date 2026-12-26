@@ -1054,8 +1054,9 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
             let acctId = parsed?.accountUUID  // #101: surface UUID for disambiguation
             let mbPath = parsed?.mailboxPath ?? mailboxUrl
 
-            // Fetch To recipients for this message
+            // Fetch To and Cc recipients for this message
             let toAddrs = try fetchRecipients(messageId: rowId, type: 0)
+            let ccAddrs = try fetchRecipients(messageId: rowId, type: 1)
 
             results.append(SearchResult(
                 id: rowId,
@@ -1069,6 +1070,7 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
                 isRead: isRead,
                 isFlagged: isFlagged,
                 toRecipients: toAddrs,
+                ccRecipients: ccAddrs,
                 isDraft: Self.draftFlag(stmt, column: 8),
                 mailboxURL: mailboxUrl
             ))
@@ -1090,7 +1092,7 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
     /// (SQLite's single-aggregate bare-column rule returns each group's
     /// `MIN(ROWID)`-row values). Same definitive `limit + 1` truncation as
     /// `searchPage`/`searchIds`. Returns `SearchResult`s with empty `toRecipients`
-    /// (the summary shape drops recipients); the caller emits the 6 triage fields.
+    /// and `ccRecipients` (the summary shape drops recipients); the caller emits the 6 triage fields.
     public func searchSummaryPage(_ params: SearchParameters, dedup: Bool = false) throws -> (results: [SearchResult], truncated: Bool) {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 

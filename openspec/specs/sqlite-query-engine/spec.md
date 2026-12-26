@@ -1621,12 +1621,22 @@ The system SHALL sort search results by `messages.date_received` in descending o
 ---
 ### Requirement: Search result format backward compatibility
 
-The system SHALL return search result objects with at minimum the fields: `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox`. The system SHALL additionally include a `to` field containing the primary To recipient addresses. The `id` field SHALL contain the message ROWID which is directly compatible with AppleScript's `id of message`. These result objects SHALL appear as elements of the `results` array within the truncation envelope (see "Search and list result truncation envelope"); the per-object field set is unchanged by the envelope.
+The system SHALL return search result objects with at minimum the fields: `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox`. The system SHALL additionally include a `to` field containing the To recipient addresses and, in the same form, a `cc` field containing the Cc recipient addresses; each is an array of address strings in the order the index records, and is empty when the index has no such recipient. No Bcc field SHALL be returned: no Bcc row was found in Mail's `recipients` table when the store was read (2026-12-18, #476). A row from the AppleScript fallback carries neither field, so an absent `to` or `cc` means unknown and not empty. The `id` field SHALL contain the message ROWID which is directly compatible with AppleScript's `id of message`. These result objects SHALL appear as elements of the `results` array within the truncation envelope (see "Search and list result truncation envelope"); the per-object field set is unchanged by the envelope.
 
 #### Scenario: Result fields include both legacy and new fields
 
 - **WHEN** a search returns results
-- **THEN** each object in `results` contains `id` (integer as string), `subject` (string), `sender` (email address string), `date_received` (ISO 8601 formatted string), `account_name` (human-readable string), `mailbox` (decoded mailbox name string), and `to` (array of recipient email address strings)
+- **THEN** each object in `results` contains `id` (integer as string), `subject` (string), `sender` (email address string), `date_received` (ISO 8601 formatted string), `account_name` (human-readable string), `mailbox` (decoded mailbox name string), and `to` and `cc` (arrays of recipient email address strings)
+
+#### Scenario: A recipient match in Cc can be read from the row
+
+- **WHEN** `search_emails` is called with `field: "recipient"` and matches a message by a Cc address
+- **THEN** that address is in the row's `cc` and not in its `to`
+
+##### Example: To and Cc keep their own order
+- **GIVEN** a message with the To rows `b@example.invalid`, `a@example.invalid` and the Cc rows `d@example.invalid`, `c@example.invalid`, in that recorded order, and a second message with one To row
+- **WHEN** both are found with `projection: "full"`
+- **THEN** the first has `to` `["b@example.invalid", "a@example.invalid"]` and `cc` `["d@example.invalid", "c@example.invalid"]`, and the second has an empty `cc`
 
 ---
 ### Requirement: Mailbox URL decoding
@@ -2218,7 +2228,7 @@ The shape of the envelope's `results` MAY vary by the `projection` parameter (se
 
 - **WHEN** `search_emails` or `list_emails` returns
 - **THEN** the response is a JSON object containing `results` (array), `returned` (integer), `limit` (integer), and `truncated` (boolean), not a bare array
-- **AND** each element of `results` retains the fields `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox` (and `to` for search results)
+- **AND** each element of `results` retains the fields `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox` (and `to` and `cc` for search results)
 
 #### Scenario: Truncation detected when more than limit match (SQLite fast path)
 
