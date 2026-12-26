@@ -214,7 +214,7 @@ final class CheAppleMailMCPServer: Sendable {
     ])
     private static let expectedMessageIDOption: Value = .object([
         "type": .string("string"),
-        "description": .string("IMAP only. If provided, require this exact Message-ID including angle brackets in addition to verifying the local row, account, mailbox, UID and UIDVALIDITY.")
+        "description": .string("IMAP only. If provided, require this exact Message-ID including angle brackets in addition to verifying the local row, account, mailbox, UID and UIDVALIDITY. If omitted, nothing compares the message with the one you looked at: the checks then only establish that row id names one message on the server and did not change during this call.")
     ])
     private static let imapChangeNote = " With transport=imap, supply the configured account address as account_name, the exact indexed mailbox and a positive local row ID. The server verifies UIDVALIDITY, UID and Message-ID, then checks the change. Outcome is confirmed, unchanged or unknown. Do not retry unknown. Mail reflects changes after sync. NOT YET RUN AGAINST A REAL MAIL SERVER: transport=imap has only run against test doubles; until the live result is recorded on issue #790, treat every outcome as unverified."
     private static let draftReceiptNote = " For an unindexed server draft only, replace id with a complete draft_receipt from append_draft or IMAP create_draft and supply account_id. The server rechecks the drafts mailbox and Draft flag."

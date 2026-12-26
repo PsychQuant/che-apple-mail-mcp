@@ -530,7 +530,7 @@ claude
 }
 ```
 
-- `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。資料不一致時先同步並重新搜尋。
+- `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。沒給時，不會核對它是不是你先前看到的那封信，只確認這個編號對應伺服器上的一封信，而且在這次呼叫期間沒有改變。資料不一致時先同步並重新搜尋。
 - `flag_email` 使用 `flagged` 布林值。新建的伺服器草稿若尚未同步，這兩個工具可將含 `uid`、`uid_validity`、`message_id`、`mailbox` 且結果為 `appended` 的完整回應傳入 `draft_receipt`，另給 `account_id`、`account_name` 和 `mailbox`。此時省略 `id` 與 `expected_message_id`，程式會重新核實草稿匣及草稿旗標。
 - `move_email`、`copy_email` 使用 `from_mailbox` 與 `to_mailbox`，只支援同帳號。目的地已有相同 Message-ID 時拒絕。`delete_email` 只移到伺服器明確標示的垃圾桶。複製需 UIDPLUS，移動及移到垃圾桶另需原生 MOVE。不會清空信箱。
 - `confirmed` 表示伺服器已回讀確認，`unchanged` 表示狀態原本就相符。寫入前的身分核對失敗會回報 `IMAP_REFUSED`。寫入後無法確認時回報 `unknown`，請先核對伺服器，不要直接重試。本機索引等下次同步才更新。
