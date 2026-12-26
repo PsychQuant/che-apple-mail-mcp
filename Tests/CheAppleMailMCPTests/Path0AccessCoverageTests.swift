@@ -15,9 +15,10 @@ final class Path0AccessCoverageTests: XCTestCase {
 
     /// `main.swift` turns an invalid setting into exit status 2. The server
     /// object is tested elsewhere; this runs the built executable with an
-    /// empty home directory and no standard input. What it shows: the status,
-    /// the diagnostic, and that nothing was written under that home directory.
-    /// It does not show what the process touched elsewhere.
+    /// empty home directory and no standard input, started the way the plugin's
+    /// wrapper starts it, so the runtime state file is asked for (#797). What it
+    /// shows: the status, the diagnostic, and that nothing was written under that
+    /// home directory. It does not show what the process touched elsewhere.
     func testTheExecutableStopsWithStatus2OnAnInvalidAccessSetting() throws {
         let binary = Bundle(for: Self.self).bundleURL.deletingLastPathComponent()
             .appendingPathComponent("CheAppleMailMCP")
@@ -25,14 +26,18 @@ final class Path0AccessCoverageTests: XCTestCase {
             return XCTFail("the server executable was not built next to the test bundle")
         }
         let home = FileManager.default.temporaryDirectory.appendingPathComponent("access-exit-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: false)
+        // `bin` exists, as it does for the wrapper; without it the state file could not be written anyway.
+        let bin = home.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: home) }
         let log = FileManager.default.temporaryDirectory.appendingPathComponent("access-exit-\(UUID().uuidString).log")
         addTeardownBlock { try? FileManager.default.removeItem(at: log) }
         for value in ["nevre", "", "Never"] {
             XCTAssertTrue(FileManager.default.createFile(atPath: log.path, contents: nil))
             let process = Process()
-            process.executableURL = binary
+            // `exec` keeps the process id, which is what makes the server write the state file.
+            process.executableURL = URL(fileURLWithPath: "/bin/sh")
+            process.arguments = ["-c", "export CHE_APPLE_MAIL_WRAPPER_PID=$$; exec \"$0\"", binary.path]
             // The public name, spelled out: this is the contract, not the constant.
             process.environment = ["HOME": home.path, "PATH": "/usr/bin:/bin", "CHE_MAIL_APP_ACCESS": value]
             process.standardInput = FileHandle.nullDevice
@@ -53,7 +58,8 @@ final class Path0AccessCoverageTests: XCTestCase {
             XCTAssertEqual(process.terminationStatus, 2, "\(value.debugDescription): \(text)")
             XCTAssertEqual(text, "CHE_MAIL_APP_ACCESS must be either auto or never.\n", value.debugDescription)
         }
-        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), [], "nothing is written under the home directory it was given")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: home.path), ["bin"], "nothing is written under the home directory it was given")
+        XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: bin.path), [], "a refused start leaves no runtime state file")
     }
 
     // MARK: - The account, mailbox and Message-ID of a direct mutation

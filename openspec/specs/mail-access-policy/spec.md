@@ -8,7 +8,7 @@ The MCP server uses locally available mail data before asking Mail to act. A pro
 
 ### Requirement: Select Mail access once at server startup
 
-The MCP server SHALL read `CHE_MAIL_APP_ACCESS` once. Absence and the exact value `auto` select local-first access with existing application-dependent operations available. The exact value `never` disables application control. Every other value SHALL fail startup before tool registration with an error naming the setting and supported values without echoing the input. A tool argument SHALL NOT change this policy. Independent server instances SHALL NOT share mutable policy state.
+The MCP server SHALL read `CHE_MAIL_APP_ACCESS` once. Absence and the exact value `auto` select local-first access with existing application-dependent operations available. The exact value `never` disables application control. Every other value SHALL fail startup before tool registration with an error naming the setting and supported values without echoing the input, and before the server writes any file, the wrapper's runtime state file included. A tool argument SHALL NOT change this policy. Independent server instances SHALL NOT share mutable policy state.
 
 Production startup, initialization, and tool discovery SHALL NOT request new mail, start an AppleScript, attempt a native identity refresh, open a URL or connect to a mail server. The local index provider SHALL retain its initial open and recovery behavior. Explicit synchronization tools in `auto` SHALL remain available. The internal startup-sync test option SHALL default to false and SHALL be ineffective in `never`.
 
@@ -40,6 +40,11 @@ Production startup, initialization, and tool discovery SHALL NOT request new mai
 - **GIVEN** the environment contains `CHE_MAIL_APP_ACCESS=nevre`
 - **WHEN** the server is constructed
 - **THEN** the error names `CHE_MAIL_APP_ACCESS`, `auto` and `never`, omits `nevre`, and no tool is registered
+
+##### Example: a refused start leaves no runtime state file
+- **GIVEN** the plugin's wrapper starts the server with `CHE_MAIL_APP_ACCESS=nevre`
+- **WHEN** the process exits with status 2
+- **THEN** `~/bin` holds no `.CheAppleMailMCP.runtime.json` written by that start
 
 #### Scenario: Explicit startup work in the controlled stdio probe
 

@@ -26,18 +26,21 @@ let runMode = RunMode.parse(CommandLine.arguments)
 OwnGrants.applyAtStartUp(mode: runMode)
 switch runMode {
 case .server:
+    // Read once, before anything is written: a start this setting refuses leaves no state file behind (#797).
+    let appAccess: MailAccessPolicy
+    do {
+        appAccess = try MailAccessPolicy.configured()
+    } catch {
+        Diagnostics.emit(error.localizedDescription + "\n")
+        exit(2)
+    }
     do {
         try publishWrapperRuntimeState(version: AppVersion.current)
     } catch {
         MailController.emitDiagnostic("wrapper runtime state update failed: \(error.localizedDescription)")
     }
-    do {
-        let server = try await CheAppleMailMCPServer()
-        try await server.run()
-    } catch let error as MailAccessPolicy.InvalidSetting {
-        Diagnostics.emit(error.localizedDescription + "\n")
-        exit(2)
-    }
+    let server = try await CheAppleMailMCPServer(appAccess: appAccess)
+    try await server.run()
 case .checkInstalls:
     // #817: the identity of this binary's file is read first, so a file replaced while the check runs is
     // not reported with this image's readings. Other installs run under a supervisor whose signal
