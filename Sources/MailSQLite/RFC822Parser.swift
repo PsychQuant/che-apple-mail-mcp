@@ -124,7 +124,22 @@ public enum RFC822Parser {
     /// Format: =?charset?encoding?encoded_text?=
     /// encoding: B = base64, Q = quoted-printable
     static func decodeRFC2047(_ value: String) -> String {
-        var search = TerminatorSearch(measure: terminatorSearchWorkProbe != nil)
+        var search = MarkerSearch(measure: false)
+        return decodeRFC2047(value, search: &search)
+    }
+
+    /// The same decode, with how much of the value its searches looked at: the entry point of the
+    /// work-count tests (#720, #723). Nothing else calls it, and production counts nothing.
+    static func decodeRFC2047CountingWork(_ value: String) -> (text: String, work: Int) {
+        var search = MarkerSearch(measure: true)
+        let text = decodeRFC2047(value, search: &search)
+        return (text, search.work)
+    }
+
+    private static func decodeRFC2047(_ value: String, search: inout MarkerSearch) -> String {
+        // The searches read bytes; a string that Foundation handed over may be stored in another form.
+        var value = value
+        value.makeContiguousUTF8()
         var result = ""
         var remaining = value[value.startIndex...]
         var lastWasEncodedWord = false
@@ -206,7 +221,7 @@ public enum RFC822Parser {
         }
 
         while !remaining.isEmpty {
-            guard let startRange = remaining.range(of: "=?", options: .literal) else {
+            guard let startRange = search.range(of: "=", "?", in: remaining) else {
                 closeRun()
                 result += remaining
                 break
@@ -241,15 +256,15 @@ public enum RFC822Parser {
             // Transport decode only — the charset conversion belongs to the run.
             var bytes: Data?
             if parsed.encoding == "B" {
-                bytes = Data(base64Encoded: parsed.text)
+                bytes = Data(base64Encoded: String(parsed.text))
             } else if parsed.encoding == "Q" {
                 // In encoded-words, `_` stands for space (not literal underscore).
                 bytes = decodeQuotedPrintableBytes(
-                    parsed.text.replacingOccurrences(of: "_", with: " "))
+                    String(parsed.text).replacingOccurrences(of: "_", with: " "))
             }
 
             if let bytes = bytes {
-                let encoding = stringEncoding(for: parsed.charset)
+                let encoding = stringEncoding(for: String(parsed.charset))
                 // Compare the RESOLVED encoding, not the label: `utf-8` and
                 // `utf8` are the same encoding and must share a run.
                 if let open = runEncoding, open != encoding {
@@ -278,24 +293,15 @@ public enum RFC822Parser {
 
         closeRun()
         if let separator = heldSeparator { result += separator }
-        terminatorSearchWorkProbe?(search.work)
         return result
     }
 
-    /// #720 test seam: when set, `decodeRFC2047` reports once per call how many
-    /// characters its searches examined: the search for the `?` that ends a
-    /// charset and the search for the end of an encoded-word (`?=`). The
-    /// work-count tests read it instead of a clock. Nothing is measured while it
-    /// is nil, so production pays one nil check per call. It is not
-    /// synchronized: tests set and clear it around one call, and it must not be
-    /// set while other code decodes concurrently.
-    nonisolated(unsafe) static var terminatorSearchWorkProbe: ((Int) -> Void)?
-
-    /// State of the searches for `?=` within one `decodeRFC2047` call.
-    private struct TerminatorSearch {
-        /// Whether to count (only when the probe is set).
+    /// State of the searches within one decode.
+    private struct MarkerSearch {
+        /// Whether to count. False outside the work-count tests.
         let measure: Bool
-        /// Characters examined by the searches so far; only filled when `measure`.
+        /// UTF-8 bytes the searches looked at so far, and the scalars of the Characters compared
+        /// after a charset; only filled when `measure`.
         var work = 0
         /// A search that started here found no `?=`, so none can be found from
         /// here on either: `decodeRFC2047` only moves forward. Remembering it is
@@ -305,29 +311,59 @@ public enum RFC822Parser {
         /// (nil: none from there on). Every search runs over a suffix of the same value to its end,
         /// so a search that starts later but not after that `?` finds the same one, and after a
         /// nil none. The search compares Characters: a `?` joined with a following mark is not a
-        /// `?`, while the opener search (literal) still finds the `=?` in front of it, so without
+        /// `?`, while the opener search (by byte) still finds the `=?` in front of it, so without
         /// this every such opener scanned to the end of the value.
+        ///
+        /// Why a later start finds the same `?`: by the grapheme rules (UAX #29) a `?` is joined to the
+        /// scalar before it only when that is a Prepend (GB9b), and to the scalar after it only when that
+        /// is an Extend, a ZWJ or a SpacingMark (GB9, GB9a). The rules that look further back (emoji,
+        /// flags, conjuncts) hold no `?`. Every search starts right after the `?` of an opener, so it
+        /// never starts between a Prepend and the scalar it joins, and that `?` keeps what stands before
+        /// the start from changing where the Characters after it end.
         var question: (from: Substring.Index, at: Substring.Index?)?
         /// The last check of what follows a charset's `?` (the encoding letter and the second `?`),
         /// keyed by that `?`. The `?` is a whole Character found from a start at or before it, and
         /// the Characters after it do not depend on where the search started, so the answer is the
         /// same for every opener that reaches that `?`.
         var afterCharset: (q1: Substring.Index, result: (encoding: String, textStart: Substring.Index)?)?
+
+        init(measure: Bool) { self.measure = measure }
+
+        /// The first place where the ASCII bytes `first` and `second` stand next to each other, what
+        /// `range(of:options: .literal)` finds for such a pair. An own loop over the bytes, so that
+        /// the whole cost is in sight: what a Foundation search does with the rest of a long value
+        /// (copying it, for one) no count can show (#723).
+        mutating func range(of first: Unicode.Scalar, _ second: Unicode.Scalar, in text: Substring) -> Range<Substring.Index>? {
+            let bytes = text.utf8
+            let (first, second) = (UInt8(ascii: first), UInt8(ascii: second))
+            var index = bytes.startIndex
+            while index < bytes.endIndex {
+                if measure { work += 1 }
+                let next = bytes.index(after: index)
+                if bytes[index] == first, next < bytes.endIndex, bytes[next] == second {
+                    return index..<bytes.index(after: next)
+                }
+                index = next
+            }
+            return nil
+        }
     }
 
     /// #352 verify: lets the differential test drive the pre-fix reference
     /// algorithm through the same tokenizer, so any divergence it reports is a
     /// real behavioural difference and not a second parser disagreeing.
     static func parseEncodedWordForTesting(_ input: Substring) -> (charset: String, encoding: String, text: String, endIndex: Substring.Index)? {
-        var search = TerminatorSearch(measure: false)
+        var search = MarkerSearch(measure: false)
         guard let w = parseEncodedWord(input, search: &search) else { return nil }
-        return (w.charset, w.encoding, w.text, w.endIndex)
+        return (String(w.charset), w.encoding, String(w.text), w.endIndex)
     }
 
+    /// `charset` and `text` are slices: nothing is copied before the word is known to be complete.
+    /// Copying the charset of every rejected opener was quadratic (#720).
     private struct EncodedWord {
-        let charset: String
+        let charset: Substring
         let encoding: String
-        let text: String
+        let text: Substring
         let endIndex: Substring.Index
     }
 
@@ -335,7 +371,7 @@ public enum RFC822Parser {
     /// second `?`); nil when they are not there. Looking at a Character is not constant work (it
     /// can carry any number of combining marks), so the caller remembers the answer per `q1`.
     private static func encodingAndTextStart(
-        _ input: Substring, q1: Substring.Index, search: inout TerminatorSearch
+        _ input: Substring, q1: Substring.Index, search: inout MarkerSearch
     ) -> (encoding: String, textStart: Substring.Index)? {
         // Find encoding: single char after charset's ?
         let afterQ1 = input.index(after: q1)
@@ -354,7 +390,7 @@ public enum RFC822Parser {
 
     /// Parse an encoded word after the initial "=?" has been consumed.
     /// Input starts right after "=?" — e.g., "utf-8?Q?=E9=84=AD?= rest"
-    private static func parseEncodedWord(_ input: Substring, search: inout TerminatorSearch) -> EncodedWord? {
+    private static func parseEncodedWord(_ input: Substring, search: inout MarkerSearch) -> EncodedWord? {
         // Find charset: everything up to first ?
         // The search for that `?` is remembered for the call (#720): a later opener that starts at or
         // after where the last search started, and not after the `?` it found, gets the same answer.
@@ -365,9 +401,7 @@ public enum RFC822Parser {
             q1 = at
         } else {
             let questionMark = input.firstIndex(of: "?")
-            if search.measure {
-                search.work += input.distance(from: input.startIndex, to: questionMark ?? input.endIndex)
-            }
+            if search.measure { search.work += input[..<(questionMark ?? input.endIndex)].utf8.count }
             search.question = (input.startIndex, questionMark)
             guard let at = questionMark else { return nil }
             q1 = at
@@ -390,24 +424,15 @@ public enum RFC822Parser {
         // Find the closing ?= — search from after the text-start ?
         let textRegion = input[textStart...]
         if let absent = search.absentFrom, textStart >= absent { return nil }
-        let found = textRegion.range(of: "?=", options: .literal)
-        if search.measure {
-            search.work += textRegion.distance(from: textStart, to: found?.upperBound ?? textRegion.endIndex)
-        }
-        guard let endRange = found else {
+        guard let endRange = search.range(of: "?", "=", in: textRegion) else {
             search.absentFrom = textStart
             return nil
         }
 
-        let text = String(textRegion[textRegion.startIndex..<endRange.lowerBound])
-        // Copied only now that the word is complete: the word is consumed, so these copies never
-        // overlap (copying before the checks made every rejected opener copy to the same `?`).
-        let charset = String(input[input.startIndex..<q1])
-
         return EncodedWord(
-            charset: charset,
+            charset: input[..<q1],
             encoding: encoding,
-            text: text,
+            text: textRegion[..<endRange.lowerBound],
             endIndex: endRange.upperBound
         )
     }

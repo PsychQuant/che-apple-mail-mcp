@@ -4,20 +4,22 @@ import XCTest
 /// #720 — `decodeRFC2047` must do work linear in the length of the value, and
 /// its output must not change.
 ///
-/// Two kinds of test:
+/// Three kinds of test:
 ///  - differential: the algorithm as it stood before #720 is kept below as a
 ///    test-only reference (a verbatim copy, not a call into the parser) and the
 ///    parser must agree with it on fixtures, on every short string over a small
 ///    alphabet, and on seeded pseudo-random strings built from encoded-word
-///    fragments;
-///  - work count: `RFC822Parser.terminatorSearchWorkProbe` reports how many
-///    characters the searches for `?=` examined; the tests assert that count
-///    grows at most linearly when the value is doubled and quadrupled. No clock.
+///    fragments. `CHE_MAIL_EXHAUSTIVE_TESTS=1` enumerates one piece deeper
+///    (almost two million strings instead of 170,000);
+///  - work count: `RFC822Parser.decodeRFC2047CountingWork` returns how much of the
+///    value the decoder's searches looked at; the tests assert that count grows at
+///    most linearly when the value is doubled and quadrupled. No clock;
+///  - one bounded timing check, for what no count of the searches shows: copying (#723).
 final class RFC2047LinearWorkTests: XCTestCase {
 
-    override func tearDown() {
-        RFC822Parser.terminatorSearchWorkProbe = nil
-        super.tearDown()
+    /// How many pieces the enumerations join: `usual`, or `full` when the slow run is asked for.
+    private func depth(_ usual: Int, full: Int) -> Int {
+        ProcessInfo.processInfo.environment["CHE_MAIL_EXHAUSTIVE_TESTS"] == "1" ? full : usual
     }
 
     // MARK: - Differential
@@ -25,7 +27,8 @@ final class RFC2047LinearWorkTests: XCTestCase {
     private func assertSame(_ input: String, file: StaticString = #filePath, line: UInt = #line) {
         let expected = RFC2047Reference.decode(input)
         let actual = RFC822Parser.decodeRFC2047(input)
-        if expected != actual {
+        // By scalar: `String ==` compares canonical equivalence.
+        if !expected.unicodeScalars.elementsEqual(actual.unicodeScalars) {
             XCTFail("decodeRFC2047 diverged from the pre-#720 algorithm on \(String(reflecting: input)): "
                     + "expected \(String(reflecting: expected)), got \(String(reflecting: actual))",
                     file: file, line: line)
@@ -61,7 +64,7 @@ final class RFC2047LinearWorkTests: XCTestCase {
         for input in Self.fixtures { assertSame(input) }
     }
 
-    /// Every string up to length 5 over characters the tokenizer treats specially.
+    /// Every string up to length 4 (5) over characters the tokenizer treats specially.
     func testEveryShortStringOverASmallAlphabetMatchesTheReference() {
         let alphabet: [Character] = ["=", "?", "B", "Q", "q", "_", " ", "\t", "\r\n", "\n", "a", "Z", "é"]
         var count = 0
@@ -71,15 +74,16 @@ final class RFC2047LinearWorkTests: XCTestCase {
             if remaining == 0 { return }
             for c in alphabet { extend(prefix + String(c), remaining - 1) }
         }
-        extend("", 5)
-        XCTAssertGreaterThan(count, 100_000)
+        extend("", depth(4, full: 5))
+        XCTAssertGreaterThan(count, 30_000)
     }
 
-    /// Every string up to length 6 over characters that change how Characters are formed around a
-    /// `?`: a combining mark (U+0301) joins the character before it, a prepended concatenation mark
-    /// (U+0600) joins the character after it.
+    /// Every string up to length 5 (6) over characters that change how Characters are formed around a
+    /// `?`: a combining mark (U+0301), a zero width joiner (U+200D) and a spacing mark (U+0903) join the
+    /// character before them, a prepended concatenation mark (U+0600) joins the character after it.
+    /// Those are all the kinds that join a `?` (UAX #29, rules GB9, GB9a and GB9b).
     func testEveryShortStringWithJoiningMarksMatchesTheReference() {
-        let alphabet: [String] = ["=", "?", "Q", "B", "\u{0301}", "\u{0600}", "a", " "]
+        let alphabet: [String] = ["=", "?", "Q", "B", "\u{0301}", "\u{200D}", "\u{0903}", "\u{0600}", "a", " "]
         var count = 0
         func extend(_ prefix: String, _ remaining: Int) {
             assertSame(prefix)
@@ -87,11 +91,24 @@ final class RFC2047LinearWorkTests: XCTestCase {
             if remaining == 0 { return }
             for c in alphabet { extend(prefix + c, remaining - 1) }
         }
-        extend("", 6)
-        XCTAssertGreaterThan(count, 250_000)
+        extend("", depth(5, full: 6))
+        XCTAssertGreaterThan(count, 100_000)
     }
 
-    /// Every sequence of up to 5 encoded-word pieces.
+    /// The characters of the test above with those that rules looking further back join: flags (GB12), an
+    /// emoji sequence (GB11), a conjunct (GB9c) and Hangul (GB6). An opener between them must not matter.
+    func testSeededRandomJoiningCharactersMatchTheReference() {
+        var rng = SplitMix64(seed: 0x723_0723)
+        let pieces = ["=?", "=?", "?", "=", "?Q?", "?B?", "?=", "Q", "a", " ", "\u{0301}", "\u{200D}", "\u{0903}", "\u{0600}", "\u{1F1E9}",
+                      "\u{1F469}", "\u{1F3FD}", "\u{0915}", "\u{094D}", "\u{1100}", "\u{1161}", "\u{FE0F}", "\r\n"]
+        for _ in 0..<20_000 {
+            var value = ""
+            for _ in 0..<Int(rng.next() % 24) { value += pieces[Int(rng.next() % UInt64(pieces.count))] }
+            assertSame(value)
+        }
+    }
+
+    /// Every sequence of up to 4 (5) encoded-word pieces.
     func testEverySequenceOfEncodedWordPiecesMatchesTheReference() {
         let pieces = ["=?utf-8?B?", "=?utf-8?Q?", "=?x?B?", "=?utf8?q?", "?=", " ", "\r\n ", "QQ==", "gA==", "=E6", "a_b", "é", "="]
         var count = 0
@@ -101,8 +118,8 @@ final class RFC2047LinearWorkTests: XCTestCase {
             if remaining == 0 { return }
             for p in pieces { extend(prefix + p, remaining - 1) }
         }
-        extend("", 5)
-        XCTAssertGreaterThan(count, 100_000)
+        extend("", depth(4, full: 5))
+        XCTAssertGreaterThan(count, 30_000)
     }
 
     /// Seeded pseudo-random values built from encoded-word fragments.
@@ -128,13 +145,11 @@ final class RFC2047LinearWorkTests: XCTestCase {
 
     // MARK: - Work count
 
-    /// Characters the `?=` searches examined for one `decodeRFC2047` call.
+    /// How much of the value the searches looked at in one decode.
     private func work(_ value: String) -> Int {
-        var reported: Int?
-        RFC822Parser.terminatorSearchWorkProbe = { reported = $0 }
-        _ = RFC822Parser.decodeRFC2047(value)
-        RFC822Parser.terminatorSearchWorkProbe = nil
-        return reported ?? -1
+        let (text, work) = RFC822Parser.decodeRFC2047CountingWork(value)
+        XCTAssertEqual(text, RFC822Parser.decodeRFC2047(value), "the counting entry point decodes the same")
+        return work
     }
 
     /// Doubling and quadrupling the value must at most double and quadruple the
@@ -143,7 +158,9 @@ final class RFC2047LinearWorkTests: XCTestCase {
                               file: StaticString = #filePath, line: UInt = #line) {
         let n = 400
         let w1 = work(make(n)), w2 = work(make(2 * n)), w4 = work(make(4 * n))
-        XCTAssertGreaterThanOrEqual(w1, 0, "\(label): the probe did not report", file: file, line: line)
+        // Every byte is looked at, but for what a complete word lets the search skip.
+        XCTAssertGreaterThanOrEqual(w1, make(n).utf8.count / 2, "\(label): a search was not counted", file: file, line: line)
+        XCTAssertLessThanOrEqual(w4, make(4 * n).utf8.count * 4, "\(label): more than four looks per byte", file: file, line: line)
         XCTAssertLessThanOrEqual(w2, w1 * 2 + w1 / 4 + 64,
                                  "\(label): work grew faster than linearly from n to 2n (\(w1) -> \(w2))",
                                  file: file, line: line)
@@ -207,45 +224,15 @@ final class RFC2047LinearWorkTests: XCTestCase {
         }
     }
 
-    /// The work counter counts characters the searches look at, not characters copied. Copying the
-    /// charset before the word is known to be complete (as the code did before #720) leaves every
-    /// count unchanged while each rejected opener copies up to the same `?` (checked by mutation:
-    /// the work-count tests stayed green). This guard reads the shipped function instead.
-    func testTheCharsetIsCopiedOnlyAfterTheEndOfTheWordIsFound() throws {
-        let source = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()   // MailSQLiteTests/
-            .deletingLastPathComponent()   // Tests/
-            .deletingLastPathComponent()   // <package root>/
-            .appendingPathComponent("Sources/MailSQLite/RFC822Parser.swift")
-        let text = try String(contentsOf: source, encoding: .utf8)
-        let signature = "private static func parseEncodedWord("
-        let start = try XCTUnwrap(text.range(of: signature), "parseEncodedWord was renamed or moved: update this guard")
-        let open = try XCTUnwrap(text[start.upperBound...].firstIndex(of: "{"))
-        var depth = 0
-        var end = text.endIndex
-        var index = open
-        while index < text.endIndex {
-            if text[index] == "{" { depth += 1 }
-            if text[index] == "}" {
-                depth -= 1
-                if depth == 0 { end = text.index(after: index); break }
-            }
-            index = text.index(after: index)
-        }
-        let body = String(text[start.lowerBound..<end])
-        XCTAssertTrue(body.contains("return EncodedWord("),
-                      "the function body was not found whole: the guard would pass vacuously")
-        // The only copy that can be long: from the start of the input to the charset's `?`.
-        // (`String(input[afterQ1])` is the one-character encoding letter.)
-        let charsetCopy = "String(input[input.startIndex..<q1])"
-        XCTAssertEqual(body.components(separatedBy: charsetCopy).count - 1, 1,
-                       "parseEncodedWord should copy the charset once")
-        XCTAssertEqual(body.components(separatedBy: "input[input.startIndex..<").count - 1, 1,
-                       "another copy from the start of the input appeared")
-        let copy = try XCTUnwrap(body.range(of: charsetCopy), "the charset copy was not found")
-        let endSearch = try XCTUnwrap(body.range(of: "range(of: \"?=\""), "the search for the end of the word was not found")
-        XCTAssertLessThan(endSearch.lowerBound, copy.lowerBound,
-                          "the charset is copied before the end of the word is found again (#720)")
+    /// The counter sees what the searches look at, not what is copied. Copying the charset before the word is
+    /// known to be complete (as the code did before #720) leaves every count unchanged, while each of these
+    /// openers copies up to the same `?`: over a terabyte in all here. One pass takes about a second in a debug build.
+    func testManyRejectedOpenersDecodeWithinABoundedTime() {
+        let value = String(repeating: "=?\u{0301}", count: 800_000) + "?Q?no end"
+        let start = DispatchTime.now().uptimeNanoseconds
+        XCTAssertEqual(RFC822Parser.decodeRFC2047(value), value)
+        let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
+        XCTAssertLessThan(seconds, 10, "\(value.utf8.count) bytes")
     }
 
     func testWorkIsLinearForManyValidWordsFollowedByUnterminatedOnes() {
