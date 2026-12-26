@@ -1,11 +1,11 @@
-// swift-tools-version: 5.9
+// swift-tools-version: 6.0
 import PackageDescription
 
 let package = Package(
     name: "CheAppleMailMCP",
     platforms: [.macOS("26.0")],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "0.10.0"),
+        .package(url: "https://github.com/PsychQuant/che-mcp-kit-swift.git", .upToNextMinor(from: "0.3.0")),
         // Direct SMTP/IMAP transport (#742). Pinned to the commit of its 1.17.0 tag, not to the
         // version: SwiftMail itself pins swift-nio-imap to a revision, and SwiftPM refuses a version
         // requirement on a package with a revision dependency.
@@ -38,7 +38,7 @@ let package = Package(
         .executableTarget(
             name: "CheAppleMailMCP",
             dependencies: [
-                .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "CheMCPKit", package: "che-mcp-kit-swift"),
                 .product(name: "SwiftMail", package: "SwiftMail"),
                 "MailSQLite"
             ],

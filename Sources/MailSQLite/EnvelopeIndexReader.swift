@@ -16,7 +16,8 @@ import SQLite3
 /// finalizes inside its own call, so serialized mode is sufficient and no
 /// actor or lock is needed on top of it for SQLite. The account mapping is
 /// separate state that a lookup can replace (#554), so it has its own lock.
-public final class EnvelopeIndexReader {
+/// `@unchecked Sendable` rests on these two.
+public final class EnvelopeIndexReader: @unchecked Sendable {
 
     // Built once during initialization from the schema, which does not change
     // while the reader is open. Mailbox names are data and are read by every

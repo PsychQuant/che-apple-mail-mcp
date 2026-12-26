@@ -1,5 +1,5 @@
 import Darwin
-import MCP
+import CheMCPKit
 import SQLite3
 import XCTest
 @testable import CheAppleMailMCP
@@ -230,9 +230,10 @@ final class ExportHandlerTests: XCTestCase {
         let requests = ManagedAtomicCounter()
         let (server, root) = try await makeServer(identityRequests: requests)
         let output = root.appendingPathComponent("cancelled")
+        nonisolated(unsafe) let test = self   // This test waits for the call and does nothing else meanwhile.
         let task = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            _ = try await export(server, ids: ["7"], outputDir: output, extra: Self.forceRefresh)
+            _ = try await test.export(server, ids: ["7"], outputDir: output, extra: Self.forceRefresh)
         }
         do {
             try await task.value

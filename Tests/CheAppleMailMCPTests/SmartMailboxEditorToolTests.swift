@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 import SQLite3
 import XCTest
 @testable import CheAppleMailMCP
@@ -42,7 +42,7 @@ final class SmartMailboxEditorToolTests: XCTestCase {
         func smartMailboxAccessibilityTrusted() async -> Bool { trusted }
         func fillSmartMailboxEditor(_ plan: SmartMailboxEditorPlan, timeout: TimeInterval,
                                     beforeConfirm: @escaping @Sendable () -> String?) async throws -> SmartMailboxEditorReport {
-            lock.lock(); _runs.append((plan, timeout)); _beforeConfirm = beforeConfirm; lock.unlock()
+            lock.withLock { _runs.append((plan, timeout)); _beforeConfirm = beforeConfirm }
             return try reply(plan)
         }
         private func unexpected() -> Error {
@@ -756,7 +756,8 @@ final class SmartMailboxEditorToolTests: XCTestCase {
             return Self.report()
         }
         let gate = SmartMailboxWriteGate()
-        let first = editor(control, gate: gate), second = editor(control, gate: gate)
+        // `unsafe`: each of the two calls below uses its own editor.
+        nonisolated(unsafe) let first = editor(control, gate: gate), second = editor(control, gate: gate)
         let input = arguments(criteria: threeCriteria)
         async let a = first.run(update: false, arguments: input)
         async let b = second.run(update: false, arguments: input)

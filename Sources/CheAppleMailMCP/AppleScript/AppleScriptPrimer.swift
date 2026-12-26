@@ -39,7 +39,7 @@ final class AppleScriptPrimer: @unchecked Sendable {
     private var primed = false
 
     /// Runs `work` on the main thread and waits for it; inline when already there.
-    static let mainThreadExecutor: (@escaping () -> Void) -> Void = { work in
+    static let mainThreadExecutor: @Sendable (@escaping () -> Void) -> Void = { work in
         if Thread.isMainThread {
             work()
         } else {
@@ -48,7 +48,7 @@ final class AppleScriptPrimer: @unchecked Sendable {
     }
 
     /// Initializes the AppleScript component without sending an Apple Event.
-    static let defaultPrime: () -> Void = {
+    static let defaultPrime: @Sendable () -> Void = {
         var error: NSDictionary?
         _ = NSAppleScript(source: "return 1")?.executeAndReturnError(&error)
     }

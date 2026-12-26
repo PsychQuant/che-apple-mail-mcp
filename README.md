@@ -12,7 +12,7 @@ An MCP server for your Apple Mail: the accounts set up in Mail, the messages Mai
 | Path | Used by | Needs |
 |---|---|---|
 | Mail's local store (SQLite and `.emlx`), read directly | reading, searching, exporting | Full Disk Access; data is as fresh as Mail's last sync |
-| The Mail app (AppleScript, its compose window) | most writes: compose, reply, forward, move, flag, delete | Mail running; Automation and, for compose, Accessibility |
+| The Mail app (AppleScript, its compose window) | most writes: compose, reply, forward, move, flag, delete | Mail running (`create_draft` opens it when it is not, [#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)); Automation and, for compose, Accessibility |
 | Direct to the mail server over IMAP or SMTP | `append_draft`, `send_draft`, plus explicit IMAP changes and draft creation | A configured direct account and separate credential. Mail sees changes after its next sync. |
 
 [English](README.md) | [繁體中文](README_zh-TW.md)
@@ -1086,7 +1086,7 @@ folders or messages are created. Do not commit private account/path fixtures.
 
 ## Technical Details
 
-- **Framework**: [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) v0.10.0
+- **Framework**: [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) 1.x, through [che-mcp-kit-swift](https://github.com/PsychQuant/che-mcp-kit-swift)
 - **Read path**: SQLite (Envelope Index) + `.emlx` file parser, with AppleScript fallback for EWS / unparseable `.emlx`
 - **Write/state path**: AppleScript via `NSAppleScript`
 - **Transport**: stdio

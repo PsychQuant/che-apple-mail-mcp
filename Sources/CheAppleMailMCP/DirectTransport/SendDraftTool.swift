@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 /// The `send_draft` tool (#742): argument checks, the configuration and the
 /// credential, then `SendDraftFlow`. Everything outside the process comes in

@@ -191,7 +191,7 @@ final class AttachmentDestinationTests: XCTestCase {
         let root = try fixtureRoot()
         let destination = try AttachmentDestination(savePath: root.path + "/file", allowedRoots: [root.path])
         let lock = NSLock()
-        var errors: [Error] = []
+        nonisolated(unsafe) var errors: [Error] = []   // Added to while holding `lock`.
         DispatchQueue.concurrentPerform(iterations: 24) { index in
             do { _ = try destination.publish(Data(repeating: UInt8(index), count: 128 * 1024)) }
             catch { lock.lock(); errors.append(error); lock.unlock() }

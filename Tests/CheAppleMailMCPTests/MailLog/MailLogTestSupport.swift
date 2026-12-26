@@ -1,9 +1,10 @@
 import Foundation
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #465 — shared helpers for the service/tool tests.
-final class FakeLogSource: LogEventSource {
+/// `@unchecked`: a test sets it up before the read and looks at it afterwards.
+final class FakeLogSource: LogEventSource, @unchecked Sendable {
     var lines: [Data]
     var end: LogReadEnd
     private(set) var requests: [LogReadRequest] = []
