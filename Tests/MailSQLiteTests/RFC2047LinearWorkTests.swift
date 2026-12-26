@@ -256,7 +256,7 @@ final class RFC2047LinearWorkTests: XCTestCase {
 }
 
 /// SplitMix64: a fixed-seed generator so the random corpus is the same every run.
-private struct SplitMix64 {
+struct SplitMix64 {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
     mutating func next() -> UInt64 {

@@ -660,34 +660,40 @@ public enum MIMEParser {
 
     /// Decode a percent-encoded string under the given charset.
     static func decodePercentEncoded(_ encoded: String, charset: String) -> String? {
-        // Build the byte sequence from %XX pairs + plain chars.
-        var bytes: [UInt8] = []
+        guard let bytes = percentDecodedBytes(encoded) else { return nil }
+        let textEncoding = RFC822Parser.stringEncoding(for: charset)
+        return ByteDecoding.string(from: bytes, encoding: textEncoding)
+            ?? ByteDecoding.strictUTF8(bytes)
+    }
+
+    /// The bytes of a percent-encoded text: `%XX` pairs and plain characters; nil when a `%` starts no pair.
+    ///
+    /// One pass (#724): for every `%` the rest of the text used to be measured, so a long value with
+    /// many of them took time that grew with the square of its length. Generic so that a test can pass a
+    /// collection that counts what is read of it: production has no counter.
+    static func percentDecodedBytes<Text: Collection>(_ encoded: Text) -> Data? where Text.Element == Character {
+        var bytes = Data()
         var idx = encoded.startIndex
         while idx < encoded.endIndex {
             let ch = encoded[idx]
+            idx = encoded.index(after: idx)
             if ch == "%" {
-                let hexStart = encoded.index(after: idx)
-                guard encoded.distance(from: hexStart, to: encoded.endIndex) >= 2 else {
-                    return nil
-                }
-                let lowStart = encoded.index(after: hexStart)
-                // #641: two ASCII hex digits, not `UInt8(_, radix: 16)`, which accepts a sign.
-                guard let byte = HexEscape.byte(encoded[hexStart], encoded[lowStart]) else { return nil }
-                bytes.append(byte)
-                idx = encoded.index(after: lowStart)
-            } else if let scalar = ch.asciiValue {
-                bytes.append(scalar)
+                guard idx < encoded.endIndex else { return nil }
+                let high = encoded[idx]
                 idx = encoded.index(after: idx)
+                // #641: two ASCII hex digits, not `UInt8(_, radix: 16)`, which accepts a sign.
+                guard idx < encoded.endIndex, let byte = HexEscape.byte(high, encoded[idx]) else { return nil }
+                bytes.append(byte)
+                idx = encoded.index(after: idx)
+            } else if let ascii = ch.asciiValue {
+                // Not `utf8`: the ASCII value of the one Character CR LF is that of LF.
+                bytes.append(ascii)
             } else {
                 // Non-ASCII literal — re-encode as UTF-8 bytes.
                 bytes.append(contentsOf: String(ch).utf8)
-                idx = encoded.index(after: idx)
             }
         }
-
-        let textEncoding = RFC822Parser.stringEncoding(for: charset)
-        return ByteDecoding.string(from: Data(bytes), encoding: textEncoding)
-            ?? ByteDecoding.strictUTF8(Data(bytes))
+        return bytes
     }
 
     /// Extract the numeric index from a continuation key like `<paramName>*3*`
