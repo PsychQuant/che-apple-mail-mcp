@@ -684,7 +684,7 @@ final class RecipientDisplayNameTests: XCTestCase {
         // a fill that failed would dispatch with missing recipients), so with
         // the legacy builder gone the send now fails instead of degrading.
         addTeardownBlock { await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil) }
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(
             scriptRunner: { script in scripts.append(script); return "Email sent successfully" },
             refusal: nil)   // real probe — the display-name recipient must trip it

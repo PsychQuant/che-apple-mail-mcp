@@ -294,7 +294,8 @@ enum ComposeTiming {
     // Inside a run the marks stay with that run. The buffer below is only for calls outside a run
     // (`compose_email`), which capture and take in one actor job.
     private static let lock = NSLock()
-    private static var captured: [Mark] = []
+    // `unsafe`: every use holds `lock`.
+    nonisolated(unsafe) private static var captured: [Mark] = []
 
     /// Called by the transport with osascript's stderr (success or failure).
     static func captureStderr(_ text: String) {

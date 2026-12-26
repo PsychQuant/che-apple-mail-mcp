@@ -5,7 +5,7 @@ import XCTest
 final class FixRoundOneTests: XCTestCase {
 
     static let header = MailLiveChecks.header.joined(separator: ",")
-    static let notRun = { (tool: String) in "\(tool),default,,2026-12-19T03:00:00+08:00,,,not run,,#900,,,," }
+    static let notRun: @Sendable (String) -> String = { tool in "\(tool),default,,2026-12-19T03:00:00+08:00,,,not run,,#900,,,," }
 
     static func arguments(_ changes: [String: String] = [:]) -> [String] {
         var cells: [String: String] = [

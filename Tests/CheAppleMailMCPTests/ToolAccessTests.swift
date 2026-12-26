@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #601, #621 — every tool says what it does, so a client can tell a read from

@@ -155,7 +155,7 @@ final class DraftIDBaselineTests: XCTestCase {
     }
 
     func testControllerReturnsUnavailableWithoutRetryOrLeakingErrors() async {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(scriptRunner: { _ in
             calls += 1
             throw MailError.operationFailed("never-disclose@example.invalid")
@@ -171,10 +171,11 @@ final class DraftIDBaselineTests: XCTestCase {
     }
 
     func testControllerUsesStrictDecoderOnItsSingleCompleteRead() async throws {
-        var calls = 0
+        nonisolated(unsafe) let test = self   // This test waits for the call and does nothing else meanwhile.
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(scriptRunner: { source in
             calls += 1
-            return try self.executeFixture(self.fixtureScript(source, boxes: "{\"a\", \"b\"}"))
+            return try test.executeFixture(test.fixtureScript(source, boxes: "{\"a\", \"b\"}"))
         }, refusal: nil)
         let value = await MailController.shared.readDraftIDBaseline(accountIDs: [a, b])
         XCTAssertEqual(value, .complete([a: ["101", "9007199254740993"], b: ["101"]]))

@@ -1,6 +1,6 @@
 import XCTest
 import Logging
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #349-B — `SIG_IGN` (#320) created an execution mode nobody chose.
@@ -26,7 +26,7 @@ final class ShutdownOnWriteFailureTransportTests: XCTestCase {
         struct Broken: Error {}
         func connect() async throws {}
         func disconnect() async {}
-        func send(_ data: Data) async throws { sendAttempts += 1; throw Broken() }
+        func send(_ data: Data, options: TransportSendOptions) async throws { sendAttempts += 1; throw Broken() }
         func receive() -> AsyncThrowingStream<Data, Swift.Error> {
             AsyncThrowingStream { $0.finish() }
         }
@@ -82,7 +82,7 @@ final class ShutdownOnWriteFailureTransportTests: XCTestCase {
             private(set) var sent: [Data] = []
             func connect() async throws {}
             func disconnect() async {}
-            func send(_ data: Data) async throws { sent.append(data) }
+            func send(_ data: Data, options: TransportSendOptions) async throws { sent.append(data) }
             func receive() -> AsyncThrowingStream<Data, Swift.Error> {
                 AsyncThrowingStream { $0.finish() }
             }

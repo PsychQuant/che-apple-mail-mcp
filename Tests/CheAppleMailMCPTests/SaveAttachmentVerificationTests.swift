@@ -47,7 +47,7 @@ final class SaveAttachmentVerificationTests: XCTestCase {
     /// test has installed its own seam and clobber it — that test then reaches
     /// real NSAppleScript, touching TCC/Mail or hanging for 45s. Copied from
     /// `AttachmentDownloadScriptBuilderTests`, which already documented this.
-    private func withSeam(_ runner: @escaping (String) throws -> String,
+    private func withSeam(_ runner: @escaping @Sendable (String) throws -> String,
                           _ body: () async throws -> Void) async throws {
         await MailController.shared.setTestSeams(scriptRunner: runner, refusal: nil)
         do {

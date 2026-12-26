@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #465 — task 3.1: "Query window and parameter validation". `now` is injected so

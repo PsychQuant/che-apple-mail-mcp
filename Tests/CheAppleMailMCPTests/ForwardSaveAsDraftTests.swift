@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #599 — `forward_email` gains `save_as_draft`. With a body, the same paste path saves the forward with ⌘S
@@ -28,7 +28,7 @@ final class ForwardSaveAsDraftTests: XCTestCase {
     /// Runs the `forward_email` tool through the MCP handler (`executeToolCall`), every script captured and
     /// answered "ok". `save_as_draft` is left out of the arguments when `flag` is nil, so "omitted" really is omitted.
     private func runForwardTool(body: String?, flag: Value?) async throws -> [String] {
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: { script in scripts.append(script); return "ok" },
                                                  refusal: { nil })
         var arguments: [String: Value] = [
@@ -72,7 +72,7 @@ final class ForwardSaveAsDraftTests: XCTestCase {
         }
 
         // none | true → refused before any Mail operation, naming the reason, #673 and both alternatives
-        var refusedScripts = 0
+        nonisolated(unsafe) var refusedScripts = 0
         await MailController.shared.setTestSeams(scriptRunner: { _ in refusedScripts += 1; return "" }, refusal: { nil })
         do {
             _ = try await makeToolServer().executeToolCall(name: "forward_email", arguments: [

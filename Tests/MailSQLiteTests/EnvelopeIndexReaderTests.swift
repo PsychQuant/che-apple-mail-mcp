@@ -23,7 +23,7 @@ final class EnvelopeIndexReaderTests: XCTestCase {
         )
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
         addTeardownBlock {
-            try? fm.removeItem(at: tmpDir)
+            try? FileManager.default.removeItem(at: tmpDir)
         }
 
         let dbPath = tmpDir.appendingPathComponent("Envelope Index").path
@@ -74,7 +74,7 @@ final class EnvelopeIndexReaderTests: XCTestCase {
         let dir = fm.temporaryDirectory.appendingPathComponent(
             "EnvelopeIndexReaderTests-notadb-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: dir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let path = dir.appendingPathComponent("Envelope Index").path
         // Long enough to contain a full 100-byte header's worth of non-SQLite bytes.
         try Data((0..<4096).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }).write(to: URL(fileURLWithPath: path))

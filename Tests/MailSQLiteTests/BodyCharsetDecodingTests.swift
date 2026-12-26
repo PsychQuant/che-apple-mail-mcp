@@ -49,7 +49,7 @@ final class BodyCharsetDecodingTests: XCTestCase {
         EnvelopeIndexReader.mailStoragePathOverride = mailV10.path
         addTeardownBlock {
             EnvelopeIndexReader.mailStoragePathOverride = original
-            try? fm.removeItem(at: root)
+            try? FileManager.default.removeItem(at: root)
         }
         return messages
     }

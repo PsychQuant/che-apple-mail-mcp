@@ -1,6 +1,6 @@
 import XCTest
 import Foundation
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 final class ServerSchemaTests: XCTestCase {
@@ -321,7 +321,7 @@ final class ServerSchemaTests: XCTestCase {
 
     private func assertInvalidMessageId(_ arguments: [String: Value],
                                         expectedFragment: String,
-                                        file: StaticString = #file, line: UInt = #line) {
+                                        file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertThrowsError(try requireMessageId(arguments), file: file, line: line) { error in
             guard let mailErr = error as? MailError,
                   case .invalidParameter(let msg) = mailErr else {
@@ -805,7 +805,7 @@ final class ServerSchemaTests: XCTestCase {
     func testEnsureSaveDestinationDirectory_createsMissingParent() throws {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("ensuredir-\(UUID().uuidString)")
-        addTeardownBlock { try? fm.removeItem(at: base) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         // Nested parent that does not exist yet.
         let savePath = base.appendingPathComponent("a/b/c/report.pdf").path
         let parent = URL(fileURLWithPath: savePath).deletingLastPathComponent().path
@@ -822,7 +822,7 @@ final class ServerSchemaTests: XCTestCase {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("ensuredir-\(UUID().uuidString)")
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: base) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         let savePath = base.appendingPathComponent("report.pdf").path
         // Parent (base) already exists — must not throw, must not disturb it.
         XCTAssertNoThrow(try AttachmentDestination(savePath: savePath, allowedRoots: [NSTemporaryDirectory()]))
@@ -858,8 +858,8 @@ final class ServerSchemaTests: XCTestCase {
         try fm.createDirectory(at: ro, withIntermediateDirectories: true)
         try fm.setAttributes([.posixPermissions: 0o500], ofItemAtPath: ro.path)  // r-x, no write
         addTeardownBlock {
-            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ro.path)
-            try? fm.removeItem(at: base)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: ro.path)
+            try? FileManager.default.removeItem(at: base)
         }
         let savePath = ro.appendingPathComponent("report.pdf").path
 
@@ -878,7 +878,7 @@ final class ServerSchemaTests: XCTestCase {
         let fm = FileManager.default
         let base = fm.temporaryDirectory.appendingPathComponent("ensuredir-\(UUID().uuidString)")
         try fm.createDirectory(at: base, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: base) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: base) }
         // Make a FILE, then try to use a path *under* that file as a directory —
         // createDirectory(withIntermediateDirectories:) cannot turn a file into a dir.
         let blocker = base.appendingPathComponent("iam-a-file")
@@ -1133,7 +1133,7 @@ final class ServerSchemaTests: XCTestCase {
                                       key: String,
                                       hasType: String,
                                       itemsType: String? = nil,
-                                      file: StaticString = #file, line: UInt = #line) {
+                                      file: StaticString = #filePath, line: UInt = #line) {
         guard let prop = properties[key] else {
             XCTFail("schema missing key '\(key)'", file: file, line: line)
             return

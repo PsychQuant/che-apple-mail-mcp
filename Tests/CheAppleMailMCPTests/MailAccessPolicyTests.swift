@@ -1,4 +1,4 @@
-import MCP
+import CheMCPKit
 import XCTest
 @testable import CheAppleMailMCP
 
@@ -92,7 +92,9 @@ final class MailAccessPolicyTests: XCTestCase {
         let restricted = try await server("never")
         let normal = try await server("auto")
         let unspecified = try await server(nil)
-        async let blocked: Void = expectDisabled(restricted, "mark_read", mutation)
+        nonisolated(unsafe) let test = self   // This test waits for the call and does nothing else meanwhile.
+        let mutation = self.mutation
+        async let blocked: Void = test.expectDisabled(restricted, "mark_read", mutation)
         async let allowed = normal.executeToolCall(name: "mark_read", arguments: mutation)
         let result = try await allowed
         await blocked

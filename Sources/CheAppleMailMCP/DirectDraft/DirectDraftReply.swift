@@ -1,6 +1,6 @@
 import Foundation
 import MailSQLite
-import MCP
+import CheMCPKit
 
 /// #478 — the parts of a direct-written reply: its two parameters, the original it answers, the
 /// reference chain and the quoted text. The rows follow what Mail was observed to write for a reply

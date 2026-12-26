@@ -1,6 +1,6 @@
 import AppKit
 import Foundation
-import MCP
+import CheMCPKit
 import MailSQLite
 
 // add-smart-mailboxes (#763) task 2.3: `list_smart_mailbox_messages`.

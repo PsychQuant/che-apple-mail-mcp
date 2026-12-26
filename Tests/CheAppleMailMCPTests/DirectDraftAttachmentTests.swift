@@ -1,4 +1,4 @@
-import MCP
+import CheMCPKit
 import XCTest
 import SQLite3
 @testable import CheAppleMailMCP
@@ -334,7 +334,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                         reply: DirectDraftReply.Request? = nil, bcc: [String]? = nil, denyRoots: [String]? = [], gui: (() throws -> String)? = nil,
                         configure: (inout DirectDraftPath) -> Void = { _ in }) async throws -> (text: String?, refusal: String?, outcomes: Set<String>) {
         var path = DirectDraftPath(
-            controller: mail ?? FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) },
+            controller: mail ?? FakeDirectDraftMail { [store] rowId in try store!.markUploaded(rowId) },
             reader: try EnvelopeIndexReader(databasePath: store.databasePath, accountMapping: [FixtureDraftStore.account: FixtureDraftStore.sender]),
             enabled: true, databasePath: store.databasePath, mailInfoPlist: store.mailInfoPlist.path)
         path.macOSMajorVersion = 27
@@ -538,10 +538,10 @@ final class DirectDraftAttachmentTests: XCTestCase {
             }
             let before = try snapshot()
             let mail = FakeDirectDraftMail { _ in move(); throw MailError.scriptFailed(message: "fixture", code: -1) }
-            let (_, refused, _) = try await create([moved + "/f.txt"], format: gate.hasSuffix("markdown") ? .markdown : .plain, mail: mail, gui: { XCTFail("\(gate): the GUI path would attach it"); return "GUI" }) {
+            let (_, refused, _) = try await create([moved + "/f.txt"], format: gate.hasSuffix("markdown") ? .markdown : .plain, mail: mail, gui: { XCTFail("\(gate): the GUI path would attach it"); return "GUI" }, configure: {
                 if gate.hasPrefix("during the check") { $0.isOnLocalVolume = { move(); return IMAPMIMEDraftAttachment.isOnLocalVolume($0) } }
                 if gate == "after it" { $0.attachmentsAccepted = move; $0.macOSMajorVersion = 26 }
-            }
+            })
             XCTAssertTrue(refused?.contains("stands in the Library folder or in a hidden folder") == true, "\(gate): \(refused ?? "accepted")")
             XCTAssertFalse(refused?.contains("transport") == true, "no other way is named: \(refused ?? "")")
             XCTAssertEqual(refused?.contains("an upload Mail may already have begun"), gate == "after the write", refused ?? "")
@@ -568,10 +568,10 @@ final class DirectDraftAttachmentTests: XCTestCase {
     func testADirectoryThatMovesIntoAClosedOne() async throws {
         let home = try home(), before = try snapshot()
         let (_, refused, outcomes) = try await create([home + "/Documents/.git/f.txt"], mail: FakeDirectDraftMail { _ in XCTFail("no upload") },
-                                                      gui: { XCTFail("no GUI path"); return "GUI" }) {
+                                                      gui: { XCTFail("no GUI path"); return "GUI" }, configure: {
             // The path stays what it was; the place it names is now another one.
             $0.attachmentRead = { AttachmentHomeRule.homeOverride = home + "/Documents" }
-        }
+        })
         XCTAssertTrue(refused?.contains("changed or became unreadable") == true, refused ?? "accepted")
         XCTAssertEqual(outcomes, ["not_attempted:attachments"])
         XCTAssertEqual(try snapshot(), before)
@@ -624,9 +624,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
             if c.name.contains("under a refused") { for told in ["MiB", "not found", "not a regular"] { XCTAssertFalse(refused?.contains(told) == true, refused ?? "") } }
         }
         // A volume that is not of this computer, through the tool's own path.
-        let (_, network, outcomes) = try await create([good], body: "**x**", format: .markdown, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) {
+        let (_, network, outcomes) = try await create([good], body: "**x**", format: .markdown, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }, configure: {
             $0.isOnLocalVolume = { _ in false }
-        }
+        })
         XCTAssertTrue(network?.contains("'good.txt' is not on a volume of this computer") == true, network ?? "accepted")
         XCTAssertEqual(outcomes, ["not_attempted:attachments"])
         // A missing file here before one on another volume.
@@ -683,14 +683,15 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let before = try snapshot()
         let cancel: @Sendable () -> Void = { withUnsafeCurrentTask { $0?.cancel() } }
         for (name, paths, when) in [("before", [path], 0), ("before, and replaced", [path], 3), ("empty", [empty], 0), ("after the last octet", [path], 1), ("after an empty file", [empty], 1), ("before the write", [path], 2)] {
-            let call = Task { try await self.create(paths, mail: FakeDirectDraftMail { _ in XCTFail("\(name): no upload") }) { direct in
+            nonisolated(unsafe) let test = self   // This test does nothing else with it until the call has ended.
+            let call = Task { try await test.create(paths, mail: FakeDirectDraftMail { _ in XCTFail("\(name): no upload") }, configure: { direct in
                 switch when {
                 case 0: direct.prepareWriter = { _ in cancel() }
                 case 1: direct.attachmentRead = cancel
                 case 3: direct.prepareWriter = { _ in try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic); cancel() }
                 default: direct.beforeInsert = cancel
                 }
-            } }
+            }) }
             let (text, refused, outcomes) = try await call.value
             XCTAssertNil(text, name)
             XCTAssertTrue(refused?.contains("cancelled") == true && refused?.contains("Nothing was written") == true, "\(name): \(refused ?? "")")
@@ -718,9 +719,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
         let path = try file("a.txt", Data("hello".utf8), in: directory())
         let before = try snapshot()
         for format in [BodyFormat.plain, .markdown] {
-            let (text, refused, outcomes) = try await create([path], body: "**x**", format: format, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) { direct in
+            let (text, refused, outcomes) = try await create([path], body: "**x**", format: format, mail: FakeDirectDraftMail { _ in XCTFail("no upload") }, configure: { direct in
                 direct.prepareWriter = { _ in try? Data("other".utf8).write(to: URL(fileURLWithPath: path), options: .atomic) }
-            }
+            })
             XCTAssertNil(text)
             XCTAssertTrue(refused?.contains("changed") == true && refused?.contains("Nothing was written") == true, refused ?? "accepted")
             XCTAssertFalse(refused?.contains("GUI path]") == true, refused ?? "")
@@ -756,9 +757,9 @@ final class DirectDraftAttachmentTests: XCTestCase {
                 XCTAssertTrue(requested)
                 throw MailError.scriptFailed(message: "fixture", code: -1)
             }
-            let (text, refused, outcomes) = try await create([path], mail: mail, gui: { throw error }) { direct in
+            let (text, refused, outcomes) = try await create([path], mail: mail, gui: { throw error }, configure: { direct in
                 if !requested { direct.macOSMajorVersion = 26 }
-            }
+            })
             XCTAssertNil(text)
             if requested || error is MailError { XCTAssertTrue(refused?.contains(says) == true, refused ?? "") }
             for told in ["The local write was reversed", "an upload Mail may already have begun is not ruled out"] {
@@ -827,13 +828,13 @@ final class DirectDraftAttachmentTests: XCTestCase {
     func testAFileThatBecomesShorterWhileItIsRead() async throws {
         let path = try file("a.txt", Data(repeating: 7, count: 100_000), in: directory())
         let before = try snapshot()
-        let (text, refused, outcomes) = try await create([path], mail: FakeDirectDraftMail { _ in XCTFail("no upload") }) { direct in
+        let (text, refused, outcomes) = try await create([path], mail: FakeDirectDraftMail { _ in XCTFail("no upload") }, configure: { direct in
             direct.isOnLocalVolume = { descriptor in
                 var info = stat()
                 if fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG { XCTAssertEqual(truncate(path, 10), 0) }   // just opened
                 return true
             }
-        }
+        })
         XCTAssertNil(text)
         XCTAssertTrue(refused?.contains("'a.txt' changed or became unreadable") == true, refused ?? "accepted")
         XCTAssertEqual(outcomes, ["not_attempted:attachments"])
@@ -853,7 +854,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                     replace()
                     throw MailError.scriptFailed(message: "fixture", code: -1)
                 }
-                let (text, refused, outcomes) = try await create([path], mail: mail, bcc: bcc, gui: { calls += 1; return "GUI" }) { direct in
+                let (text, refused, outcomes) = try await create([path], mail: mail, bcc: bcc, gui: { calls += 1; return "GUI" }, configure: { direct in
                     direct.macOSMajorVersion = version
                     if name == "rollback" {
                         direct.prepareWriter = { $0.placementHook = { step in
@@ -862,7 +863,7 @@ final class DirectDraftAttachmentTests: XCTestCase {
                             throw MailError.operationFailed("fixture")
                         } }
                     } else if !fails { direct.attachmentsAccepted = replace }
-                }
+                })
                 XCTAssertEqual(calls, changes ? 0 : 1, "\(name), changes \(changes)")
                 XCTAssertEqual(text == nil, changes, name)
                 if changes {

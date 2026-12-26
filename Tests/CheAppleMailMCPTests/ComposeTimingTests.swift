@@ -336,7 +336,7 @@ final class ComposeTimingTests: XCTestCase {
         XCTAssertEqual(flock(holder, LOCK_EX), 0)
         defer { flock(holder, LOCK_UN); close(holder) }
         let done = expectation(description: "append returns while the lock is held elsewhere")
-        var thrown: Error?
+        nonisolated(unsafe) var thrown: Error?   // Read after `done`.
         DispatchQueue.global().async {
             do { try ComposeTiming.append(rows: ["r"], toCSVAt: path) } catch { thrown = error }
             done.fulfill()
@@ -482,7 +482,7 @@ final class ComposeTimingTests: XCTestCase {
         defer { try? FileManager.default.removeItem(atPath: path) }
         XCTAssertEqual(mkfifo(path, 0o644), 0)
         let done = expectation(description: "append returns")
-        var thrown: Error?
+        nonisolated(unsafe) var thrown: Error?   // Read after `done`.
         DispatchQueue.global().async {
             do { try ComposeTiming.append(rows: ["r"], toCSVAt: path) } catch { thrown = error }
             done.fulfill()

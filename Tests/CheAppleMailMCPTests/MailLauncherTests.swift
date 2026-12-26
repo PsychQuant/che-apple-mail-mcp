@@ -175,7 +175,7 @@ final class MailLauncherTests: XCTestCase {
 
     // spec-example: message-composition / the direct write opens a closed Mail and says so
     func testTheDirectWriteOpensMailAndSaysSo() async throws {
-        let mail = FakeDirectDraftMail { try self.store.markUploaded($0) }
+        let mail = FakeDirectDraftMail { [store] in try store!.markUploaded($0) }
         mail.opens = .success(.opened)
         let text = try await direct(mail)
         XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
@@ -184,7 +184,7 @@ final class MailLauncherTests: XCTestCase {
     }
 
     func testARunningMailIsNotMentioned() async throws {
-        let text = try await direct(FakeDirectDraftMail { try self.store.markUploaded($0) })
+        let text = try await direct(FakeDirectDraftMail { [store] in try store!.markUploaded($0) })
         XCTAssertFalse(text.contains("was opened"), text)
     }
 
@@ -298,7 +298,7 @@ final class MailLauncherTests: XCTestCase {
     // MARK: the GUI path
 
     private func gui(_ launcher: FakeMail?, subject: String = "s", opening: MailOpening?,
-                     script: @escaping (String) throws -> String = { _ in "Draft created successfully" }) async throws -> String {
+                     script: @escaping @Sendable (String) throws -> String = { _ in "Draft created successfully" }) async throws -> String {
         let controller = MailController.shared
         await controller.setTestSeams(scriptRunner: script, refusal: { nil }, mailLauncher: launcher?.environment)
         return try await controller.createDraft(to: ["a@example.invalid"], subject: subject, body: "b", opening: opening)
@@ -308,7 +308,7 @@ final class MailLauncherTests: XCTestCase {
     func testTheGUIPathOpensMailBeforeItsFirstScript() async throws {
         let mail = FakeMail(running: false, startsAfter: 1)
         let opening = MailOpening()
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         _ = try await gui(mail, opening: opening, script: { _ in
             scripts += 1
             XCTAssertEqual(mail.launches, 1, "opened before the script")
@@ -322,7 +322,7 @@ final class MailLauncherTests: XCTestCase {
     func testTheGUIPathWaitsForWindowsThatComeBackLate() async throws {
         let mail = FakeMail(running: false)
         let opening = MailOpening()
-        var composeAt: TimeInterval?
+        nonisolated(unsafe) var composeAt: TimeInterval?
         _ = try await gui(mail, opening: opening, script: { script in
             if script.contains("id of every window) as text") { return mail.clock < 102 ? "1" : "1, 2" }
             if composeAt == nil { composeAt = mail.clock }
@@ -343,7 +343,7 @@ final class MailLauncherTests: XCTestCase {
         let mail = FakeMail(running: false, startsAfter: 1)
         mail.startLaunching()
         let opening = MailOpening()
-        var looks = 0
+        nonisolated(unsafe) var looks = 0
         _ = try await gui(mail, opening: opening, script: { script in
             if script.contains("id of every window) as text") { looks += 1; return "1" }
             return "Draft created successfully"
@@ -354,7 +354,7 @@ final class MailLauncherTests: XCTestCase {
 
     func testAFailedLookAtTheWindowsDoesNotEndTheCall() async throws {
         let mail = FakeMail(running: false)
-        var looks = 0
+        nonisolated(unsafe) var looks = 0
         let text = try await gui(mail, opening: MailOpening(), script: { script in
             if script.contains("id of every window) as text") { looks += 1; throw MailError.scriptFailed(message: "fixture", code: -1712) }
             return "Draft created successfully"
@@ -409,7 +409,7 @@ final class MailLauncherTests: XCTestCase {
     // MARK: the tool call
 
     /// One `create_draft` call through the server, without the direct write.
-    private func call(_ mail: FakeMail, script: @escaping (String) throws -> String) async throws -> String {
+    private func call(_ mail: FakeMail, script: @escaping @Sendable (String) throws -> String) async throws -> String {
         try XCTSkipIf(DirectDraft.isEnabled, "the variable is set in this environment")
         let server = try await CheAppleMailMCPServer(databasePath: store.root.appendingPathComponent("none").path,
                                                      classificationDirectory: store.root, accountMapping: [:])

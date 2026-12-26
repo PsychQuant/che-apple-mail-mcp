@@ -59,14 +59,14 @@ final class UpdateDraftTests: XCTestCase {
                           deleteError: deleteError, log: log)
     }
 
-    private func teardownSeam() async {
+    private static func teardownSeam() async {
         await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil)
     }
 
     // MARK: - listDrafts zip (spec: list_drafts returns draft ids)
 
     func testListDrafts_returnsIdAndSubjectPairs() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(rows: "101\(RS)102\(GS)Hello\(RS)Re: a, b, c")
         let drafts = try await MailController.shared.listDrafts(accountName: "Google")
         XCTAssertEqual(drafts.count, 2)
@@ -79,7 +79,7 @@ final class UpdateDraftTests: XCTestCase {
     // MARK: - happy path (spec: update_draft upsert tool — successful upsert)
 
     func testUpdateDraft_byId_createThenDelete() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(
             rowsSequence: ["101\(RS)102\(GS)A\(RS)B",
@@ -101,7 +101,7 @@ final class UpdateDraftTests: XCTestCase {
     }
 
     func testUpdateDraft_forwards_signature_to_replacement_before_delete() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let receipt = ComposeSignatureReceipt(mode: .named, selection: "Professional", selectionVerified: true, selectionApplied: true)
         await installSeam(rowsSequence: ["101\(GS)Old", "101\(GS)Old", "101\(RS)999\(GS)Old\(RS)s"],
                           signatureReceipt: receipt, log: { script in
@@ -117,7 +117,7 @@ final class UpdateDraftTests: XCTestCase {
     // MARK: - refuse paths (spec: identify selector semantics)
 
     func testUpdateDraft_subjectMatch_ambiguous_refusesWithCandidates() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "101\(RS)102\(GS)Same\(RS)Same", log: { s in
             if s.contains("outgoing message") { order.append("create") }
@@ -138,7 +138,7 @@ final class UpdateDraftTests: XCTestCase {
     }
 
     func testUpdateDraft_zeroMatch_refusesWithoutCreating() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "101\(GS)Other", log: { s in
             if s.contains("outgoing message") { order.append("create") }
@@ -155,7 +155,7 @@ final class UpdateDraftTests: XCTestCase {
     }
 
     func testStaleDraftIdExplainsRecoveryWithoutCreatingOrDeleting() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "202\(GS)Existing", log: { script in
             if script.contains("mailto:") { order.append("create") }
@@ -179,7 +179,7 @@ final class UpdateDraftTests: XCTestCase {
     }
 
     func testMissingSubjectDoesNotClaimIdDrift() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(rows: "202\(GS)Existing")
         do {
             _ = try await MailController.shared.updateDraft(
@@ -196,7 +196,7 @@ final class UpdateDraftTests: XCTestCase {
     // MARK: - selector validation (verify R1, Codex blocking 2 + empty subject_match)
 
     func testUpdateDraft_selectorValidation_strictAndExclusive() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(rows: "101\(GS)A")
         // both selectors → invalidParameter
         await XCTAssertThrowsErrorAsync(
@@ -224,7 +224,7 @@ final class UpdateDraftTests: XCTestCase {
         // silently downgraded to "absent" (which let draft_id +
         // subject_match:"" slip past the mutual-exclusion gate and run the
         // mutation).
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "101\(GS)A", log: { s in
             if s.contains("outgoing message") { order.append("create") }
@@ -266,7 +266,7 @@ final class UpdateDraftTests: XCTestCase {
         // and require a NEW id (not in the pre-create set) before deleting
         // the old draft. No new id after the poll budget → keep the old
         // draft and say so.
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "101\(GS)A", log: { s in   // list always returns the SAME rows
             if s.contains("whose id is") { order.append("delete") }
@@ -285,7 +285,7 @@ final class UpdateDraftTests: XCTestCase {
     // MARK: - failure semantics (spec: create fails / delete fails scenarios)
 
     func testUpdateDraft_createFails_oldDraftUntouched() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(rows: "101\(GS)A", createThrows: true, log: { s in
             if s.contains("whose id is") { order.append("delete") }
@@ -301,7 +301,7 @@ final class UpdateDraftTests: XCTestCase {
     }
 
     func testUpdateDraft_deleteFails_reportsBothMayExist() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(
             rowsSequence: ["101\(GS)A", "101\(GS)A", "101\(RS)999\(GS)A\(RS)s"],
             deleteError: MailError.scriptFailed(message: "delete boom", code: -1))
@@ -326,7 +326,7 @@ extension UpdateDraftTests {
     func testUpdateDraft_receiptConfirmedOnSecondPoll_thenDeletes() async throws {
         // Delayed async save: the replacement appears only on the SECOND
         // post-create poll — the receipt must retry, then delete.
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(
             rowsSequence: ["101\(GS)A",                      // locate
@@ -346,7 +346,7 @@ extension UpdateDraftTests {
         // Causality: a new id whose subject differs from the replacement's
         // (an unrelated concurrent draft) must NOT stand in as the receipt —
         // old draft kept, zero deletes.
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         let order = OrderLog()
         await installSeam(
             rowsSequence: ["101\(GS)A",
@@ -365,7 +365,7 @@ extension UpdateDraftTests {
     // MARK: - delete-outcome note honesty (verify R4 — Codex R3 blocking 1)
 
     func testUpdateDraft_deleteNotFound9276_confirmedAbsentNote() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(
             rowsSequence: ["101\(GS)A", "101\(GS)A", "101\(RS)999\(GS)A\(RS)s"],
             deleteError: MailError.scriptFailed(message: "not found", code: updateDraftDeleteNotFoundErrorNumber))
@@ -382,7 +382,7 @@ extension UpdateDraftTests {
     }
 
     func testUpdateDraft_deleteScanIncomplete9277_unknownStateNote() async throws {
-        addTeardownBlock { await self.teardownSeam() }
+        addTeardownBlock { await Self.teardownSeam() }
         await installSeam(
             rowsSequence: ["101\(GS)A", "101\(GS)A", "101\(RS)999\(GS)A\(RS)s"],
             deleteError: MailError.scriptFailed(message: "scan incomplete", code: updateDraftDeleteScanIncompleteErrorNumber))

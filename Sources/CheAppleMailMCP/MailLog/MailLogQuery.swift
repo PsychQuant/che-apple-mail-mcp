@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 enum MailLogDetail: String, Equatable { case brief, detailed }
 

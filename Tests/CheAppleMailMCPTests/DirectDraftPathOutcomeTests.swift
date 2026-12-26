@@ -67,7 +67,7 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     // spectra-scenario: message-composition / A successful compose produces an unwrapped body
     func testUploadConfirmedReportsCreatedAndEveryStepInOrder() async throws {
-        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let mail = FakeDirectDraftMail { [store] rowId in try store!.markUploaded(rowId) }
         let (text, gui, rows) = try await run(path(mail))
         XCTAssertEqual(gui, 0, "a created draft must not also go down the GUI path")
         XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
@@ -89,14 +89,14 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// #476: a named To and a named Cc go through the whole direct write; the store holds
     /// them as Mail records them, and the saved message names them in its headers.
     func testANamedToAndCcAreWrittenDirectly() async throws {
-        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let mail = FakeDirectDraftMail { [store] rowId in try store!.markUploaded(rowId) }
         let (text, gui, rows) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>", "bob@example.invalid"],
                                               cc: ["王小明 <ming@example.invalid>"])
         XCTAssertEqual(gui, 0)
         XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
         XCTAssertFalse(text.contains("recipients_verified"), "the direct write has no GUI recipient receipt")
         XCTAssertEqual(Set(rows.direct.map { $0.outcome }), ["created"])
-        let rowsOf = { (condition: String) in try self.store.count("recipients r JOIN addresses a ON a.ROWID = r.address", where: condition) }
+        let rowsOf = { [store] (condition: String) in try store!.count("recipients r JOIN addresses a ON a.ROWID = r.address", where: condition) }
         XCTAssertEqual(try rowsOf("r.type = 0 AND r.position = 0 AND a.address = 'ann@example.invalid' AND a.comment = 'Ann Lee'"), 1)
         XCTAssertEqual(try rowsOf("r.type = 0 AND r.position = 1 AND a.address = 'bob@example.invalid' AND a.comment = ''"), 1)
         XCTAssertEqual(try rowsOf("r.type = 1 AND r.position = 2 AND a.address = 'ming@example.invalid' AND a.comment = '王小明'"), 1)
@@ -109,7 +109,7 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     // spec-example: message-composition / a Markdown draft written through the whole attempt carries both parts
     func testAMarkdownDraftWrittenThroughTheWholeAttemptCarriesBothParts() async throws {
-        let mail = FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) }
+        let mail = FakeDirectDraftMail { [store] rowId in try store!.markUploaded(rowId) }
         let (text, gui, _) = try await run(path(mail), body: "**Hi** there", format: .markdown)
         XCTAssertEqual(gui, 0)
         XCTAssertTrue(text.hasPrefix("Draft created successfully"), text)
@@ -222,12 +222,12 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
         let before = try store.rowCounts()
         let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
         let (text, gui, _) = try await run(path(mail), to: ["Ann Lee <ann@example.invalid>"],
-                                           cc: ["王小明 <ming@example.invalid>"], onGUI: {
+                                           cc: ["王小明 <ming@example.invalid>"], onGUI: { [store] in
             // Inside the GUI path: the committed draft, its To and Cc rows and its file are already gone.
             // The addresses rows the write created stay: the reversal does not own them (#628).
-            XCTAssertEqual(try self.store.rowCounts(), before)
-            XCTAssertEqual(try self.store.count("recipients"), 0)
-            XCTAssertEqual(self.store.emlxFiles(), [])
+            XCTAssertEqual(try store!.rowCounts(), before)
+            XCTAssertEqual(try store!.count("recipients"), 0)
+            XCTAssertEqual(store!.emlxFiles(), [])
         })
         XCTAssertEqual(mail.triggers, 1, "the write committed and the upload was requested")
         XCTAssertEqual(gui, 1)
@@ -262,9 +262,9 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
             """)
         let before = try store.rowCounts()
         let mail = FakeDirectDraftMail { _ in XCTFail("no upload may be requested") }
-        let (text, gui, rows) = try await run(path(mail), to: ["ann@example.invalid"], cc: ["bob@example.invalid"], onGUI: {
-            XCTAssertEqual(try self.store.rowCounts(), before, "the draft rows are gone when the GUI path starts")
-            XCTAssertEqual(self.store.emlxFiles(), [], "so is the file, which was placed before the recipient rows")
+        let (text, gui, rows) = try await run(path(mail), to: ["ann@example.invalid"], cc: ["bob@example.invalid"], onGUI: { [store] in
+            XCTAssertEqual(try store!.rowCounts(), before, "the draft rows are gone when the GUI path starts")
+            XCTAssertEqual(store!.emlxFiles(), [], "so is the file, which was placed before the recipient rows")
         })
         XCTAssertEqual(mail.triggers, 0)
         XCTAssertEqual(gui, 1)
@@ -303,10 +303,10 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     func testFailedTriggerRollsBackThenFallsBack() async throws {
         let before = try store.rowCounts()
         let mail = FakeDirectDraftMail { _ in throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1) }
-        let (text, gui, rows) = try await run(path(mail), onGUI: {
+        let (text, gui, rows) = try await run(path(mail), onGUI: { [store] in
             // Inside the GUI path, so a rollback that ran after it would fail here.
-            XCTAssertEqual(try self.store.rowCounts(), before, "the rows the rollback owns are gone before the GUI path starts")
-            XCTAssertEqual(self.store.emlxFiles(), [], "so is the message file")
+            XCTAssertEqual(try store!.rowCounts(), before, "the rows the rollback owns are gone before the GUI path starts")
+            XCTAssertEqual(store!.emlxFiles(), [], "so is the message file")
         })
         XCTAssertEqual(gui, 1, "the GUI path runs once")
         XCTAssertTrue(text.hasPrefix("GUI"), text)
@@ -319,8 +319,8 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// Rule item 3: the trigger reported an error, but Mail already has the draft. Falling back
     /// would make a second draft, so the rollback is refused and the result is created.
     func testFailedTriggerAfterMailUploadedIsCreatedAndDoesNotFallBack() async throws {
-        let mail = FakeDirectDraftMail { rowId in
-            try self.store.addServerRow(rowId)
+        let mail = FakeDirectDraftMail { [store] rowId in
+            try store!.addServerRow(rowId)
             throw MailError.scriptFailed(message: "fixture: timed out after the upload started", code: -1)
         }
         let (text, gui, rows) = try await run(path(mail))
@@ -333,8 +333,8 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     /// Rule item 6: the rollback failed for another reason, so nothing is known about the upload.
     func testFailedTriggerThatCannotBeRolledBackIsPendingNotUploaded() async throws {
-        let mail = FakeDirectDraftMail { _ in
-            try self.store.exec("ALTER TABLE action_messages RENAME TO action_messages_away")
+        let mail = FakeDirectDraftMail { [store] _ in
+            try store!.exec("ALTER TABLE action_messages RENAME TO action_messages_away")
             throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1)
         }
         let (text, gui, rows) = try await run(path(mail))
@@ -347,9 +347,9 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
 
     /// Rule item 7: after a confirmed upload the local copy is read, and repaired if it is unread.
     func testUploadedButUnreadIsRepairedAndConfirmed() async throws {
-        let mail = FakeDirectDraftMail(onMarkRead: { rowId in try self.store.setRead(rowId, true) }) { rowId in
-            try self.store.setRead(rowId, false)
-            try self.store.markUploaded(rowId)
+        let mail = FakeDirectDraftMail(onMarkRead: { [store] rowId in try store!.setRead(rowId, true) }) { [store] rowId in
+            try store!.setRead(rowId, false)
+            try store!.markUploaded(rowId)
         }
         let (text, _, rows) = try await run(path(mail))
         XCTAssertEqual(mail.markReads, 1)
@@ -362,12 +362,11 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// and the guard tests still read the same text. Mail takes a moment to apply the repair, so looks
     /// that do not wait use up their tries first.
     func testTheReadRepairGivesMailTimeBetweenItsLooks() async throws {
-        let mail = FakeDirectDraftMail(onMarkRead: { rowId in
-            let store = self.store!
-            DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { try? store.setRead(rowId, true) }
-        }) { rowId in
-            try self.store.setRead(rowId, false)
-            try self.store.markUploaded(rowId)
+        let mail = FakeDirectDraftMail(onMarkRead: { [store] rowId in
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.6) { try? store!.setRead(rowId, true) }
+        }) { [store] rowId in
+            try store!.setRead(rowId, false)
+            try store!.markUploaded(rowId)
         }
         let (text, _, rows) = try await run(path(mail))
         XCTAssertFalse(text.contains("[note:"), text)
@@ -375,9 +374,9 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     }
 
     func testUploadedAndStillUnreadSaysSoAndIsNotReadEnsured() async throws {
-        let mail = FakeDirectDraftMail { rowId in
-            try self.store.setRead(rowId, false)
-            try self.store.markUploaded(rowId)
+        let mail = FakeDirectDraftMail { [store] rowId in
+            try store!.setRead(rowId, false)
+            try store!.markUploaded(rowId)
         }
         let (text, _, rows) = try await run(path(mail))
         XCTAssertEqual(mail.markReads, 1)
@@ -424,9 +423,9 @@ final class DirectDraftPathOutcomeTests: XCTestCase {
     /// reporting uploaded here would claim what nobody saw (rule item 6). The path must end as
     /// pending and must not fall back (rule item 3).
     func testAFailedActionReadEndsAsPendingNotUploaded() async throws {
-        let mail = FakeDirectDraftMail { rowId in
-            try self.store.setRemoteId(rowId)
-            try self.store.hideQueuedActions()
+        let mail = FakeDirectDraftMail { [store] rowId in
+            try store!.setRemoteId(rowId)
+            try store!.hideQueuedActions()
         }
         var direct = try path(mail)
         direct.uploadDeadline = 0.3
@@ -604,13 +603,13 @@ final class FakeDirectDraftMail: DirectDraftMailControl, @unchecked Sendable {
     }
 
     func triggerDirectDraftUpload(rowId: Int64, timing: Bool) async throws -> String {
-        lock.lock(); triggerCount += 1; lock.unlock()
+        lock.withLock { triggerCount += 1 }
         try onTrigger(rowId)
         return "toggled"
     }
 
     func markDirectDraftRead(rowId: Int64) async throws -> String {
-        lock.lock(); markReadCount += 1; lock.unlock()
+        lock.withLock { markReadCount += 1 }
         try onMarkRead(rowId)
         return "read"
     }

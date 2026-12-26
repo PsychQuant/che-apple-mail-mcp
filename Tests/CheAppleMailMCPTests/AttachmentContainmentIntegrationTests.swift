@@ -2,7 +2,7 @@ import XCTest
 @testable import CheAppleMailMCP
 
 final class AttachmentContainmentIntegrationTests: XCTestCase {
-    private func withRunner(_ runner: @escaping (String) throws -> String,
+    private func withRunner(_ runner: @escaping @Sendable (String) throws -> String,
                             body: () async throws -> Void) async throws {
         await MailController.shared.setTestSeams(scriptRunner: runner, refusal: { nil })
         do { try await body() }
@@ -15,7 +15,7 @@ final class AttachmentContainmentIntegrationTests: XCTestCase {
 
     func testBothStringOverloadsAndRetryRejectBeforeAnyScript() async throws {
         let invalid = NSHomeDirectory() + "/.ssh/idd402-do-not-create"
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         try await withRunner({ _ in scripts += 1; return "Attachment saved" }) {
             for entry in 0..<3 {
                 do {
@@ -45,8 +45,8 @@ final class AttachmentContainmentIntegrationTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let target = root.appendingPathComponent("result")
         let destination = try AttachmentDestination(savePath: target.path, allowedRoots: [root.path])
-        var saves = 0, triggers = 0
-        var stages: [String] = []
+        nonisolated(unsafe) var saves = 0, triggers = 0
+        nonisolated(unsafe) var stages: [String] = []
         try await withRunner({ source in
             if source.contains("source of") { triggers += 1; return "" }
             saves += 1
@@ -77,7 +77,7 @@ final class AttachmentContainmentIntegrationTests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("idd402-integration-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         let destination = try AttachmentDestination(savePath: root.path + "/result", allowedRoots: [root.path])
-        var stages: [String] = []
+        nonisolated(unsafe) var stages: [String] = []
         try await withRunner({ source in
             if source.contains("source of") { return "" }
             let path = try attachmentStagePath(source)

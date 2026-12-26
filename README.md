@@ -1077,7 +1077,7 @@ folders or messages are created. Do not commit private account/path fixtures.
 
 ## Technical Details
 
-- **Framework**: [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) v0.10.0
+- **Framework**: [MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) 1.x, through [che-mcp-kit-swift](https://github.com/PsychQuant/che-mcp-kit-swift)
 - **Read path**: SQLite (Envelope Index) + `.emlx` file parser, with AppleScript fallback for EWS / unparseable `.emlx`
 - **Write/state path**: AppleScript via `NSAppleScript`
 - **Transport**: stdio

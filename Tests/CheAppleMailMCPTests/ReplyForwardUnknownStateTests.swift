@@ -134,7 +134,7 @@ final class ReplyForwardUnknownStateTests: XCTestCase {
             (timeout(), "the send keystroke may or may not have fired", "already dispatched"),
         ]
         for (failure, expected, absent) in cases {
-            var calls = 0
+            nonisolated(unsafe) var calls = 0
             await MailController.shared.setTestSeams(
                 scriptRunner: { _ in calls += 1; throw failure }, refusal: { nil })
             do {

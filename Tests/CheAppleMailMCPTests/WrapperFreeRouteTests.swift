@@ -318,7 +318,7 @@ final class ReplyForwardSendStageTests: XCTestCase {
         // End-to-end through the #254 seam: the paste script throws a
         // sentinel-marked error → replyEmail must REFUSE the legacy fallback
         // (runner called exactly once) and surface unknown-send-state.
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in
                 calls += 1

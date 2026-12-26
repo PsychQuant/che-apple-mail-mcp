@@ -1,4 +1,4 @@
-import MCP
+import CheMCPKit
 import SwiftMail
 import XCTest
 @testable import CheAppleMailMCP

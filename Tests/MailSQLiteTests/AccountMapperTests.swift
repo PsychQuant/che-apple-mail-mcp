@@ -147,7 +147,7 @@ final class AccountMapperTests: XCTestCase {
             "accountmap-reverse-\(UUID().uuidString)", isDirectory: true
         )
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: tmpDir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmpDir) }
         let plistPath = tmpDir.appendingPathComponent("AccountsMap.plist").path
         let data = try PropertyListSerialization.data(
             fromPropertyList: plist, format: .xml, options: 0

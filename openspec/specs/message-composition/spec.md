@@ -1567,7 +1567,7 @@ code:
 ---
 ### Requirement: forward_email refuses a body that is not a string
 
-`forward_email` SHALL treat its optional `body` as absent only when the key is missing. When `body` is present with any value that is not a string, an explicit `null` included, the system SHALL refuse the call with an invalid-parameter error that names `body` and the type it received (`null` for an explicit null), whether or not `save_as_draft` is set; it SHALL NOT read such a value as a missing body. This differs from the server's other optional parameters, which read `null` as their default: here a missing body selects a different action (a forward that is sent without a note), so the only way to ask for it is to leave the key out. The check SHALL run after the message id has been validated and the required arguments (`mailbox`, `account_name`, `to`) have been checked for presence and outer type (the elements of `to` are not checked at that point), before the account is resolved and before any Mail operation. A JSON string that parses as a `data:` URL reaches the tool as binary data (the MCP SDK decodes it so), and SHALL be refused the same way, with a message that says why it reads as data. A string, including the empty string, SHALL be handled as before.
+`forward_email` SHALL treat its optional `body` as absent only when the key is missing. When `body` is present with any value that is not a string, an explicit `null` included, the system SHALL refuse the call with an invalid-parameter error that names `body` and the type it received (`null` for an explicit null), whether or not `save_as_draft` is set; it SHALL NOT read such a value as a missing body. This differs from the server's other optional parameters, which read `null` as their default: here a missing body selects a different action (a forward that is sent without a note), so the only way to ask for it is to leave the key out. The check SHALL run after the message id has been validated and the required arguments (`mailbox`, `account_name`, `to`) have been checked for presence and outer type (the elements of `to` are not checked at that point), before the account is resolved and before any Mail operation. A string, including the empty string and one that parses as a `data:` URL, SHALL be handled as before.
 
 #### Scenario: A number as the body does not become a bare forward
 
@@ -1595,7 +1595,7 @@ code:
 | `{"text": "note"}` | omitted | refused: `got: object`; no Mail script |
 | `5` | `true` | refused: `'body' must be a string, got: integer` (not the bare-forward draft refusal); no Mail script |
 | `5`, with an `account_name` that matches two accounts | omitted | refused for the body (`got: integer`), not for the account; no Mail script |
-| `"data:text/plain;base64,SGVsbG8="` | omitted | refused: `got: data`, with the reason (decoded as binary data); no Mail script |
+| `"data:text/plain;base64,SGVsbG8="` | omitted | an ordinary body, handled as any other string |
 | `null` | omitted | refused: `'body' must be a string, got: null`; no Mail script |
 | `null` | `true` | refused: `'body' must be a string, got: null` (not the bare-forward draft refusal); no Mail script |
 | missing | omitted | native forward script: Mail's `forward` verb, then `send fwdMsg`, no keystroke (unchanged) |

@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The server uses swift-sdk 1.x, through `che-mcp-kit-swift`, and the Swift 6
+  language mode. It speaks MCP 2026-07-28 and the older versions. While idle it
+  no longer wakes every 10 ms. When its input ends, it first answers the calls it
+  has read, for 30 seconds at most. A tool result without an error no longer
+  carries `isError: false`, which is the default in MCP. A string that parses as a
+  `data:` URL now arrives as it was sent, so `forward_email` takes it as a `body`;
+  the older SDK turned it into binary data, and the call was refused (#674).
 - `create_draft` opens Mail when it is not running
   ([#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). It used
   to refuse and ask you to open Mail. Now it opens Mail in the background, waits
