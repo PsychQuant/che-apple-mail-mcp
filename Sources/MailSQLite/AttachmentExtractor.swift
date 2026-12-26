@@ -86,12 +86,16 @@ extension EmlxParser {
         if part.decodedData.isEmpty {
             // Name-based external lookup first (fast path), then the #183
             // name-free part-dir probe (Mail's on-disk filename can be a
-            // degraded rendition of the MIME name — live-proven).
+            // degraded rendition of the MIME name — live-proven), then the #773
+            // lookup for a name that has no usable Envelope Index row either.
+            var degraded = DegradedNameLookup(
+                emlxPath: path, rowId: rowId, body: bodyData, headers: headers)
             let externalURL = externalAttachmentURL(
                 emlxPath: path, rowId: rowId, attachmentName: attachmentName)
                 ?? partId.flatMap {
                     externalAttachmentPartFileURL(emlxPath: path, rowId: rowId, partId: $0)
                 }
+                ?? degraded.url(attachmentName: attachmentName, indexPartId: partId)
             if let externalURL {
                 let externalBytes = try Data(contentsOf: externalURL)
                 if externalBytes.count > attachmentInMemoryLimit {
@@ -248,6 +252,126 @@ extension EmlxParser {
         return candidate
     }
 
+    /// #773 — finds a cached file when neither its name nor an Envelope Index row
+    /// leads to it. Mail can write a name it failed to decode with `?` or U+FFFD in
+    /// place of characters and with extra spaces, into the file name on disk, the
+    /// `attachments` row and the part headers of the `.partial.emlx`, and not the
+    /// same way in each. The exact name match then misses, and so does the #183
+    /// probe, whose part id is looked up in the index by that name.
+    ///
+    /// Two independent signs must agree before a file is used, because the bytes of
+    /// another attachment are worse than no answer:
+    ///
+    /// 1. The directory is named after the part's MIME number. The live store has
+    ///    shown this for plain numbers (`2`, `3`, message of #183); for a part in a
+    ///    nested multipart (`1.2`) it is only assumed, and a wrong assumption finds
+    ///    no directory or fails sign 2.
+    /// 2. The file name is a damaged rendition of this part's name (`isRendition`),
+    ///    of no other part's name, and no other directory holds one.
+    ///
+    /// Everything else keeps the answer without this lookup: uncertain part numbers,
+    /// two parts with the requested name, an index row that names another directory,
+    /// a symlink, an empty file, and more than one file in the directory.
+    private struct DegradedNameLookup {
+        let emlxPath: String
+        let rowId: Int
+        let body: Data
+        let headers: [String: String]
+
+        private lazy var root = URL(fileURLWithPath: emlxPath)
+            .deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("Attachments").appendingPathComponent("\(rowId)").path
+        private lazy var directories: [String] = Self.isRealDirectory(root) ? Self.visible(root) : []
+        private lazy var parts = MIMEParser.numberedAttachments(body, headers: headers) ?? []
+
+        init(emlxPath: String, rowId: Int, body: Data, headers: [String: String]) {
+            self.emlxPath = emlxPath
+            self.rowId = rowId
+            self.body = body
+            self.headers = headers
+        }
+
+        /// - Parameter indexPartId: the `attachment_id` of the Envelope Index row
+        ///   with this name, if there is one.
+        mutating func url(attachmentName: String, indexPartId: String?) -> URL? {
+            // The directory listing comes first: without a cache there is nothing to
+            // find, and the message is not walked again.
+            guard !directories.isEmpty else { return nil }
+            let owners = parts.filter {
+                matches(filename: $0.filename, contentTypeName: $0.rawContentTypeName, attachmentName)
+            }
+            guard owners.count == 1, let part = owners.first,
+                  directories.contains(part.number),
+                  indexPartId.map({ $0.isEmpty || $0 == part.number }) ?? true,
+                  Self.isRealDirectory(root + "/" + part.number),
+                  let file = externalAttachmentPartFileURL(
+                      emlxPath: emlxPath, rowId: rowId, partId: part.number),
+                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                  size > 0 else { return nil }
+
+            func isRenditionOfPart(_ diskName: String) -> Bool {
+                part.names.contains { isRendition(diskName, $0) }
+            }
+            let diskName = file.lastPathComponent
+            guard isRenditionOfPart(diskName),
+                  !parts.contains(where: { other in
+                      other.number != part.number
+                          && other.names.contains { $0 == diskName || isRendition(diskName, $0) }
+                  }),
+                  !directories.contains(where: { directory in
+                      directory != part.number
+                          && Self.visible(root + "/" + directory).contains {
+                              part.names.contains($0) || isRenditionOfPart($0)
+                          }
+                  }) else { return nil }
+            return file
+        }
+
+        private static func visible(_ directory: String) -> [String] {
+            ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? [])
+                .filter { !$0.hasPrefix(".") }
+        }
+
+        /// `attributesOfItem` does not follow a symlink.
+        private static func isRealDirectory(_ path: String) -> Bool {
+            let type = try? FileManager.default.attributesOfItem(atPath: path)[.type] as? FileAttributeType
+            return type == .typeDirectory
+        }
+    }
+
+    /// Whether two names can be renditions of one name, at least one of them damaged
+    /// (#773). White space is ignored. A damage mark (`?` or U+FFFD) stands for
+    /// non-ASCII characters only; every other character must be the same on both
+    /// sides, in the same order. The recorded UTF-8 names (#183, #518, #773) have one
+    /// mark for one character. Other charsets have no recorded count, so a run of
+    /// marks may stand for a run of another length.
+    static func isRendition(_ lhs: String, _ rhs: String) -> Bool {
+        let a = lhs.filter { !$0.isWhitespace }.map { $0 }
+        let b = rhs.filter { !$0.isWhitespace }.map { $0 }
+        func isMark(_ c: Character) -> Bool { c == "?" || c == "\u{FFFD}" }
+        guard !a.isEmpty, !b.isEmpty, a.count <= 1024, b.count <= 1024,
+              a.contains(where: isMark) || b.contains(where: isMark) else { return false }
+        func marked(_ x: Character, _ y: Character) -> Bool {
+            (isMark(x) && (isMark(y) || !y.isASCII)) || (isMark(y) && !x.isASCII)
+        }
+        // reachable[j]: a[...i] can be laid against b[...j] with a[i] on b[j].
+        var previous = [Bool](repeating: false, count: b.count)
+        for i in a.indices {
+            var current = [Bool](repeating: false, count: b.count)
+            for j in b.indices {
+                let byMark = marked(a[i], b[j])
+                guard byMark || a[i] == b[j] else { continue }
+                let diagonal = i == 0 ? j == 0 : (j > 0 && previous[j - 1])
+                // A run only grows between two pairs that both rest on a mark.
+                let longerA = byMark && i > 0 && previous[j] && marked(a[i - 1], b[j])
+                let longerB = byMark && j > 0 && current[j - 1] && marked(a[i], b[j - 1])
+                current[j] = diagonal || longerA || longerB
+            }
+            previous = current
+        }
+        return previous[b.count - 1]
+    }
+
     /// First-match predicate: part's resolved filename equals request, or
     /// the Content-Type name parameter equals request. Both comparisons
     /// are case-sensitive to match how `list_attachments` surfaces names.
@@ -255,13 +379,13 @@ extension EmlxParser {
         _ part: MIMEPart,
         _ request: String
     ) -> Bool {
-        if let filename = part.filename, filename == request {
-            return true
-        }
-        if let name = part.contentTypeParams["name"], name == request {
-            return true
-        }
-        return false
+        matches(filename: part.filename, contentTypeName: part.contentTypeParams["name"], request)
+    }
+
+    private static func matches(
+        filename: String?, contentTypeName: String?, _ request: String
+    ) -> Bool {
+        filename == request || contentTypeName == request
     }
 
     /// Return the union of attachment names actually present in the
@@ -322,7 +446,7 @@ extension EmlxParser {
     ///
     /// `true` when the part carries a non-empty inline body **or** Apple
     /// Mail's external `Attachments/<rowId>/<part_id>/<filename>` cache holds
-    /// a matching file. `false` is the #103 precursor state: the name is in
+    /// a matching file (by name, or by `DegradedNameLookup`, #773). `false` is the #103 precursor state: the name is in
     /// the envelope (so it survives `list_attachments`' cross-validation) but
     /// the binary is in neither place — a subsequent `save_attachment` would
     /// fall through to AppleScript and fail with `-10000` (#105).
@@ -366,11 +490,14 @@ extension EmlxParser {
         )
 
         var savability = [String: Bool]()
+        var degraded = DegradedNameLookup(
+            emlxPath: path, rowId: rowId, body: bodyData, headers: headers)
         for (name, inlinePresent) in inlinePresence {
             // Inline body present → savable outright. Otherwise the binary may
             // still live in the external `.partial.emlx` attachment cache.
             savability[name] = inlinePresent
                 || externalAttachmentURL(emlxPath: path, rowId: rowId, attachmentName: name) != nil
+                || degraded.url(attachmentName: name, indexPartId: nil) != nil
         }
         return savability
     }
@@ -418,12 +545,15 @@ extension EmlxParser {
         let states = try MIMEParser.enumerateAttachmentInlineState(bodyData, headers: headers)
 
         var detail = [String: SavabilityDetail]()
+        var degraded = DegradedNameLookup(
+            emlxPath: path, rowId: rowId, body: bodyData, headers: headers)
         for (name, state) in states {
             let savable = state.inlinePresent
                 || externalAttachmentURL(emlxPath: path, rowId: rowId, attachmentName: name) != nil
                 || partIds[name].flatMap {
                     externalAttachmentPartFileURL(emlxPath: path, rowId: rowId, partId: $0)
                 } != nil
+                || degraded.url(attachmentName: name, indexPartId: partIds[name]) != nil
             detail[name] = SavabilityDetail(
                 savable: savable,
                 reason: savable ? nil

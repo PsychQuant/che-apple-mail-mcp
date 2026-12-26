@@ -1,0 +1,265 @@
+import XCTest
+@testable import MailSQLite
+
+/// #773 — a cached attachment whose name Mail damaged (`?` or U+FFFD for
+/// characters, extra spaces) and that no Envelope Index row leads to: the row's
+/// name is damaged too, so the caller has no part id. The file is found by its MIME
+/// part number, and only when its name can be a rendition of that part's name alone.
+/// All names here are invented; the shape of the damage is the one recorded in
+/// #183, #518 and #773.
+final class AttachmentDegradedNameTests: XCTestCase {
+
+    private var tempRoot: URL!
+    private let rowId = 262653  // hash path 2/6/2
+    private let accountUUID = "00000000-0000-4000-8000-000000000773"
+    private var hashDir: URL {
+        tempRoot.appendingPathComponent(
+            "Library/Mail/V10/\(accountUUID)/INBOX.mbox/00000000-0000-4000-8000-0000000000AA/Data/2/6/2")
+    }
+    private var mailboxURL: String { "imap://\(accountUUID)/INBOX" }
+
+    private let docName = "活動報名表說明_1150507.docx"
+    private let docOnDisk = "?????? 明_1150507.docx"
+    private let pdfName = "課程進度表.pdf"
+    private let pdfOnDisk = "???度?.pdf"
+
+    override func setUpWithError() throws {
+        tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("degraded-name-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    override func tearDownWithError() throws {
+        EnvelopeIndexReader.mailStoragePathOverride = nil
+        if let tempRoot { try? FileManager.default.removeItem(at: tempRoot) }
+    }
+
+    private let textPart = "Content-Type: text/plain\r\n\r\nbody text\r\n"
+
+    /// A part as Mail leaves it in a `.partial.emlx`: named, and without its body.
+    private func stripped(_ name: String) -> String {
+        "Content-Type: application/octet-stream; name=\"\(name)\"\r\n"
+            + "Content-Disposition: attachment; filename=\"\(name)\"\r\n"
+            + "Content-Transfer-Encoding: BASE64\r\n"
+            + "X-Apple-Content-Length: 1234\r\n\r\n\r\n"
+    }
+
+    private func multipart(_ boundary: String, _ parts: [String]) -> String {
+        parts.map { "--\(boundary)\r\n\($0)" }.joined() + "--\(boundary)--\r\n"
+    }
+
+    /// `files` maps a path below `Attachments/<rowId>/` to its content.
+    private func install(_ parts: [String], files: [String: String]) throws {
+        try installMessage(multipart("BB", parts), files: files)
+    }
+
+    private func installMessage(_ body: String, files: [String: String]) throws {
+        let message = Data(("From: a@example.invalid\r\nSubject: t\r\nMime-Version: 1.0\r\n"
+            + "Content-Type: multipart/mixed; boundary=\"BB\"\r\n\r\n" + body).utf8)
+        let messages = hashDir.appendingPathComponent("Messages")
+        try FileManager.default.createDirectory(at: messages, withIntermediateDirectories: true)
+        try (Data("\(message.count)\n".utf8) + message)
+            .write(to: messages.appendingPathComponent("\(rowId).partial.emlx"))
+        for (path, content) in files {
+            let file = cache(path)
+            try FileManager.default.createDirectory(
+                at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(content.utf8).write(to: file)
+        }
+        EnvelopeIndexReader.mailStoragePathOverride =
+            tempRoot.appendingPathComponent("Library/Mail/V10").path
+    }
+
+    private func cache(_ path: String) -> URL {
+        hashDir.appendingPathComponent("Attachments/\(rowId)").appendingPathComponent(path)
+    }
+
+    private func assertFound(
+        _ name: String, _ content: String, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let detail = try EmlxParser.attachmentSavabilityDetail(rowId: rowId, mailboxURL: mailboxURL)
+        XCTAssertEqual(detail[name]?.savable, true, "list_attachments", file: file, line: line)
+        XCTAssertNil(detail[name]?.reason, file: file, line: line)
+        let batch = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        XCTAssertEqual(batch[name], true, "list_attachments_batch", file: file, line: line)
+        do {
+            let data = try EmlxParser.attachmentData(
+                rowId: rowId, mailboxURL: mailboxURL, attachmentName: name)
+            XCTAssertEqual(String(decoding: data, as: UTF8.self), content, file: file, line: line)
+        } catch {
+            XCTFail("save_attachment: \(error)", file: file, line: line)
+        }
+    }
+
+    /// The answer without the lookup: listed as not downloaded, and no bytes.
+    private func assertRefused(
+        _ name: String, partId: String? = nil, file: StaticString = #filePath, line: UInt = #line
+    ) throws {
+        let detail = try EmlxParser.attachmentSavabilityDetail(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: partId.map { [name: $0] } ?? [:])
+        XCTAssertEqual(detail[name]?.savable, false, file: file, line: line)
+        XCTAssertEqual(detail[name]?.reason, .notDownloaded, file: file, line: line)
+        if partId == nil {
+            let batch = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+            XCTAssertEqual(batch[name], false, file: file, line: line)
+        }
+        XCTAssertThrowsError(try EmlxParser.attachmentData(
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: name, partId: partId),
+            file: file, line: line) { error in
+            guard case MailSQLiteError.attachmentNotDownloaded = error else {
+                return XCTFail("unexpected error \(error)", file: file, line: line)
+            }
+        }
+    }
+
+    // MARK: Found
+
+    func testDamagedDiskNamesAreFoundWithoutAnIndexRow() throws {
+        try install([textPart, stripped(docName), stripped(pdfName), stripped("plain.pdf")],
+                    files: ["2/\(docOnDisk)": "DOC", "3/\(pdfOnDisk)": "PDF", "4/plain.pdf": "PLAIN"])
+        try assertFound(docName, "DOC")
+        try assertFound(pdfName, "PDF")
+        try assertFound("plain.pdf", "PLAIN")
+    }
+
+    func testReplacementCharactersAreDamageToo() throws {
+        try install([textPart, stripped(docName)],
+                    files: ["2/\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}說明_1150507.docx": "DOC"])
+        try assertFound(docName, "DOC")
+    }
+
+    /// The listed name comes from the part header in the `.partial.emlx`; Mail can
+    /// damage that one as well, in other places than the file name.
+    func testBothNamesDamagedInDifferentPlaces() throws {
+        let listed = "活??????_1150507.docx"
+        try install([textPart, stripped(listed)], files: ["2/\(docOnDisk)": "DOC"])
+        try assertFound(listed, "DOC")
+    }
+
+    func testAnIndexRowThatNamesTheSameDirectoryAgrees() throws {
+        try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
+        let data = try EmlxParser.attachmentData(
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName, partId: "2")
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "DOC")
+    }
+
+    func testAPartOfANestedMultipartIsLookedUpByItsDottedNumber() throws {
+        let nested = "Content-Type: multipart/related; boundary=CC\r\n\r\n"
+            + multipart("CC", [textPart, stripped(docName)])
+        try install([nested, stripped(pdfName)],
+                    files: ["1.2/\(docOnDisk)": "DOC", "2/\(pdfOnDisk)": "PDF"])
+        try assertFound(docName, "DOC")
+        try assertFound(pdfName, "PDF")
+    }
+
+    // MARK: Refused — never the bytes of another attachment
+
+    func testAFileUnderAnotherNumberIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["3/\(docOnDisk)": "DOC"])
+        try assertRefused(docName)
+    }
+
+    /// If Mail counted differently from us, directory 2 would hold the PDF.
+    func testAFileOfAnotherPartInTheDirectoryIsRefused() throws {
+        try install([textPart, stripped(docName), stripped(pdfName)],
+                    files: ["2/\(pdfOnDisk)": "PDF"])
+        try assertRefused(docName)
+        try assertRefused(pdfName)
+    }
+
+    func testANameThatFitsTwoPartsIsRefused() throws {
+        try install([textPart, stripped("附件甲.pdf"), stripped("附件乙.pdf")],
+                    files: ["2/附件?.pdf": "ONE", "3/???.pdf": "TWO"])
+        try assertRefused("附件甲.pdf")
+        try assertRefused("附件乙.pdf")
+    }
+
+    func testAFileThatFitsTwoPartsIsRefusedWhenItIsTheOnlyOne() throws {
+        try install([textPart, stripped("附件甲.pdf"), stripped("附件乙.pdf")],
+                    files: ["2/附件?.pdf": "ONE"])
+        try assertRefused("附件甲.pdf")
+        try assertRefused("附件乙.pdf")
+    }
+
+    func testAnUndamagedOtherNameIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["2/別的檔案_1150507.docx": "OTHER"])
+        try assertRefused(docName)
+    }
+
+    func testASecondDirectoryWithAFittingFileIsRefused() throws {
+        try install([textPart, stripped(docName)],
+                    files: ["2/\(docOnDisk)": "DOC", "5/活動?????_1150507.docx": "OTHER"])
+        try assertRefused(docName)
+    }
+
+    func testTwoFilesInTheDirectoryAreRefused() throws {
+        try install([textPart, stripped(docName)],
+                    files: ["2/\(docOnDisk)": "DOC", "2/other.docx": "OTHER"])
+        try assertRefused(docName)
+    }
+
+    func testTwoPartsWithTheRequestedNameAreRefused() throws {
+        try install([textPart, stripped(docName), stripped(docName)],
+                    files: ["2/\(docOnDisk)": "ONE"])
+        try assertRefused(docName)
+    }
+
+    func testAnIndexRowThatNamesAnotherDirectoryIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
+        try assertRefused(docName, partId: "3")
+    }
+
+    func testAnEmptyFileIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": ""])
+        try assertRefused(docName)
+    }
+
+    func testSymlinksAreRefused() throws {
+        try install([textPart, stripped(docName), stripped(pdfName)],
+                    files: ["9/keep.txt": "x"])
+        let outside = tempRoot.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("SECRET".utf8).write(to: outside.appendingPathComponent(docOnDisk))
+        try FileManager.default.createSymbolicLink(at: cache("2"), withDestinationURL: outside)
+        try FileManager.default.createDirectory(at: cache("3"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: cache("3").appendingPathComponent(pdfOnDisk),
+            withDestinationURL: outside.appendingPathComponent(docOnDisk))
+        try assertRefused(docName)
+        try assertRefused(pdfName)
+    }
+
+    /// `save_attachment` does not accept the decoded `Content-Type` name when the part
+    /// has another file name, so the list must not call it savable.
+    func testANameThatSaveDoesNotAcceptIsNotListedAsSavable() throws {
+        let encoded = "=?utf-8?B?\(Data(docName.utf8).base64EncodedString())?="
+        let part = "Content-Type: application/octet-stream; name=\"\(encoded)\"\r\n"
+            + "Content-Disposition: attachment; filename=\"other.docx\"\r\n"
+            + "X-Apple-Content-Length: 1234\r\n\r\n\r\n"
+        try install([textPart, part], files: ["2/\(docOnDisk)": "DOC"])
+        XCTAssertEqual(
+            try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)[docName], false)
+        XCTAssertThrowsError(try EmlxParser.attachmentData(
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName))
+        try assertFound("other.docx", "DOC")
+    }
+
+    func testASymlinkInPlaceOfTheMessageDirectoryIsRefused() throws {
+        try install([textPart, stripped(docName)], files: [:])
+        let outside = tempRoot.appendingPathComponent("outside")
+        try FileManager.default.createDirectory(
+            at: outside.appendingPathComponent("2"), withIntermediateDirectories: true)
+        try Data("SECRET".utf8).write(to: outside.appendingPathComponent("2/\(docOnDisk)"))
+        try FileManager.default.createDirectory(
+            at: hashDir.appendingPathComponent("Attachments"), withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: hashDir.appendingPathComponent("Attachments/\(rowId)"), withDestinationURL: outside)
+        try assertRefused(docName)
+    }
+
+    /// The parser skips a child it cannot read, which would shift every number after it.
+    func testUncertainPartNumbersAreRefused() throws {
+        try installMessage("--BB\r\nno header block\r\n" + multipart("BB", [textPart, stripped(docName)]),
+                           files: ["3/\(docOnDisk)": "DOC"])
+        try assertRefused(docName)
+    }
+}
