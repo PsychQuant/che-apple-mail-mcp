@@ -66,7 +66,7 @@ final class AppleScriptPrimerTests: XCTestCase {
     func testDefaultExecutorRunsOnTheMainThreadFromABackgroundThread() {
         let primer = AppleScriptPrimer()
         let done = expectation(description: "primed")
-        var ranOnMain = false
+        nonisolated(unsafe) var ranOnMain = false   // Read after `done`.
         DispatchQueue.global().async {
             primer.ensurePrimed(onMain: AppleScriptPrimer.mainThreadExecutor, prime: { ranOnMain = Thread.isMainThread })
             done.fulfill()

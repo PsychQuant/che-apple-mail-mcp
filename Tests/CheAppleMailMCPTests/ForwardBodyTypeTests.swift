@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #674 — `forward_email` read its optional `body` leniently, so a body that was
@@ -43,7 +43,7 @@ final class ForwardBodyTypeTests: XCTestCase {
     /// the arguments when nil, so "missing" really is missing.
     private func run(body: Value?, flag: Value? = nil, accountName: String = "Work",
                      accountMapping: [String: String]? = nil) async throws -> Outcome {
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: { script in scripts.append(script); return "ok" },
                                                  refusal: { nil })
         var arguments: [String: Value] = [
@@ -85,16 +85,12 @@ final class ForwardBodyTypeTests: XCTestCase {
     }
 
     // spec-example: message-composition / forward_email body types
-    func testAStringThatParsesAsADataURL_isRefusedWithTheReason() async throws {
-        // The SDK decodes such a JSON string into `.data`; build the value the way
-        // the wire does, by decoding JSON.
+    func testAStringThatStartsAsADataURL_isAnOrdinaryBody() async throws {
+        // Built the way the wire does it, by decoding JSON: an SDK before 1.0 made binary data of such a string.
         let wire = try JSONDecoder().decode(Value.self, from: Data(#""data:text/plain;base64,SGVsbG8=""#.utf8))
-        guard case .data = wire else { return XCTFail("expected the SDK to decode a data: URL string as data, got \(wire)") }
+        XCTAssertEqual(wire, .string("data:text/plain;base64,SGVsbG8="))
         let outcome = try await run(body: wire)
-        let message = try XCTUnwrap(outcome.invalidParameter)
-        XCTAssertTrue(message.hasPrefix("'body' must be a string, got: data ("), message)
-        XCTAssertTrue(message.contains("parses as a data: URL is decoded as binary data"), message)
-        XCTAssertEqual(outcome.scripts, [])
+        XCTAssertNil(outcome.invalidParameter)
     }
 
     // spec-example: message-composition / forward_email body types

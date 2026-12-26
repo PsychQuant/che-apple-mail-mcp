@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #465 — task 3.5: tool definition and handler.

@@ -1,4 +1,4 @@
-import MCP
+import CheMCPKit
 
 let checkComposeLengthTool = Tool(
     name: "check_compose_length",

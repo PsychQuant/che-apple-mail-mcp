@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #574 — the `.mcpb` install had no way to set CHE_MAIL_EXPORT_ALLOWED_ROOTS.
@@ -141,7 +141,7 @@ final class ExportAllowedRootsConfigTests: XCTestCase {
         let dir = fm.temporaryDirectory.appendingPathComponent("che-mail-574-\(UUID().uuidString)")
         try fm.createDirectory(at: dir.appendingPathComponent("exports"), withIntermediateDirectories: true)
         try fm.createDirectory(at: dir.appendingPathComponent("${OTHER}"), withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: dir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let previous = fm.currentDirectoryPath
         XCTAssertTrue(fm.changeCurrentDirectoryPath(dir.path))
         defer { fm.changeCurrentDirectoryPath(previous) }

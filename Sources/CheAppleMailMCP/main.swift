@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 // #320 — ignore SIGPIPE process-wide, before any transport starts.
 //

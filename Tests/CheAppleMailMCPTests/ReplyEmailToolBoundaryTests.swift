@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #534 — `reply_email` driven through the MCP handler (`executeToolCall`), not
@@ -19,7 +19,7 @@ final class ReplyEmailToolBoundaryTests: XCTestCase {
     /// vanish while the reply is saved or sent — the same false success #534
     /// removes. Driven through `executeToolCall` with the real derivation.
     func testReplyEmailTool_withAttachments_refusedByName_noScript() async throws {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; return "Reply saved as draft (paste path)" },
             refusal: nil)
@@ -43,7 +43,7 @@ final class ReplyEmailToolBoundaryTests: XCTestCase {
     /// attachments reports reason 1 (Requirement: Composing tools accept a
     /// format parameter), not reason 9. This pins the order the spec states.
     func testReplyEmailTool_markdownWithAttachments_reportsFormatFirst() async throws {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; return "" },
             refusal: nil)

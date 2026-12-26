@@ -1,15 +1,15 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #467 — `get_mail_log_events` runs at most two `log show` children at once
 /// and stops a child when the client cancels the call.
 final class LogReadGateTests: XCTestCase {
 
-    private let now = Synthetic.base.addingTimeInterval(2606)
+    private static let now = Synthetic.base.addingTimeInterval(2606)
 
     /// Blocks inside `read` until released, so a test can hold a slot open.
-    private final class HoldingSource: LogEventSource {
+    private final class HoldingSource: LogEventSource, @unchecked Sendable {
         private let lock = NSLock()
         private var count = 0
         let proceed = DispatchSemaphore(value: 0)
@@ -23,7 +23,7 @@ final class LogReadGateTests: XCTestCase {
     }
 
     /// Delivers a line every 10 ms until the handler stops it.
-    private final class TickingSource: LogEventSource {
+    private final class TickingSource: LogEventSource, Sendable {
         func read(_ request: LogReadRequest, onLine: (Data) -> Bool) -> LogReadEnd {
             let giveUp = Date().addingTimeInterval(20)
             while Date() < giveUp {
@@ -34,10 +34,16 @@ final class LogReadGateTests: XCTestCase {
         }
     }
 
-    private func call(source: LogEventSource, gate: LogReadGate) async throws -> [String: Any] {
-        let text = try await MailLogTool.handle(arguments: [:], source: source, now: now,
+    /// The response of one call. `@unchecked`: nothing changes it.
+    private struct Response: @unchecked Sendable {
+        let fields: [String: Any]
+        subscript(key: String) -> Any? { fields[key] }
+    }
+
+    private static func call(source: LogEventSource, gate: LogReadGate) async throws -> Response {
+        let text = try await MailLogTool.handle(arguments: [:], source: source, now: Self.now,
                                                 timeZone: Synthetic.taipei, gate: gate)
-        return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any])
+        return Response(fields: try XCTUnwrap(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]))
     }
 
     private func waitUntil(_ condition: () -> Bool, seconds: TimeInterval = 5) async {
@@ -64,13 +70,13 @@ final class LogReadGateTests: XCTestCase {
     func testAThirdCallIsRefusedAtOnceAndStartsNoRead() async throws {
         let gate = LogReadGate(limit: 2)
         let source = HoldingSource()
-        let first = Task { try await self.call(source: source, gate: gate) }
-        let second = Task { try await self.call(source: source, gate: gate) }
+        let first = Task { try await Self.call(source: source, gate: gate) }
+        let second = Task { try await Self.call(source: source, gate: gate) }
         await waitUntil { source.reads == 2 }
         XCTAssertEqual(source.reads, 2)
 
         let t0 = Date()
-        let third = try await call(source: source, gate: gate)
+        let third = try await Self.call(source: source, gate: gate)
         XCTAssertLessThan(Date().timeIntervalSince(t0), 1, "refused, not queued")
         XCTAssertEqual(third["status"] as? String, "unavailable")
         XCTAssertEqual(third["reason"] as? String, "busy")
@@ -84,7 +90,7 @@ final class LogReadGateTests: XCTestCase {
         _ = try await first.value
         _ = try await second.value
         XCTAssertEqual(gate.active, 0)
-        let after = try await call(source: FakeLogSource(), gate: gate)
+        let after = try await Self.call(source: FakeLogSource(), gate: gate)
         XCTAssertEqual(after["status"] as? String, "no_events_in_window", "the slots came back")
     }
 
@@ -94,7 +100,7 @@ final class LogReadGateTests: XCTestCase {
                                   .stoppedByHandler, .cancelled]
         for end in ends {
             let gate = LogReadGate(limit: 1)
-            _ = try await call(source: FakeLogSource(end: end), gate: gate)
+            _ = try await Self.call(source: FakeLogSource(end: end), gate: gate)
             XCTAssertEqual(gate.active, 0, "\(end) kept the slot")
         }
     }
@@ -102,7 +108,7 @@ final class LogReadGateTests: XCTestCase {
     func testAnInvalidRequestTakesNoSlot() async {
         let gate = LogReadGate(limit: 1)
         do {
-            _ = try await MailLogTool.handle(arguments: ["limit": .int(0)], source: FakeLogSource(), now: now,
+            _ = try await MailLogTool.handle(arguments: ["limit": .int(0)], source: FakeLogSource(), now: Self.now,
                                              timeZone: Synthetic.taipei, gate: gate)
             XCTFail("expected an error")
         } catch {
@@ -115,7 +121,7 @@ final class LogReadGateTests: XCTestCase {
     func testCancellingTheTaskStopsTheReadAndFreesTheSlot() async throws {
         let gate = LogReadGate(limit: 1)
         let t0 = Date()
-        let task = Task { try await self.call(source: TickingSource(), gate: gate) }
+        let task = Task { try await Self.call(source: TickingSource(), gate: gate) }
         await waitUntil { gate.active == 1 }
         task.cancel()
         let response = try await task.value
@@ -139,7 +145,7 @@ final class LogReadGateTests: XCTestCase {
         // Cancel only asks; the slot must not free while the read still runs.
         let gate = LogReadGate(limit: 1)
         let source = HoldingSource()
-        let task = Task { try await self.call(source: source, gate: gate) }
+        let task = Task { try await Self.call(source: source, gate: gate) }
         await waitUntil { source.reads == 1 }
         task.cancel()
         try await Task.sleep(nanoseconds: 100_000_000)
@@ -152,9 +158,9 @@ final class LogReadGateTests: XCTestCase {
     func testACallAlreadyCancelledStartsNoRead() async throws {
         let gate = LogReadGate(limit: 1)
         let source = FakeLogSource(lines: [Synthetic.line(offset: 2300)])
-        let task = Task { () throws -> [String: Any] in
+        let task = Task { () throws -> Response in
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await self.call(source: source, gate: gate)
+            return try await Self.call(source: source, gate: gate)
         }
         let response = try await task.value
         XCTAssertEqual(response["reason"] as? String, "cancelled")

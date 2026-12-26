@@ -16,7 +16,7 @@ final class MailControllerComposeTests: XCTestCase {
         _ needle: String,
         between before: String,
         and after: String,
-        file: StaticString = #file,
+        file: StaticString = #filePath,
         line: UInt = #line
     ) {
         guard let needleR = script.range(of: needle) else {
@@ -562,7 +562,7 @@ final class MailControllerComposeTests: XCTestCase {
     private func assertAttachmentRejected(_ paths: [String],
                                           containing fragment: String,
                                           envAllowList: String? = nil,
-                                          file: StaticString = #file, line: UInt = #line) async {
+                                          file: StaticString = #filePath, line: UInt = #line) async {
         if let env = envAllowList {
             setenv("MAIL_MCP_ATTACHMENT_ROOTS", env, 1)
             addTeardownBlock { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
@@ -585,7 +585,7 @@ final class MailControllerComposeTests: XCTestCase {
 
     private func assertAttachmentAccepted(_ paths: [String],
                                           envAllowList: String? = nil,
-                                          file: StaticString = #file, line: UInt = #line) async {
+                                          file: StaticString = #filePath, line: UInt = #line) async {
         if let env = envAllowList {
             setenv("MAIL_MCP_ATTACHMENT_ROOTS", env, 1)
             addTeardownBlock { unsetenv("MAIL_MCP_ATTACHMENT_ROOTS") }
@@ -735,7 +735,7 @@ final class MailControllerComposeTests: XCTestCase {
     /// Every validation of a FIFO runs under a `FifoReaderProbe`, so a regression that opens it fails instead of
     /// hanging the run (a test without the probe blocked the whole suite in the mutation check).
     private func assertFifoRejectedWithoutOpening(_ fifo: String, path: String, containing fragment: String,
-                                                  file: StaticString = #file, line: UInt = #line) async {
+                                                  file: StaticString = #filePath, line: UInt = #line) async {
         let probe = FifoReaderProbe(path: fifo)
         probe.start()
         await assertAttachmentRejected([path], containing: fragment, file: file, line: line)
@@ -1062,7 +1062,7 @@ final class MailControllerComposeTests: XCTestCase {
     }
 
     private func assertDenied(_ paths: [String], roots: [String], containing fragment: String,
-                              file: StaticString = #file, line: UInt = #line) async {
+                              file: StaticString = #filePath, line: UInt = #line) async {
         do {
             try await MailController.shared.validateAttachmentPaths(paths, denyRoots: roots)
             XCTFail("expected rejection, paths=\(paths)", file: file, line: line)

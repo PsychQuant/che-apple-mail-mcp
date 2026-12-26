@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 /// #465 — the `get_mail_log_events` tool: definition and handler.
 ///
@@ -31,7 +31,8 @@ enum MailLogTool {
         let response: [String: Any] = await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 Thread.detachNewThread {
-                    let result: [String: Any]
+                    // `unsafe`: made here and handed over once; this thread does not use it again.
+                    nonisolated(unsafe) let result: [String: Any]
                     do {
                         defer { gate.release() }
                         result = service.run(query, cancellation: cancellation)

@@ -20,7 +20,7 @@ final class MailControllerSeamTests: XCTestCase {
     }
 
     func testComposeEmail_refused_runsNothing() async throws {
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in scripts += 1; return "Email sent successfully" },
             refusal: { .accessibilityNotGranted })
@@ -31,7 +31,7 @@ final class MailControllerSeamTests: XCTestCase {
     }
 
     func testCreateDraft_refused_runsNothing() async throws {
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in scripts += 1; return "Draft created successfully" },
             refusal: { .accessibilityNotGranted })
@@ -42,7 +42,7 @@ final class MailControllerSeamTests: XCTestCase {
     }
 
     func testReplyEmail_refused_runsNothing() async throws {
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in scripts += 1; return "Reply sent successfully" },
             refusal: { .accessibilityNotGranted })
@@ -54,7 +54,7 @@ final class MailControllerSeamTests: XCTestCase {
     }
 
     func testForwardEmail_withBody_refused_runsNothing() async throws {
-        var scripts = 0
+        nonisolated(unsafe) var scripts = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in scripts += 1; return "Email forwarded successfully" },
             refusal: { .accessibilityNotGranted })
@@ -85,7 +85,7 @@ final class MailControllerSeamTests: XCTestCase {
         // body-assigning one).
         enum Boom: Error, LocalizedError { case gui
             var errorDescription: String? { "window vanished mid-flight" } }
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(
             scriptRunner: { _ in calls += 1; throw Boom.gui },
             refusal: { nil })

@@ -78,10 +78,11 @@ final class RecipientReceiptMetadataFailureTests: XCTestCase {
     func testControllerClassifiesActualMetadataErrorAsUnavailableWithoutRetry() async throws {
         final class Calls: @unchecked Sendable { var receipts = 0 }
         let calls = Calls()
+        nonisolated(unsafe) let test = self   // This test waits for the call and does nothing else meanwhile.
         await MailController.shared.setTestSeams(scriptRunner: { source in
             if source.contains("#404 recipient receipt") {
                 calls.receipts += 1
-                return try self.execute(self.fixture(source, subjectError: 2))
+                return try test.execute(test.fixture(source, subjectError: 2))
             }
             if source.contains("mailto:") { return "Draft created successfully (mailto path)" }
             throw MailError.operationFailed("unexpected fixture script")

@@ -95,7 +95,7 @@ final class SpecialMailboxCorroborationTests: XCTestCase {
     }
 
     func testControllerUsesNativeProofAndSkipsEmptyRequests() async throws {
-        var calls = 0
+        nonisolated(unsafe) var calls = 0
         await MailController.shared.setTestSeams(scriptRunner: { source in
             calls += 1
             XCTAssertTrue(source.contains("candidateBox is roleProxy"))

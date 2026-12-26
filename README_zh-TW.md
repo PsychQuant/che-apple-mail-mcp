@@ -624,7 +624,7 @@ Mail 關著時完成。
 
 ## 技術細節
 
-- **框架**：[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) v0.10.0
+- **框架**：[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) 1.x（經由 [che-mcp-kit-swift](https://github.com/PsychQuant/che-mcp-kit-swift)）
 - **自動化**：透過 `NSAppleScript` 執行 AppleScript
 - **傳輸**：stdio
 - **平台**：macOS 26.0+（Tahoe 及更新版本）；macOS 13–15 停在 v4.x

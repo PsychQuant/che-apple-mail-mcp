@@ -64,7 +64,8 @@ struct MailLogTime {
     private static let logShape = try! NSRegularExpression(
         pattern: #"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})(?:\.(\d+))?([+-]\d{4})$"#)
 
-    private static let wholeSecondsISO: ISO8601DateFormatter = {
+    // `unsafe`: configured once here, and safe to read from several threads after that.
+    nonisolated(unsafe) private static let wholeSecondsISO: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter(); f.formatOptions = [.withInternetDateTime]; return f
     }()
     private static let wholeSecondsLog: DateFormatter = {

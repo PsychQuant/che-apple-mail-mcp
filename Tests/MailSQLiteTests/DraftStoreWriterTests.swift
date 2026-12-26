@@ -7,8 +7,9 @@ import SQLite3
 /// live file is only read). Skipped when the store cannot be opened.
 final class DraftStoreWriterTests: XCTestCase {
 
-    private static var copyPath: String?
-    private static var copyDir: URL?
+    // `unsafe`: XCTest runs the tests of a class one at a time.
+    nonisolated(unsafe) private static var copyPath: String?
+    nonisolated(unsafe) private static var copyDir: URL?
 
     override class func tearDown() {
         if let dir = copyDir { try? FileManager.default.removeItem(at: dir) }

@@ -25,14 +25,10 @@ final class DerivedAddressingThreadingTests: XCTestCase {
                 return ""
             },
             refusal: { nil })
-        defer {
-            let sem = DispatchSemaphore(value: 0)
-            Task { await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil); sem.signal() }
-            sem.wait()
-        }
         _ = try? await MailController.shared.getEmail(
             id: "149482", mailbox: mailbox, accountName: accountName,
             accountId: accountId, format: "text")
+        await MailController.shared.setTestSeams(scriptRunner: nil, refusal: nil)
         return box.script
     }
 

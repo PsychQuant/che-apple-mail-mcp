@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 @testable import MailSQLite
 
@@ -351,7 +351,7 @@ final class AccountIdentityTests: XCTestCase {
 
     func testActualControllerSnapshotMethodParsesOneScriptResult() async throws {
         let raw = #"{"version":1,"count":1,"accounts":[{"id":"EWS-A","addresses":["owner@exchange.example","alias@exchange.example"],"available":true}]}"#
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: { scripts.append($0); return raw }, refusal: { nil })
         do {
             let snapshot = try await MailController.shared.configuredAccountIdentities()
