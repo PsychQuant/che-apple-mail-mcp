@@ -196,6 +196,8 @@ code:
 
 A user-provided role map SHALL be scoped by account UUID and matched by exact path components to one indexed mailbox. The server SHALL mark configured role results and keep them separate from proof obtained through Mail. It SHALL NOT use these results to authorize changes or infer roles from names. Local draft listing SHALL require a verified drafts mapping.
 
+A configured drafts path says which mailbox to read, not what each message in it is: the mailbox can hold other mail. The local draft listing SHALL return every undeleted message of the configured mailbox, and each row SHALL carry `is_draft` as true, false or null (unknown), the value `list_emails` gives for the same message. A row SHALL NOT be left out because its status is false or unknown: a draft synced from a server or another device can carry no evidence of being a draft, and its status reads false when the mailbox name is not one the server knows as a drafts folder. The tool description SHALL say that the configured result is the content of the mailbox and not a list of verified drafts.
+
 #### Scenario: Local drafts with explicit roles
 
 - **WHEN** only one mailbox of the specified account matches the configured drafts components
@@ -208,83 +210,28 @@ A user-provided role map SHALL be scoped by account UUID and matched by exact pa
 - **WHEN** a draft listing is requested in never
 - **THEN** its only result identifies row `10` with subject `Re: first` and source `configured`
 
+#### Scenario: Configured drafts mailbox holds other mail
+
+- **WHEN** the configured drafts mailbox holds drafts, ordinary messages and messages whose draft status is unknown
+- **THEN** every undeleted one of them is returned with source `configured`, and its `is_draft` tells which it is
+
+##### Example: Configured drafts mailbox with other mail
+
+| message in the configured mailbox | listed | `is_draft` |
+| --------------------------------- | ------ | ---------- |
+| Mail's draft type | yes | `true` |
+| type 0, no draft evidence, the mailbox is named `All Mail` | yes | `false` |
+| type 0, no draft evidence, the mailbox is named as a drafts folder | yes | `null` |
+| no type value | yes | `null` |
+| deleted | no | not applicable |
+
 
 <!-- @trace
-source: extend-path0-and-verified-imap
-updated: 2026-12-14
+source: idd-786-configured-draft-status
+updated: 2026-12-27
 code:
-  - Sources/MailSQLite/FDACheckReport.swift
-  - Tests/CheAppleMailMCPTests/Fixtures/imap_mutations.py
-  - Tests/CheAppleMailMCPTests/LocalMailReaderTests.swift
-  - plugin/rules/compose-signature.md
-  - Tests/CheAppleMailMCPTests/SmartMailboxToolsTests.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftBody.swift
-  - plugin/CLAUDE.md
-  - Sources/MailSQLite/SmartMailboxModel.swift
-  - Sources/CheAppleMailMCP/MailAccessPolicy.swift
-  - Sources/MailSQLite/LocalMailFile.swift
-  - Tests/CheAppleMailMCPTests/ExportHandlerTests.swift
-  - Sources/MailSQLite/SmartMailboxQuery.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftAttachment.swift
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMIMEDraftTool.swift
-  - plugin/CHANGELOG.md
-  - Sources/CheAppleMailMCP/DirectTransport/SwiftMailSession.swift
-  - Tests/CheAppleMailMCPTests/AccountIdentityTests.swift
-  - mcpb/PRIVACY.md
-  - Tests/CheAppleMailMCPTests/Path0PilotTests.swift
-  - Sources/CheAppleMailMCP/main.swift
-  - Tests/MailSQLiteTests/SmartMailboxStoreTests.swift
-  - Tests/CheAppleMailMCPTests/LocalAccountListingTests.swift
-  - Tests/CheAppleMailMCPTests/SpecialMailboxesScriptBuilderTests.swift
-  - docs/path0-write-evidence.md
-  - Sources/MailSQLite/IndexReaderProvider.swift
-  - plugin/rules/compose-wrapper-free.md
-  - Tests/CheAppleMailMCPTests/StalenessWiringGuardTests.swift
-  - Sources/MailSQLite/SmartMailboxStore.swift
-  - Tests/CheAppleMailMCPTests/IMAPMIMEDraftTests.swift
-  - Tests/MailSQLiteTests/EnvelopeIndexConcurrencyTests.swift
-  - Experiments/Path0Flags/verify.py
-  - Sources/CheAppleMailMCP/LocalMailReaders.swift
-  - Sources/CheAppleMailMCP/AccountIdentityCache.swift
   - Sources/MailSQLite/SmartMailboxIndex.swift
-  - Sources/CheAppleMailMCP/LocalAddressParser.swift
-  - Tests/CheAppleMailMCPTests/StalenessCheckTests.swift
-  - PRIVACY.md
-  - Sources/CheAppleMailMCP/DirectTransport/IMAPMutationTool.swift
-  - Sources/CheAppleMailMCP/DirectTransport/AppendDraftTool.swift
-  - Tests/CheAppleMailMCPTests/ComposeRefusalTests.swift
-  - Tests/CheAppleMailMCPTests/ExportAllowedRootsConfigTests.swift
-  - Tests/CheAppleMailMCPTests/ServerSchemaTests.swift
-  - Tests/CheAppleMailMCPTests/LocalMailboxRoleTests.swift
-  - server.json
-  - Tests/CheAppleMailMCPTests/StdioShutdownTests.swift
-  - Tests/CheAppleMailMCPTests/ToolAccessTests.swift
-  - Tests/MailSQLiteTests/EnvelopeIndexReaderTests.swift
-  - Sources/CheAppleMailMCP/DirectTransport/VerifiedIMAP.swift
-  - Sources/CheAppleMailMCP/Server.swift
-  - Sources/CheAppleMailMCP/SmartMailboxJSON.swift
-  - Tests/CheAppleMailMCPTests/LocalReadPolicyTests.swift
-  - Tests/CheAppleMailMCPTests/NoBodyInjectionGuardTests.swift
-  - Tests/CheAppleMailMCPTests/VerifiedIMAPTests.swift
-  - Tests/MailSQLiteTests/FDACheckReportTests.swift
-  - Tests/MailSQLiteTests/IndexReaderProviderTests.swift
-  - Sources/MailSQLite/LocalIMAPIdentity.swift
-  - Tests/MailSQLiteTests/SmartMailboxCriterionTests.swift
-  - Tests/MailSQLiteTests/SmartMailboxQueryTests.swift
-  - Tests/CheAppleMailMCPTests/VerifiedIMAPWireTests.swift
-  - mcpb/manifest.json
-  - CHANGELOG.md
-  - README.md
-  - README_zh-TW.md
   - Sources/CheAppleMailMCP/LocalMailboxRoles.swift
-  - Sources/CheAppleMailMCP/AppleScript/MailController.swift
-  - Sources/CheAppleMailMCP/ToolAccess.swift
-  - Tests/CheAppleMailMCPTests/ComposeDisclosureGuardTests.swift
-  - Tests/CheAppleMailMCPTests/DirectDraftMessageTests.swift
-  - Tests/CheAppleMailMCPTests/MailAccessPolicyTests.swift
-  - Tests/MailSQLiteTests/LocalIMAPIdentityTests.swift
-  - Sources/CheAppleMailMCP/SmartMailboxTools.swift
-  - Sources/MailSQLite/EnvelopeIndexReader.swift
 -->
 
 ---

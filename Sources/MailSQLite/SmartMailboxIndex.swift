@@ -54,10 +54,15 @@ extension EnvelopeIndexReader {
 
     /// The caller has resolved the configured path to one row. Scope this
     /// query to that row only and pair the id and subject in the same SELECT.
-    public func configuredDrafts(in mailbox: IndexedMailbox) throws -> [(id: String, subject: String)] {
+    ///
+    /// These are all undeleted messages of the mailbox, each with the draft status every other
+    /// listing gives (nil: unknown). No row is dropped for its status (#786): a draft synced
+    /// from a server or another device can carry no draft evidence, and reads `false` when the
+    /// folder's name is not in `draftsFolderNames`, so a filter would lose drafts.
+    public func configuredDrafts(in mailbox: IndexedMailbox) throws -> [(id: String, subject: String, isDraft: Bool?)] {
         guard let db else { throw MailSQLiteError.queryFailed("Database not open") }
         let sql = """
-            SELECT m.ROWID, COALESCE(m.subject_prefix, '') || COALESCE(s.subject, '')
+            SELECT m.ROWID, COALESCE(m.subject_prefix, '') || COALESCE(s.subject, ''), \(draftStatusSQL)
             FROM messages m LEFT JOIN subjects s ON s.ROWID = m.subject
             WHERE m.mailbox = ? AND m.deleted = 0 ORDER BY m.date_received DESC, m.ROWID DESC
             """
@@ -69,9 +74,9 @@ extension EnvelopeIndexReader {
         guard sqlite3_bind_int64(stmt, 1, Int64(mailbox.rowID)) == SQLITE_OK else {
             throw MailSQLiteError.queryFailed("Cannot bind configured drafts mailbox")
         }
-        var rows: [(String, String)] = []
+        var rows: [(id: String, subject: String, isDraft: Bool?)] = []
         try forEachRow(stmt, "Configured drafts") {
-            rows.append((String(sqlite3_column_int64(stmt, 0)), columnText(stmt, 1)))
+            rows.append((String(sqlite3_column_int64(stmt, 0)), columnText(stmt, 1), Self.draftFlag(stmt, column: 2)))
         }
         return rows
     }

@@ -515,7 +515,7 @@ claude
 }
 ```
 
-角色設定只供讀取，回傳資料會標記 `source: "configured"`。查詢智慧型信箱時必須核實每個相關帳號需要排除的信箱。垃圾郵件一律排除，寄件備份與垃圾桶依定義決定。無法確認時回報 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`，不支援的條件回報 `SMART_MAILBOX_NOT_EVALUABLE`。先用 `list_smart_mailboxes` 取得 `id`，再傳給 `list_smart_mailbox_messages`，`limit` 預設 50，範圍 1 到 500。
+角色設定只供讀取，回傳資料會標記 `source: "configured"`。`list_drafts` 此時列出該信箱所有未刪除的信，並不是已核實的草稿清單：每一列另帶 `is_draft`（`true`、`false`，無法確認時為 `null`，與 `list_emails` 相同）。不會因為這個值而省略任何一列，因為從伺服器或其他裝置同步下來的草稿可能是 `null`，在伺服器不認得名稱的草稿匣裡也可能是 `false`。查詢智慧型信箱時必須核實每個相關帳號需要排除的信箱。垃圾郵件一律排除，寄件備份與垃圾桶依定義決定。無法確認時回報 `SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`，不支援的條件回報 `SMART_MAILBOX_NOT_EVALUABLE`。先用 `list_smart_mailboxes` 取得 `id`，再傳給 `list_smart_mailbox_messages`，`limit` 預設 50，範圍 1 到 500。
 
 ### 直接修改伺服器上的郵件
 

@@ -103,7 +103,9 @@ struct LocalMailboxRoles {
         try read("list_drafts", accountId: accountId, needsDrafts: true) { reader, _, roles in
             guard let drafts = roles["drafts"] else { throw Self.invalid }
             return try reader.configuredDrafts(in: drafts).map {
-                ["id": $0.id, "subject": $0.subject, "source": "configured"]
+                // The configured path says where to look, not what each message is (#786).
+                ["id": $0.id, "subject": $0.subject, "is_draft": $0.isDraft.map { $0 as Any } ?? NSNull(),
+                 "source": "configured"]
             }
         }
     }
