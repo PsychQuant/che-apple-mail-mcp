@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-26
+
 ### Changed
 
 - The server uses swift-sdk 1.x, through `che-mcp-kit-swift`, and the Swift 6
