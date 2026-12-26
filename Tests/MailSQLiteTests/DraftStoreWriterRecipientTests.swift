@@ -268,11 +268,38 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
 
     // MARK: - #831: the read-back checks value types, the final state and the joined rows
 
+    /// `placed` is the path the placement hook saw; these failures all come after placement, so nil
+    /// means that the test did not reach the point it is about (#836).
     private func assertNothingOfTheDraftRemains(_ placed: String?, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertEqual(rows("SELECT count(*) FROM messages WHERE ROWID > 19999"), [["0"]], file: file, line: line)
         XCTAssertEqual(rows("SELECT count(*) FROM recipients"), [["0"]], file: file, line: line)
-        if let placed { XCTAssertFalse(FileManager.default.fileExists(atPath: placed), file: file, line: line) }
+        XCTAssertEqual(rows("SELECT value FROM properties WHERE key = 'WriteTransactionGeneration'"), [["1"]],
+                       "the generation the write counted up is back", file: file, line: line)
+        guard let placed else { return XCTFail("the file was never placed", file: file, line: line) }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: placed), file: file, line: line)
     }
+
+    /// Writes `recipients` to a store changed by `change`, and expects the read-back to refuse the
+    /// result and to leave nothing of the draft, its address rows included.
+    private func assertTheReadBackRefuses(_ recipients: [DraftStoreWriter.Recipient], afterStoreChange change: String,
+                                          file: StaticString = #filePath, line: UInt = #line) throws {
+        try exec(change)
+        let addresses = "SELECT ROWID, address, comment FROM addresses ORDER BY ROWID"
+        let addressesBefore = rows(addresses)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed: String?
+        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
+        XCTAssertThrowsError(try writer.insert(draft(recipients), emlx: Data("x".utf8)), file: file, line: line) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"),
+                           file: file, line: line)
+        }
+        assertNothingOfTheDraftRemains(placed, file: file, line: line)
+        XCTAssertFalse(addressesBefore.isEmpty, file: file, line: line)
+        XCTAssertEqual(rows(addresses), addressesBefore, "the address rows are as before the write", file: file, line: line)
+    }
+
+    private let ann = DraftStoreWriter.Recipient(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to)
+    private let bobCc = DraftStoreWriter.Recipient(address: "bob@example.invalid", displayName: "", kind: .cc)
 
     // spec-example: message-composition / a NULL type on the first To row fails the write
     func testANullTypeOnTheFirstToRowFailsTheWrite() throws {
@@ -312,20 +339,101 @@ final class DraftStoreWriterRecipientTests: XCTestCase {
 
     // spec-example: message-composition / a rewritten address row fails the write
     func testARewrittenAddressRowFailsTheWrite() throws {
-        try exec("""
+        try assertTheReadBackRefuses([ann], afterStoreChange: """
             CREATE TRIGGER rename_address AFTER INSERT ON recipients
             BEGIN UPDATE addresses SET comment = 'Someone Else' WHERE ROWID = NEW.address; END;
             """)
+    }
+
+    // MARK: - #836: one test for each comparison of the read-back
+
+    /// Without a declared column type SQLite keeps a REAL as it is, and `0.0 = 0` holds: only the type
+    /// checks tell such a value from the integer Mail stores.
+    private static let recipientsWithoutColumnTypes = """
+        DROP TABLE recipients;
+        CREATE TABLE recipients (ROWID INTEGER PRIMARY KEY, message INTEGER NOT NULL, address INTEGER NOT NULL,
+            type, position, UNIQUE(message, type, position) ON CONFLICT ABORT);
+        """
+
+    private static func afterRecipientInsert(_ statement: String) -> String {
+        "CREATE TRIGGER changed AFTER INSERT ON recipients BEGIN \(statement); END;"
+    }
+
+    func testATypeThatIsNoIntegerFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange: Self.recipientsWithoutColumnTypes
+            + Self.afterRecipientInsert("UPDATE recipients SET type = 0.0 WHERE ROWID = NEW.ROWID"))
+    }
+
+    func testAPositionThatIsNoIntegerFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange: Self.recipientsWithoutColumnTypes
+            + Self.afterRecipientInsert("UPDATE recipients SET position = 0.0 WHERE ROWID = NEW.ROWID"))
+    }
+
+    func testANullPositionFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange:
+            Self.afterRecipientInsert("UPDATE recipients SET position = NULL WHERE ROWID = NEW.ROWID"))
+    }
+
+    func testAnotherTypeFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange:
+            Self.afterRecipientInsert("UPDATE recipients SET type = 1 WHERE ROWID = NEW.ROWID"))
+    }
+
+    func testAnotherPositionFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange:
+            Self.afterRecipientInsert("UPDATE recipients SET position = 5 WHERE ROWID = NEW.ROWID"))
+    }
+
+    func testAnExtraRecipientRowFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange: """
+            CREATE TRIGGER extra AFTER INSERT ON recipients WHEN NEW.type = 0
+            BEGIN INSERT INTO recipients(message, address, type, position) VALUES (NEW.message, 1, 1, 9); END;
+            """)
+    }
+
+    func testARewrittenAddressFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange:
+            Self.afterRecipientInsert("UPDATE addresses SET address = 'someone@example.invalid' WHERE ROWID = NEW.address"))
+    }
+
+    /// The name is compared byte for byte even where the store's own column ignores case.
+    func testANameRewrittenOnlyInCaseFailsTheWriteUnderANocaseColumn() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange: """
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
+                address TEXT COLLATE NOCASE NOT NULL, comment TEXT COLLATE NOCASE NOT NULL,
+                UNIQUE(address, comment) ON CONFLICT ABORT);
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, 'me@example.invalid', 'Fixture Sender');
+            """ + Self.afterRecipientInsert("UPDATE addresses SET comment = 'ANN LEE' WHERE ROWID = NEW.address"))
+    }
+
+    /// Two rows with the same address and name need a store without Mail's unique key. The recipient
+    /// must point at the row the write looked up, not only at one that reads the same.
+    func testARecipientPointingAtAnotherRowOfTheSamePairFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann], afterStoreChange: """
+            DROP TABLE addresses;
+            CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, address TEXT NOT NULL, comment TEXT NOT NULL);
+            INSERT INTO addresses (ROWID, address, comment) VALUES (1, 'me@example.invalid', 'Fixture Sender'),
+                (7, 'ann@example.invalid', 'Ann Lee'), (8, 'ann@example.invalid', 'Ann Lee');
+            """ + Self.afterRecipientInsert("UPDATE recipients SET address = 15 - NEW.address WHERE ROWID = NEW.ROWID"))
+    }
+
+    /// The `properties` update is the last write of the transaction; a read-back that runs anywhere
+    /// before it misses this.
+    func testARecipientRemovedByTheLastWriteFailsTheWrite() throws {
+        try assertTheReadBackRefuses([ann, bobCc], afterStoreChange: """
+            CREATE TRIGGER drop_cc AFTER UPDATE ON properties WHEN NEW.key = 'WriteTransactionGeneration'
+            BEGIN DELETE FROM recipients WHERE type = 1; END;
+            """)
+    }
+
+    /// Only this draft's rows are read: an earlier draft to the same people does not count.
+    func testAnEarlierDraftToTheSameRecipientsDoesNotDisturbTheReadBack() throws {
         let writer = try DraftStoreWriter(databasePath: databasePath)
-        var placed: String?
-        writer.placementHook = { step in if case .filePlaced(let path) = step { placed = path } }
-        XCTAssertThrowsError(try writer.insert(draft([
-            .init(address: "ann@example.invalid", displayName: "Ann Lee", kind: .to),
-        ]), emlx: Data("x".utf8))) {
-            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("recipient rows differ from the expected rows"))
-        }
-        assertNothingOfTheDraftRemains(placed)
-        XCTAssertEqual(rows("SELECT count(*) FROM addresses WHERE comment = 'Someone Else'"), [["0"]])
+        let first = try writer.insert(draft([ann, bobCc]), emlx: Data("x".utf8))
+        let second = try writer.insert(draft([ann, bobCc]), emlx: Data("x".utf8))
+        XCTAssertEqual(recipientRows(second.messageRowId), recipientRows(first.messageRowId))
+        XCTAssertEqual(recipientRows(second.messageRowId).count, 2)
     }
 
     // spec-example: message-composition / Cc passed first still gets the later position

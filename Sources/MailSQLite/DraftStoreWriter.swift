@@ -273,12 +273,16 @@ public final class DraftStoreWriter {
 
     // MARK: - Write
 
-    /// Reads the draft's recipient rows back as the last statement before `COMMIT` (#476, #831): a
+    /// Reads the draft's recipient rows back after the last write, as the last step before `COMMIT`:
+    /// one count, then one query per recipient (#476, #831, #836). It is needed because a
     /// trigger can skip an insert without an error (RAISE(IGNORE)), set a value to NULL, remove a row
     /// in a later write of the transaction, or rewrite the address row a recipient points at, and the
     /// MIME would then name a recipient the store does not. Each expected row must be matched by
     /// exactly one stored row with integer `type` and `position`, the expected address row, and that
     /// row's address (under the column's collation) and name (byte for byte); the counts must agree.
+    ///
+    /// Known limit: under Mail's `NOCASE` address column, an address row rewritten only in letter case
+    /// passes. Seeing that would need the spelling the row had when it was looked up (#836).
     private func verifyRecipients(message mid: Int64,
                                   expected: [(id: Int64, type: Int64, address: String, name: String)]) throws {
         let differ = WriteError.sql("recipient rows differ from the expected rows")
@@ -432,7 +436,7 @@ public final class DraftStoreWriter {
                 try verifyReferences(message: mid, expected: d.references)
                 try verifyReplyRow(message: mid, conversation: cid, messageIdHash: d.messageIdHash, prefix: prefix, subject: subject)
             }
-            try verifyRecipients(message: mid, expected: recipientIds)   // the last statement before COMMIT (#476)
+            try verifyRecipients(message: mid, expected: recipientIds)   // after every write, right before COMMIT (#476, #831)
             try exec("COMMIT")
             return Inserted(messageRowId: mid, conversationId: cid, globalDataRowId: gid, actionRowId: aid,
                             messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created,
