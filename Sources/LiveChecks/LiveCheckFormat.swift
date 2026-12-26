@@ -321,7 +321,10 @@ public enum LiveCheckFormat {
             }
             // When the row's result cannot be placed but repeated `result` copies exist, `issue` is required when no copy
             // is `passed` and the run cells when no copy is `not run` or `unknown`, each on its own (#816 verify r3, r4).
-            let resultCopies = repeated.filter { $0.name == "result" && $0.column <= cells.count }.map { cells[$0.column - 1] }
+            // A misquoted copy counts here too, so it can keep a cell from being required; misquoted copies alone
+            // require nothing (#838).
+            let resultCopies = repeated.contains { $0.name == "result" && $0.column <= cells.count }
+                ? zip(header, cells).filter { ExactKey($0.0) == ExactKey("result") }.map(\.1) : []
             let known = byName.has("result")
             let result = byName.value("result")
             let issueRequired = known ? result != "passed"

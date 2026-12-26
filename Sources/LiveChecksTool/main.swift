@@ -84,6 +84,9 @@ func lockDocs() {
 }
 
 func record(_ arguments: [String]) {
+    // When nobody reads standard output any more, a write to it fails instead of ending the process between the record
+    // and the page (#838). Only here: open-issues starts gh, which would inherit an ignored signal.
+    signal(SIGPIPE, SIG_IGN)
     lockDocs()
     switch LiveCheckRecorder.record(readRecord(), arguments: arguments) {
     case .refused(let problems):
@@ -96,9 +99,12 @@ func record(_ arguments: [String]) {
         }
         // Printed as soon as the record is saved, so it is not lost when the page write fails (#816 verify r5).
         print("wrote \(MailLiveChecks.recordPath)")
-        print("tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
-              + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", ")))
-        fflush(stdout)   // reaches the caller before the page write, also when stdout is a pipe or a file (#816)
+        let list = "tools whose every subject has a passed latest row (LiveCheckCaveat.toolsWithPassedLiveResult must equal "
+            + "this list; the guard test checks it): " + (passedTools.isEmpty ? "(none)" : passedTools.joined(separator: ", "))
+        print(list)
+        // Flushed, so it reaches the caller before the page write, also when stdout is a pipe or a file (#816). When
+        // stdout cannot be written, the list goes to stderr (#838).
+        if fflush(stdout) != 0 || ferror(stdout) != 0 { fputs(list + "\n", stderr) }
         do {
             try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath, atomically: true, encoding: .utf8)
         } catch {

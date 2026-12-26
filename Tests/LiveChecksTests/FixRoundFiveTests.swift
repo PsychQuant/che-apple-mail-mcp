@@ -26,15 +26,8 @@ final class FixRoundFiveTests: XCTestCase {
             text, arguments: FixRoundOneTests.arguments(["tool": "list_mailboxes"])) else { return XCTFail("refused") }
         XCTAssertTrue(new.components(separatedBy: "\n").contains { $0.hasPrefix("list_mailboxes,default,none,") })
         XCTAssertEqual(passed, ["list_mailboxes"])
-        // LiveChecksTool prints the list right after the record is saved, before it writes the page.
-        let main = try! String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/LiveChecksTool/main.swift"),
-            encoding: .utf8)
-        let body = String(main[try! XCTUnwrap(main.range(of: "func record(_ arguments: [String])")).lowerBound...])
-        let saved = try! XCTUnwrap(body.range(of: "try text.write(toFile: MailLiveChecks.recordPath"))
-        let printed = try! XCTUnwrap(body.range(of: "print(\"tools whose every subject has a passed latest row"))
-        let page = try! XCTUnwrap(body.range(of: "try LiveCheckPage.render(text).write(toFile: MailLiveChecks.pagePath"))
-        XCTAssertTrue(saved.lowerBound < printed.lowerBound && printed.lowerBound < page.lowerBound)
+        // That LiveChecksTool prints the list before it writes the page is checked on the running tool:
+        // VerifyFollowUpTests.testThePassedListReachesTheCallerBeforeThePageIsWritten (#838).
     }
 
     func testThePageIntroCoversChecksWithoutMailOrAccount() {
