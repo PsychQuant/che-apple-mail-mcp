@@ -19,6 +19,8 @@ struct DownloadTests {
             #expect(arguments.contains("--max-time") && arguments.contains("--proto-redir") && seconds <= 12)
             guard case .http(let status, let body, let exit) = answers.removeFirst() else { throw .timedOut }
             let file = arguments[arguments.firstIndex(of: "--output")! + 1]
+            let folder = URL(fileURLWithPath: file).deletingLastPathComponent().path
+            #expect((try? FileManager.default.attributesOfItem(atPath: folder))?[.posixPermissions] as? Int == 0o700)
             #expect(throws: Never.self) { try Data(body).write(to: URL(fileURLWithPath: file)) }
             return Command.Result(status: exit, output: Array("\(status)".utf8))
         }
@@ -54,13 +56,17 @@ struct DownloadTests {
 
     @Test func `No request after the deadline, and none with an older curl`() {
         guard case (.failure(.uncertain), 1) = download([.http(200, manifest())], deadline: .zero) else { Issue.record("asked"); return }
-        for version in ["curl 8.3.0 x", "curl 7.88.1 x", "unknown", ""] {
+        for version in ["curl 8.4.0-DEV (x)", "curl 8.12.1 x", "curl 10.0.0"] {
+            #expect(download([.http(200, manifest())], version: version).0 == .success(manifest()), "\(version)")
+        }
+        for version in ["curl 8.3.0 x", "curl 7.88.1 x", "curl 8.4 x", "curl 8.4.0x", "unknown", ""] {
             guard case (.failure(.uncertain), 1) = download([.http(200, manifest())], version: version) else { Issue.record("asked"); continue }
         }
     }
 
     /// The real curl against a server that never states a length: it must stop at the limit.
-    @Test func `curl stops a response of unknown length`() throws {
+    @Test(.enabled(if: (try? Download().requireCurl()) != nil, "needs curl 8.4.0 or later"))
+    func `curl stops a response of unknown length`() throws {
         let server = try EndlessServer()
         let largest = Mutex(0)
         var download = Download()
@@ -112,7 +118,7 @@ private struct EndlessServer {
             setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &ignore, socklen_t(MemoryLayout<Int32>.size))
             let flags: Int32 = 0
             #else
-            let flags = Int32(MSG_NOSIGNAL.rawValue)
+            let flags = Int32(MSG_NOSIGNAL)
             #endif
             for text in ["HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"] + Array(repeating: chunk, count: 256) {
                 if text.withCString({ send(client, $0, text.utf8.count, flags) }) < 0 { break }

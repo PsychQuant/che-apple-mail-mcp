@@ -117,7 +117,9 @@ struct InstallCommandTests {
         "claude `cat flags` plugin install removed@external", "`claude --scope` local plugin install x@y",
         "claude [--scope user] plugin install x@y", "claude plugin [-s user] install x@y",
         "<code>claude&nbsp;plugin&nbsp;install&nbsp;x@y</code>", "claude&#32;plugin&#x20;install x@y", "&quotclaude plugin install x@y",
-        "claude `echo \"it's\"` plugin install x@y", "claude -p 'do it `now' plugin -p 'do` it now' install removed@external"
+        "claude&#xFFFF; plugin install x@y", "claude&#1;&#xFDD0; plugin install x@y", "claude &ltx plugin install x@y",
+        "claude `echo \"it's\"` plugin install x@y", "claude -p 'do it `now' plugin -p 'do` it now' install removed@external",
+        "`claude -p \"do` it now\" plugin install x@y"
     ])
     func `A command whose spans, quotes or spaces are written apart`(_ line: String) {
         #expect(isInvalid(outcome("\(sampleReadme)\n\(line)\n")))
@@ -146,7 +148,8 @@ struct InstallCommandTests {
         "The `claude --help` output's plugin section shows how to install extensions in your team's workspace.",
         "Use ``claude `x` `` first; a plugin you install later is found too.",
         "`claude --help` lists the plugin commands, and the page on them says how to install one.",
-        "`claude plugin list` shows it; you need not install it again.", "Claude's `plugin` folder isn't where you install it."
+        "`claude plugin list` shows it; you need not install it again.", "Claude's `plugin` folder isn't where you install it.",
+        "claude &ltimes; plugin install x@y", "claude&rarr;plugin install x@y"
     ])
     func `Prose`(_ text: String) {
         #expect(outcome("\(sampleReadme)\n\(text)\n") == Self.passes)
@@ -180,7 +183,7 @@ struct InstallCommandTests {
     /// A long line must not hold the check: the time may only grow with the length.
     @Test(arguments: [
         ("claude -a ", 6_000), ("claude plugin ", 4_600), ("<", 60_000), ("(", 60_000), ("1", 60_000), ("' ", 30_000), ("`", 60_000),
-        ("` `` ", 12_000), ("`claude -p` ", 5_000), ("`claude 'a b'` plugin ", 2_500), ("{a", 30_000), ("&", 60_000), ("/", 60_000)
+        ("` `` ", 12_000), ("`claude -p` ", 5_000), ("`claude 'a b'` plugin ", 2_500), ("{a", 30_000), ("\\\"", 30_000), ("&lt", 20_000), ("&", 60_000), ("/", 60_000)
     ])
     func `The scan is linear`(_ piece: String, _ count: Int) {
         let clock = ContinuousClock()

@@ -5,7 +5,7 @@ import ReleaseTools
 struct Marketplace {
     let repository: String
     let name: String
-    private let plugins: [String]
+    private let entries: [String: Int]
     private let hasUnreadableEntries: Bool
 
     init(_ manifest: [UInt8], of repository: String) throws(Refusal) {
@@ -15,13 +15,14 @@ struct Marketplace {
             throw .uncertain("\(repository): unsupported marketplace name/schema")
         }
         let collections = json.values("plugins")
-        guard collections.count == 1, case .array(let entries) = collections[0] else {
+        guard collections.count == 1, case .array(let plugins) = collections[0] else {
             throw .uncertain("\(repository): unsupported plugins collection")
         }
         self.repository = repository
         self.name = name
-        plugins = entries.compactMap(Self.name)
-        hasUnreadableEntries = plugins.count < entries.count
+        let names = plugins.compactMap(Self.name)
+        entries = names.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+        hasUnreadableEntries = names.count < plugins.count
     }
 
     private static func name(_ json: JSON) -> String? {
@@ -31,7 +32,7 @@ struct Marketplace {
     }
 
     func confirm(_ plugin: String, line: Int) throws(Refusal) {
-        switch plugins.count(where: { sameBytes($0, plugin) }) {
+        switch entries[plugin, default: 0] {
         case 1: return
         case 0 where hasUnreadableEntries:
             throw .uncertain("\(repository): target \(plugin) not confirmed; some entry names are unreadable")

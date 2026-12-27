@@ -45,10 +45,16 @@ func changelog(at path: String?) -> (path: String, log: Changelog) {
 
 /// Never runs a command of the README, and says so.
 func checkInstall(_ options: [String]) -> Never {
-    var given: [String: String] = [:]
-    for index in stride(from: 0, to: options.count, by: 2) {
-        guard ["--readme", "--checkout-repo", "--checkout-manifest"].contains(options[index]), index + 1 < options.count,
-              given.updateValue(options[index + 1], forKey: options[index]) == nil else { fail(usage, code: 2) }
+    if options == ["--help"] || options == ["-h"] {
+        print(usage)
+        exit(0)
+    }
+    var given: [String: String] = [:], rest = options[...]
+    while let option = rest.popFirst() {
+        let parts = option.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        guard ["--readme", "--checkout-repo", "--checkout-manifest"].contains(parts[0]),
+              let value = parts.count == 2 ? parts[1] : rest.popFirst(), parts.count == 2 || !value.hasPrefix("--"),
+              given.updateValue(value, forKey: parts[0]) == nil else { fail(usage, code: 2) }
     }
     do {
         guard given["--checkout-manifest"] == nil || given["--checkout-repo"] != nil else {

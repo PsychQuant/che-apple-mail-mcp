@@ -14,11 +14,12 @@ README 安裝指令的檢查由 Python 改成 Swift，成為 `ReleaseTool check-
 
 與 `b390746b` 的 Python 版的差別：
 
-1. HTML 字元參照只解讀代表空白或 ASCII 字元的那些；其他名稱（例如 `&rarr;`）照原文讀，它的 `&` 與 `;` 仍然結束一個指令。
+1. HTML 字元參照只解讀代表空白或 ASCII 字元的那些，並把以 `lt`、`gt` 開頭的其他符號（例如 `&ltimes;`）當成一個符號；其他名稱（例如 `&rarr;`）照原文讀，它的 `&` 與 `;` 仍然結束一個指令。
 2. 大小寫比對用小寫，另外把 `ſ`、`ﬅ`、`ﬆ` 讀成 `s`、`st`、`st`；其他字元的完整 case folding 不影響指令的字。
 3. marketplace 的 JSON 超過 200 層、含只有一半的 surrogate 或 `NaN` 這類值時算格式錯誤；Python 版讀得進去。
 4. 預設讀目前資料夾的 `README.md` 與 `.claude-plugin/marketplace.json`，不再從腳本的位置推算。
-5. 少數訊息的文字。
+5. 選項要寫全名：Python 的 argparse 也接受縮寫（例如 `--read`），重複的選項取最後一個，這裡兩者都拒絕。
+6. 少數訊息的文字。
 
 ## Non-Goals
 

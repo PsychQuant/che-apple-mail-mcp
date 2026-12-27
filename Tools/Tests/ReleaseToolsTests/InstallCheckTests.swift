@@ -44,6 +44,14 @@ struct InstallCheckTests {
         #expect(outcome(sampleReadme.replacing(old, with: new)) == Self.passes)
     }
 
+    @Test func `Names with dots`() {
+        let readme = sampleReadme.replacing("mail@external", with: "mail.v2@external.v2")
+        #expect(outcome(readme, manifest("external.v2", "mail.v2")) == .success(["mail.v2@external.v2 via other/aggregator"]))
+    }
+
+    @Test(arguments: ["", "claude plugin install mail@external", "```sh\nclaude plugin install mail@external\n```"])
+    func `A README without the instructions`(_ readme: String) { #expect(isInvalid(outcome(readme))) }
+
     @Test(arguments: [
         ("other/aggregator", "other/aggregator#obsolete"), ("mail@external", "mail@external#obsolete"),
         ("mail@external", "\"mail@external#quoted\""), ("other/aggregator", "other/.."), ("```bash", "```json"), ("mail@external", "mail"),
@@ -122,9 +130,11 @@ struct InstallCheckTests {
         #expect(gone.status == 1 && gone.output.isEmpty && gone.errors.hasPrefix("INSTALL_RESOLUTION_INVALID: "), "\(gone)")
         let unclear = try check([], readme, served: Array("{}".utf8))
         #expect(unclear.status == 2 && unclear.output.isEmpty && unclear.errors.hasPrefix("INSTALL_RESOLUTION_UNCERTAIN: "), "\(unclear)")
+        #expect(try check(["--readme=README.md"], readme).status == 0)
+        #expect(try check(["--help"], [:]).status == 0)
         #expect(try check([], [:]).status == 1)
         #expect(try check([], ["README.md": [0xFF]]).status == 2)
-        for options in [["--readme"], ["--other", "x"], ["--readme", "a", "--readme", "b"]] { #expect(try check(options, readme).status == 2) }
+        for options in [["--readme"], ["--readme", "--checkout-repo"], ["--other", "x"], ["--readme", "a", "--readme", "b"]] { #expect(try check(options, readme).status == 2) }
     }
 
     // spectra-scenario: install-instruction-check / A pull request reads its own marketplace from the checkout / A coordinated rename
@@ -155,7 +165,9 @@ struct InstallCheckTests {
             try #require(mkfifo(pipe, 0o600) == 0)
             try Data(repeating: 0x78, count: Readme.maxBytes + 1).write(to: URL(fileURLWithPath: large))
             try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: large)
-            for path in [pipe, large, link] { #expect(throws: Refusal.self) { try InstallCheck.document(at: path, "README") } }
+            for (path, status) in [(pipe, 1), (large, 1), (link, 2)] {
+                #expect(try run(Repository.tool, ["check-install", "--readme", path], in: folder).status == Int32(status), "\(path)")
+            }
         }
     }
 }

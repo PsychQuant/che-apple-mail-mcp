@@ -37,7 +37,8 @@ public struct Download {
     private func attempt(_ repository: String, _ budget: Double) throws(Refusal) -> Attempt {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("install-check-\(UUID().uuidString)")
         let file = folder.appendingPathComponent("manifest.json")
-        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false) } catch {
+        do { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                      attributes: [.posixPermissions: 0o700]) } catch {
             throw .uncertain("cannot make a temporary folder: \(error.localizedDescription)")
         }
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -70,13 +71,13 @@ public struct Download {
 
     /// 8.4.0 is the first that stops a response of unknown length at the size limit.
     /// https://curl.se/docs/manpage.html#--max-filesize
-    private func requireCurl() throws(Refusal) {
+    func requireCurl() throws(Refusal) {
         let needed = "curl >= 8.4.0 is required"
         let result: Command.Result
         do { result = try curl(["--disable", "--version"], 2) } catch { throw .uncertain("\(needed); version check unavailable") }
-        let words = String(decoding: result.output, as: UTF8.self).split(separator: " ", maxSplits: 2)
-        let version = words.count > 1 && words[0] == "curl" ? words[1].split(separator: ".").prefix(3).map { Int($0) ?? -1 } : []
-        guard result.status == 0, version.count == 3, !version.contains(-1), !version.lexicographicallyPrecedes([8, 4, 0]) else {
+        let answer = String(decoding: result.output, as: UTF8.self).prefixMatch(of: /curl ([0-9]+)\.([0-9]+)\.([0-9]+)(?!\w)/)
+        let version = answer.map { [$0.1, $0.2, $0.3].compactMap { Int($0) } } ?? []
+        guard result.status == 0, version.count == 3, !version.lexicographicallyPrecedes([8, 4, 0]) else {
             throw .uncertain("\(needed) for a bounded unknown-length response; update curl")
         }
     }
