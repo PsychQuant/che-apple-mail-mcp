@@ -167,7 +167,7 @@ Backup: .threads.json.bak.20260422_150109
 Issues:
   ⚠️ 2024-07-14_Old-email.md: missing frontmatter (legacy md, needs backfill)
   ⚠️ 2024-07-14_Another-old.md: missing thread_key
-  ⚠️ 2024-07-14_Odd-date.md: date unreadable (placed by the day and time written if they can be read; otherwise, or if its UTC time is outside years 1-9999, last in its thread; kept)
+  ⚠️ 2024-07-14_Odd-date.md: date unreadable (placed by the day written, and by the time if one is written; last in its thread if no day can be read or its UTC time is outside years 1-9999; kept)
 
 ═══════════════════════════════════════════
 ```

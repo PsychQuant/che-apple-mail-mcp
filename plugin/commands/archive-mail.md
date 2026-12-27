@@ -2352,7 +2352,7 @@ _RFC_DATE_ONLY = re.compile(
 # Loose reader (to_ymd, and the thread order of a refused value): which day a header names does not depend on the weekday word, the field order,
 # the clock separator, a zone name, AM/PM or a truncated comment, so none of those can exclude an entry.
 _LEAD = r"(?:[^\W\d_]+\.?,\s*|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*\.?\s+)?"  # "Di," or an English weekday
-_LOOSE_CLOCK = r"(?P<hour>[0-9]{1,2})[:.](?P<minute>[0-9]{2})(?:[:.](?P<second>[0-9]{2}))?"
+_LOOSE_CLOCK = r"(?P<hour>[0-9]{1,2})[:.](?P<minute>[0-9]{2})(?:[:.](?P<second>[0-9]{2})(?:[.,](?P<fraction>[0-9]+))?)?"
 _LOOSE_TAIL = rf"(?:$|[,\s]+{_LOOSE_CLOCK}(?P<tail>.*))"
 _LOOSE = [re.compile(pattern, re.IGNORECASE) for pattern in (
     _LEAD + r"(?P<day>[0-9]{1,2})[\s-]+(?P<month>[^\W\d_]+)\.?[\s-]+(?P<year>[0-9]{2,4})(?![0-9])" + _LOOSE_TAIL,
@@ -2504,14 +2504,16 @@ def parse_archive_date(value, unknown_offset=None):
 
 
 def _loose_clock_text(fields):
-    """The written clock as HH:MM:SS, with an AM/PM marker right after it applied to hours 1-12; the start of the day without a clock."""
+    """The written clock as HH:MM:SS (and .ffffff when it has a fraction), with an AM/PM marker right after it applied to hours 1-12; the start of the day without a clock."""
     if fields.get("hour") is None:
         return "00:00:00"
     hour = int(fields["hour"])
     marker = re.match(r"\s*([ap])\.?m\b", fields.get("tail") or fields.get("rest") or "", re.IGNORECASE)
     if marker and 1 <= hour <= 12:
         hour = hour % 12 + (12 if marker.group(1).lower() == "p" else 0)
-    return "%02d:%02d:%02d" % (hour, int(fields["minute"]), int(fields["second"] or 0))
+    microsecond = int((fields.get("fraction") or "")[:6].ljust(6, "0"))
+    return "%02d:%02d:%02d" % (hour, int(fields["minute"]), int(fields["second"] or 0)) + (
+        ".%06d" % microsecond if microsecond else "")
 
 
 def _loose_day_and_clock(value):
@@ -2520,9 +2522,11 @@ def _loose_day_and_clock(value):
     if not isinstance(value, str) or re.match(r"\s*[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         return None
     # A truncated or stray comment cannot change the day, so unbalanced parentheses are blanked instead of rejected.
+    # An AM/PM that opens a comment is not the clock's marker; the dot keeps it apart once the parenthesis is gone.
     text = _without_date_comments(value.strip().strip("\ufeff"))
     if text is None:
-        text = " ".join(re.sub(r"[()]", " ", value.strip().strip("\ufeff")).split())
+        text = re.sub(r"\((?=\s*[ap]\.?m\b)", " .", value.strip().strip("\ufeff"), flags=re.IGNORECASE)
+        text = " ".join(re.sub(r"[()]", " ", text).split())
     if re.search(r"[\x00-\x1f]", text):
         return None
     for pattern in _LOOSE:

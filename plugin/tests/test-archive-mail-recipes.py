@@ -1013,6 +1013,20 @@ class ArchiveThreadOrderTests(unittest.TestCase):
         for perm in itertools.permutations([parent, reply]):
             self.assertEqual(self.dates["thread_order"](list(perm)), ([parent, reply], ["a.md"]))
 
+    def test_a_comment_or_a_fraction_does_not_move_a_loosely_read_clock(self):
+        key = lambda value: self.dates["thread_sort_key"](value, "a.md")[1:3]
+        cases = {"Tue, 30 Jun 2026 10:00:00 (PM meeting) +0000 (UTC": "10:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift": "09:00:00", "Tue, 30 Jun 2026 09:00:00 ( p.m. shift": "09:00:00",
+                 "Tue Jun 30 09:00:00 2026 (PM": "09:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 PM (UTC": "21:00:00",        # the marker itself still counts
+                 "Tue, 30 Jun 2026 10:00:00.500 +0000": "10:00:00.500000",
+                 "Tue, 30 Jun 2026 10:00:00.5 PM": "22:00:00.500000", "Tue, 30 Jun 2026 10:00:00.000 +0000": "10:00:00"}
+        for value, clock in cases.items():
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value))
+                self.assertEqual(key(value), ("2026-06-30", clock))
+        self.assertLess(key("2026-06-30T10:00:00.250Z"), key("Tue, 30 Jun 2026 10:00:00.500 +0000"))
+
     def test_shapes_the_day_reader_reads_and_the_parser_refuses(self):
         # spec-example: archive-mail-thread-order / shapes placed by their written day and clock
         for value, day, clock in [
@@ -1124,8 +1138,8 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
         self.assertNotIn("entry.unreadable_dates", rebuild)
         self.assertIn("report.unreadable_dates.extend(unreadable)", rebuild)
         self.assertIn("`unreadable_dates` 只進 Step 6 的報告，不寫進 `.threads.json`", rebuild)
-        self.assertIn("date unreadable (placed by the day and time written if they can be read; otherwise, or if its "
-                      "UTC time is outside years 1-9999, last in its thread; kept)", rebuild)
+        self.assertIn("date unreadable (placed by the day written, and by the time if one is written; last in its thread "
+                      "if no day can be read or its UTC time is outside years 1-9999; kept)", rebuild)
         self.assertNotIn("sorted last in its thread", rebuild)
 
     def test_rebuild_and_view_state_the_day_limit(self):
