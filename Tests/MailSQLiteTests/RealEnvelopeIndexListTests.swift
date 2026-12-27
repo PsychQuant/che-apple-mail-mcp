@@ -5,8 +5,15 @@ import XCTest
 /// code, when mail arrives or is deleted while they run. When one of them fails and passes alone, look at that
 /// first. Every other test that reads mail from an index builds that index itself.
 ///
-/// None of them compares the rows of two queries. `SearchIntegrationTests.testFieldAnyIsDefault` compares the
-/// number of rows of two, which new mail changes only while fewer than ten messages match.
+/// None of them compares the rows of two queries. Two compare the number of rows:
+/// - `SearchIntegrationTests.testFieldAnyIsDefault`, which new mail changes only while fewer than ten messages match;
+/// - `ListMailboxesScopeTests.testAccountIdScopesToThatAccount`, one account's mailboxes against all of them. New mail
+///   does not change it; with a single account, a mailbox removed between the two reads does.
+///
+/// Four more files of CheAppleMailMCPTests open the real index only through the built server, which they start with
+/// the user's own home. The test below does not find them, and they are not in the list: `SigpipeDispositionTests`
+/// and `StalenessWiringGuardTests` start the server, which opens the index; `FirstRunSetupProbeTests` and
+/// `OwnGrantsTests` start a permission check, which opens and closes the file. None of them compares mail.
 enum RealEnvelopeIndex {
     static let testFiles: Set<String> = [
         // every test
@@ -27,7 +34,7 @@ enum RealEnvelopeIndex {
         "MailSQLiteTests/EnvelopeIndexReaderTests.swift",
         // testMailboxURLForNonexistentMessageReturnsNil, testFallbackDecisionWhenEmlxUnavailable
         "MailSQLiteTests/FallbackTests.swift",
-        // every test but the three on the VIP list's path
+        // every test but those on the VIP list's path
         "MailSQLiteTests/FilesystemQueryTests.swift",
         // testRealEmlxParsing
         "MailSQLiteTests/MIMEParserTests.swift",

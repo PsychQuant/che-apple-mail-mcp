@@ -39,7 +39,7 @@ final class VerifyFollowUpTests: XCTestCase {
     /// Runs `LiveChecksTool record` for a passed run of list_accounts in a directory of its own, whose record holds
     /// that tool's not run row. `pageFails` puts a directory where the page belongs, so the page cannot be written.
     /// Returns the ended process and that directory.
-    func runRecord(output: Pipe, errors: Pipe, pageFails: Bool) throws -> (process: Process, docs: URL) {
+    func runRecord(output: Any, errors: Pipe, pageFails: Bool) throws -> (process: Process, docs: URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("live-checks-record-\(UUID().uuidString)")
         let docs = directory.appendingPathComponent("docs")
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
@@ -103,5 +103,21 @@ final class VerifyFollowUpTests: XCTestCase {
                                LiveCheckPage.render(record))
             }
         }
+    }
+
+    /// On a terminal every line is written at once. When that write has failed, the flush after it has nothing left to
+    /// write and may succeed, so only the stream's error says that the list was lost.
+    func testAListLostBeforeTheFlushGoesToStandardErrorToo() throws {
+        // A terminal whose other end is closed: every write to it fails.
+        var master: Int32 = -1, terminal: Int32 = -1
+        XCTAssertEqual(openpty(&master, &terminal, nil, nil, nil), 0)
+        close(master)
+        let output = FileHandle(fileDescriptor: terminal, closeOnDealloc: true), errors = Pipe()
+        let (process, docs) = try runRecord(output: output, errors: errors, pageFails: false)
+        let said = text(errors)
+        XCTAssertEqual(process.terminationReason, .exit, "ended by signal \(process.terminationStatus)")
+        XCTAssertEqual(process.terminationStatus, 0, said)
+        XCTAssertTrue(try recordedLines(docs)[1].hasPrefix("list_accounts,default,none,"))
+        XCTAssertTrue(said.contains("the guard test checks it): list_accounts\n"), said)
     }
 }
