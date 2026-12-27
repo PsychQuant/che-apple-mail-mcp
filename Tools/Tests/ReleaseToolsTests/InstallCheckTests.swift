@@ -54,7 +54,7 @@ struct InstallCheckTests {
 
     @Test(arguments: [
         ("other/aggregator", "other/aggregator#obsolete"), ("mail@external", "mail@external#obsolete"),
-        ("mail@external", "\"mail@external#quoted\""), ("other/aggregator", "other/.."), ("```bash", "```json"), ("mail@external", "mail"),
+        ("mail@external", "\"mail@external#quoted\""), ("mail@external", "\"mail\\@external\""), ("other/aggregator", "other/.."), ("```bash", "```json"), ("mail@external", "mail"),
         ("other/aggregator", "https://example.org/other/aggregator"), ("mail@external", "mail\u{301}@external"),
         ("claude plugin install", "claude plugin marketplace add"), ("claude plugin install mail@external\n```", "claude plugin install mail@external")
     ])
@@ -65,6 +65,7 @@ struct InstallCheckTests {
     @Test(arguments: ["\u{B}", "\u{C}", "\u{1C}", "\u{1D}", "\u{1E}", "\u{85}", "\u{2028}", "\u{2029}", "\r", "\0"])
     func `Characters that hide text`(_ separator: String) {
         #expect(isInvalid(outcome("\(sampleReadme)\n```sh\nclaude plugin\(separator)install removed@external\n```")))
+        #expect(isInvalid(outcome("\(sampleReadme)\na\(separator)b\n")))
     }
 
     @Test func `Limits of size`() {
