@@ -56,7 +56,7 @@ public enum VersionChecks {
         let scheme = "https://"
         guard address.hasPrefix(scheme) else { return nil }
         // Scalars, not Characters: a combining mark would hide the `?`, `#` or `/` before it.
-        let rest = address.unicodeScalars.dropFirst(scheme.count).prefix { $0 != "?" && $0 != "#" }
+        let rest = address.unicodeScalars.dropFirst(scheme.unicodeScalars.count).prefix { $0 != "?" && $0 != "#" }
         guard !rest.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control }) else { return nil }
         let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
         guard parts.count == 7, parts[3] == "releases", parts[4] == "download", parts[5].hasPrefix("v"),
