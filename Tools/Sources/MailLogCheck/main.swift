@@ -38,9 +38,17 @@ do { server = try Server(CommandLine.arguments[1]) } catch {
     exit(2)
 }
 
+/// Text of the server, for printing: a name of the tool's own or a time. Anything else could be from a mail.
+func printable(_ value: JSON) -> String {
+    if let number = value.int { return "\(number)" }
+    guard let text = value.string else { return value == .null ? "null" : "(no text)" }
+    return text.wholeMatch(of: /[A-Za-z0-9_.:+\-]{1,60}/) != nil && !MailLogRules.holdsIdentifier(text) ? text : "(not printed)"
+}
+
 var retries = 0
-/// A call that must succeed. `deadline_exceeded` is the tool saying honestly that the log reader did not get past the
-/// cursor in 30 seconds, as when another `log show` loads the machine: that one case is tried again, and counted.
+/// A call that must succeed, with everything that holds for every such answer. `deadline_exceeded` is the tool saying
+/// honestly that the log reader did not get past the cursor in 30 seconds, as when another `log show` loads the machine:
+/// that one case is tried again, and counted.
 @MainActor func events(_ arguments: [String: Any]) throws -> Server.Answer {
     var answer = try server.call(arguments)
     for _ in 0..<2 where !answer.isError && answer.json["status"].string == "unavailable" && answer.json["reason"].string == "deadline_exceeded" {
@@ -48,10 +56,25 @@ var retries = 0
         Thread.sleep(forTimeInterval: 2)
         answer = try server.call(arguments)
     }
-    guard !answer.isError, ["ok", "no_events_in_window"].contains(answer.json["status"].string) else {
-        throw Stopped(description: "unexpected status \(answer.json["status"].string ?? "?") \(answer.json["reason"].string ?? "")")
+    let json = answer.json
+    guard !answer.isError, ["ok", "no_events_in_window"].contains(json["status"].string) else {
+        throw Stopped(description: "unexpected status \(printable(json["status"])) \(printable(json["reason"]))")
+    }
+    let results = try json.list("results"), limit = arguments["limit"] as? Int ?? 200
+    guard try json.number("returned") == results.count, results.count <= limit else {
+        throw Stopped(description: "\(results.count) events, stated \(printable(json["returned"])), asked for at most \(limit)")
+    }
+    _ = try json.flag("truncated")
+    guard json.keys.isSuperset(of: ["stopped_by", "accounts_seen"]) else { throw Stopped(description: "stopped_by or accounts_seen is missing") }
+    if arguments["detail"] == nil {
+        guard !MailLogRules.holdsIdentifier(answer.text) else { throw Stopped(description: "a brief answer holds an email, UUID or Message-ID shape") }
+        guard results.allSatisfy(hasAlias) else { throw Stopped(description: "a brief answer names an account by something else than an alias") }
     }
     return answer
+}
+
+func hasAlias(_ event: JSON) -> Bool {
+    event.keys.contains("account") && (event["account"] == .null || event["account"].string?.wholeMatch(of: /[A-Z]{1,3}/) != nil)
 }
 
 struct Window {
@@ -88,6 +111,7 @@ struct Paged {
         paged.largest = max(paged.largest, answer.text.utf8.count)
         guard try page.flag("truncated") else { paged.isComplete = true; break }
         let next = (try page.text("next_start"), try page.number("next_offset"))
+        guard next.1 >= 0 else { throw Stopped(description: "next_offset is negative") }
         if next == (since, offset) { break }   // it stands still
         (since, offset) = next
     }
@@ -118,24 +142,20 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
 
 @MainActor func checkTheDefaultCall() throws {
     let start = ContinuousClock.now
-    let answer = try server.call([:]), results = try answer.json.list("results"), size = answer.text.utf8.count
+    let answer = try events([:]), results = try answer.json.list("results"), size = answer.text.utf8.count
     let seconds = String(format: "%.1f s", (ContinuousClock.now - start) / .seconds(1))
-    check("default call: status ok or empty, within the 64 KiB cap",
-          !answer.isError && ["ok", "no_events_in_window"].contains(answer.json["status"].string) && size <= 65_536,
-          "returned=\(answer.json["returned"].int ?? -1) stopped_by=\(answer.json["stopped_by"].string ?? "null") \(seconds) bytes=\(size)")
-    let isClean = !MailLogRules.holdsIdentifier(answer.text)
-    check("brief: no email / UUID / Message-ID shape anywhere in the bytes sent", isClean)
+    check("default call: status ok or empty, within the 64 KiB cap", size <= 65_536,
+          "returned=\(results.count) stopped_by=\(printable(answer.json["stopped_by"])) \(seconds) bytes=\(size)")
+    check("brief: no email / UUID / Message-ID shape anywhere in the bytes sent", true)   // `events` stops at one, in every brief answer
     check("brief: every event has exactly the documented 8 fields", results.allSatisfy {
         $0.keys == ["time", "subsystem", "category", "event", "kind", "args", "activity", "account"]
     })
-    check("brief: accounts are aliases", results.allSatisfy {
-        $0["account"] == .null || $0["account"].string?.wholeMatch(of: /[A-Z]{1,3}/) != nil
-    })
+    check("brief: accounts are aliases", true)   // the same
     check("brief: args hold only integers or null", try results.allSatisfy { try $0.list("args").allSatisfy { $0 == .null || $0.int != nil } })
-    if isClean { print("     kinds: \(counts(results.compactMap { $0["kind"].string })) | categories: \(counts(results.compactMap { $0["category"].string }))") }
-    let since = answer.json["window"]["start"].string ?? ""
+    print("     kinds: \(counts(results.map { printable($0["kind"]) })) | categories: \(counts(results.map { printable($0["category"]) }))")
+    let since = printable(answer.json["window"]["start"])
     check("window and coverage reported with offsets",
-          since.contains(/(?:[+-][0-9]{2}:[0-9]{2}|Z)$/) && answer.json["coverage"]["source"].string == "log show --style ndjson", isClean ? since : "")
+          since.contains(/(?:[+-][0-9]{2}:[0-9]{2}|Z)$/) && answer.json["coverage"]["source"].string == "log show --style ndjson", since)
 }
 
 @MainActor func checkTheBusiestMoment(_ perMillisecond: [String: Int]) throws {
@@ -177,7 +197,7 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
     let areShown = paged.events.count == rawDetailed.count && zip(paged.events, rawDetailed).allSatisfy { event, raw in
         let message = raw.eventMessage ?? ""
         return event["time"].string == raw.time && event["message"].string.map { sameBytes($0, MailLogRules.shown(message)) } ?? false
-            && (event["message_truncated"] == .bool(true)) == (message.utf8.count > MailLogRules.longestMessage)
+            && (message.utf8.count > MailLogRules.longestMessage ? [.bool(true)] : [.bool(false), .null]).contains(event["message_truncated"])
     }
     check("size_cap paging in detailed mode: every event exactly once, messages follow the cut rule, no stall, every page within the cap",
           paged.isComplete && areShown && paged.largest <= 65_536,
@@ -189,10 +209,9 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
         return
     }
     guard let moment = Log.millisecond.date(from: whole) else { throw Stopped(description: "not a time: \(whole)") }
-    let answer = try events(oneMillisecond(moment).arguments.merging(["limit": 1_000]) { $1 }).json
+    let second = try pageThrough(oneMillisecond(moment), ["limit": 1_000], most: 100)
     check("one-millisecond window on a whole second returns that millisecond's events",
-          answer["returned"].int == expected && answer["truncated"].bool == false,
-          "\(whole.dropFirst(11)): raw \(expected), tool \(answer["returned"].int ?? -1)")
+          second.isComplete && second.events.count == expected, "\(whole.dropFirst(11)): raw \(expected), tool \(second.events.count)")
 }
 
 @MainActor func oneMillisecond(_ moment: Date) -> Window {
@@ -210,8 +229,8 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
     var wrong = 0
     for (stamp, lines) in Dictionary(grouping: lines, by: \.millisecond) {
         guard let moment = Log.millisecond.date(from: stamp) else { throw Stopped(description: "not a time: \(stamp)") }
-        let answer = try events(oneMillisecond(moment).arguments.merging(["limit": 1_000]) { $1 }).json
-        wrong += try answer.list("results").filter(isReceipt).count == lines.filter(\.isReceipt).count ? 0 : 1
+        let paged = try pageThrough(oneMillisecond(moment), ["limit": 1_000], most: 100)
+        wrong += paged.isComplete && paged.events.filter(isReceipt).count == lines.filter(\.isReceipt).count ? 0 : 1
     }
     let receipts = lines.filter(\.isReceipt).count
     check("receipt census: per millisecond, the tool reports exactly the receipt-shaped lines as receipts (no miss, no false receipt)",
@@ -219,7 +238,7 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
 }
 
 @MainActor func checkDetailedAndRefusals() throws {
-    let answer = try server.call(["detail": "detailed", "limit": 5, "redact_identifiers": true, "categories": ["IMAPSyncActivity"]]).json
+    let answer = try events(["detail": "detailed", "limit": 5, "redact_identifiers": true, "categories": ["IMAPSyncActivity"]]).json
     let results = try answer.list("results")
     check("detailed: flagged sensitive with the do-not-paste notice",
           answer["contains_sensitive"].bool == true && answer["notice"].string?.contains("public issues") == true)
@@ -231,10 +250,10 @@ func isSame(_ event: JSON, _ other: JSON) -> Bool {
     check("naive timestamp refused naming the format", naive.isError && naive.text.contains("ISO 8601") && naive.text.contains("offset"))
     let brief = try server.call(["contains": "x"])
     check("contains refused in brief", brief.isError && brief.text.contains("detailed"))
-    let old = try server.call(["since": "2026-10-01T20:00:00+08:00", "until": "2026-10-01T20:10:00+08:00"]).json
+    let old = try events(["since": "2026-10-01T20:00:00+08:00", "until": "2026-10-01T20:10:00+08:00"]).json
     check("old window: no_events_in_window with the absence notice",
           old["status"].string == "no_events_in_window" && old["notice"].string?.contains("does not establish") == true,
-          "returned=\(old["returned"].int ?? -1)")
+          "returned=\(printable(old["returned"]))")
 }
 
 do {

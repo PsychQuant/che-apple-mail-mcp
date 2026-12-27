@@ -70,7 +70,9 @@ final class Server {
             while let end = rest.firstIndex(of: UInt8(ascii: "\n")) {
                 let message = try JSON(parsing: rest[..<end])
                 rest = Data(rest[(end + 1)...])
-                if message["id"].int == lastID { return message["result"] }
+                guard message["id"].int == lastID else { continue }
+                guard message.keys.contains("result") else { throw Stopped(description: "the server refused \(method)") }
+                return message["result"]
             }
             let more = output.fileHandleForReading.availableData
             guard !more.isEmpty else { throw Stopped(description: "the server closed its output") }
@@ -80,7 +82,7 @@ final class Server {
 
     func call(_ arguments: [String: Any]) throws -> Answer {
         let result = try request("tools/call", ["name": "get_mail_log_events", "arguments": arguments])
-        let text = try result.list("content").compactMap { $0["text"].string }.joined()
+        let text = try result.list("content").map { try $0.text("text") }.joined()
         return Answer(isError: try result.keys.contains("isError") && result.flag("isError"), text: text, json: (try? JSON(parsing: text.utf8)) ?? .null)
     }
 }
