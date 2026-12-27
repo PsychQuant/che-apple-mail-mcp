@@ -45,16 +45,21 @@ LAST_ARCHIVED_AUDIT = "`/archive-mail`: for an unregistered target with `dedup_s
 
 
 def changelog_entries(changelog):
-    """The list items of the plugin changelog: a line starting with `- `, with the lines that continue it."""
-    entries = []
+    """The list items of the plugin changelog: a line starting with `- `, with the indented lines that continue it.
+    A blank line does not end an item: an indented paragraph after it still belongs to the item, as in Markdown."""
+    entries, open_entry, blanks = [], False, ""
     for line in changelog.split("\n"):
         if line.startswith("- "):
             entries.append(line)
-        elif line.startswith("  ") and line.strip() and entries and entries[-1] is not None:
-            entries[-1] += "\n" + line
+            open_entry, blanks = True, ""
+        elif not line.strip():
+            blanks += "\n"
+        elif line.startswith("  ") and open_entry:
+            entries[-1] += blanks + "\n" + line
+            blanks = ""
         else:
-            entries.append(None)   # a blank line or a heading ends the entry before it
-    return [entry for entry in entries if entry is not None]
+            open_entry = False   # a heading or text at the margin ends the entry before it
+    return entries
 
 
 def changelog_entry(issue, opening, changelog=None):
@@ -89,6 +94,12 @@ class ChangelogEntryTests(unittest.TestCase):
 
 - Something else ([#604](x)).
 """
+
+    def test_an_indented_paragraph_after_a_blank_line_belongs_to_the_entry(self):
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\n\n  So does this.\n")
+        entry = changelog_entry(604, "The scan recipe is new", text)
+        self.assertTrue(entry.endswith("belongs to it.\n\n  So does this."), entry)
+        self.assertEqual(len(changelog_entries(text)), len(changelog_entries(self.TEXT)))
 
     def test_a_later_mention_and_a_later_heading_do_not_change_the_choice(self):
         entry = changelog_entry(604, "The scan recipe is new", self.TEXT)
@@ -2950,14 +2961,15 @@ class ArchiveNoConfirmDocsTests(unittest.TestCase):
         self.assertIn("命令列第二個位置參數", readme)
 
     def test_changelog_records_the_fix_and_both_behaviour_changes(self):
-        # Each entry is found by its issue and opening, so a heading in another release cannot move the window (#850).
-        fixed = changelog_entry(540, "`/archive-mail --no-confirm` was never parsed")
-        self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
-        skips = changelog_entry(540, "`/archive-mail --no-confirm` now skips")
-        self.assertRegex(skips, r"--no-confirm.*Phase 1.{0,6}3.*#540")
-        stops = changelog_entry(540, "`/archive-mail` now stops with a named error")
-        self.assertRegex(stops, r"unknown.*--.*#540")
+        # Each entry is found by its issue and opening inside the release that ships it, so neither a heading nor an
+        # entry in another release can move the window (#850).
         release = between(CHANGELOG.read_text(), "\n## [3.0.0]", "\n## [2.")
+        fixed = changelog_entry(540, "`/archive-mail --no-confirm` was never parsed", release)
+        self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
+        skips = changelog_entry(540, "`/archive-mail --no-confirm` now skips", release)
+        self.assertRegex(skips, r"--no-confirm.*Phase 1.{0,6}3.*#540")
+        stops = changelog_entry(540, "`/archive-mail` now stops with a named error", release)
+        self.assertRegex(stops, r"unknown.*--.*#540")
         changed = between(release, "\n### Changed", "\n### Fixed")
         self.assertIn(skips, changed)
         self.assertIn(stops, changed)
