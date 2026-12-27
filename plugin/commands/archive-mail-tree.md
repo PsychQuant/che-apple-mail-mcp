@@ -36,7 +36,7 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
 
 ## 2. 目的地預覽
 
-為每個新 Message-ID 寫 candidates JSON，再以 helper plan 產生 plan.json。plan 會重新讀取整棵樹：它的 `skipped_targets` 與第 1 節 snapshot 的不同時（搜尋期間有目標修好或壞了），從第 1 節重來，因為修好的那個目標沒有搜尋過。`matched_target_ids` 怎麼填、寫入前要取得什麼授權，兩種範圍不同（#884）。
+為每個新 Message-ID 寫 candidates JSON，再以 helper plan 產生 plan.json。plan 會重新讀取整棵樹：它的 `registry_sha256` 或 `skipped_targets` 與第 1 節 snapshot 的不同時（搜尋期間登錄表改了，或有目標修好或壞了），從第 1 節重來，因為新加入或修好的那個目標沒有搜尋過。`matched_target_ids` 怎麼填、寫入前要取得什麼授權，兩種範圍不同（#884）。
 
 ### 帶 filter 的執行
 

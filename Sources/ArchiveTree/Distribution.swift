@@ -46,6 +46,7 @@ struct Distribution {
                 guard now.targets == registry.targets, try now.currentSnapshot(for: plan).skippedHistory == before.skippedHistory else {
                     throw ArchiveError.stalePlan
                 }
+                try preparation.requireFreePlaces()
                 job = preparation.job
                 job.work = work
                 job.work!.earlierCleanup = cleanup

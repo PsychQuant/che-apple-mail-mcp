@@ -13,6 +13,7 @@ struct Target: Equatable {
     let attachmentRoots: [Text]
 
     var indexFolder: Text { Path.parent(indexFile) }
+    var threadsFile: Text { Path.join(indexFolder, "threads.json") }
 
     var json: JSON.Object {
         ["id": .string(id), "parent_id": parentID.map(JSON.string) ?? .null, "workspace": .string(workspace),

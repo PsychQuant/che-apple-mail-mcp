@@ -317,6 +317,15 @@ struct RegistryTests {
         #expect(try tree.command("snapshot", "--target", "leaf").status == 2)
     }
 
+    @Test(.enabled(if: permissionsBind)) func `A link out of the output folder is named also when nobody may look behind it`() throws {
+        try tree.folder("gate")
+        try tree.write("gate/x.md", "")
+        try tree.link("a/output/escape.md", to: tree.path("gate/x.md").string)
+        try tree.index("a", ["<x@example.invalid>": ["file": "escape.md"]])
+        tree.lock("gate")
+        #expect(try tree.command("snapshot", "--target", "leaf", "--skip-unreadable").output["skipped_targets"] == [["target_id": "a", "reason": "index-path-outside: index_file"]])
+    }
+
     @Test(arguments: [
         ("a/index.json", "nothing", "index-missing: index_file"), ("a/index.json", "folder", "index-unreadable: index_file"),
         ("a/index.json", "pipe", "index-unreadable: index_file"), ("a/output", "nothing", "folder-missing: output_dir"),

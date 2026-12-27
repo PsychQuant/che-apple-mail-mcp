@@ -401,6 +401,9 @@ struct DistributionTests {
 
     // MARK: Refused bundles
 
+    /// One byte more than a volume takes in a name.
+    private static let long = String(repeating: "x", count: 256)
+
     @Test(arguments: [
         ("message_id", "<wrong@example.invalid>", "do not match the capture plan"), ("filename", "a/b.md", "single .md segment"), ("filename", "mail.txt", "single .md segment"),
         ("filename", "..", "contained relative paths"), ("markdown", "../root/config.yaml", "contained relative paths"), ("markdown", "none.md", "No such file"),
@@ -425,6 +428,7 @@ struct DistributionTests {
         ("file", "link.csv", "cannot open"), ("file", "pipe.csv", "expected regular file"), ("intake_path", "mail/mail.md", "conflict at the same destination"),
         ("intake_path", "mail", "already in the place"), ("destination_path", "config.yaml", "already in the place"), ("intake_path", "mail/MAIL.md/x", "folder and a file"),
         ("destination_path", "config.yaml/x", "no folder"), ("destination_path", "linked/x", "no folder"), ("destination_path", "threads.json", "reserved"), ("destination_path", "Threads.json/x", "reserved"),
+        ("destination_path", .string(Text("new/" + long)), "too long"), ("destination_path", .string(Text("new/\(long)/x.csv")), "too long"),
     ] as [(Text, JSON, String)])
     func `A wrong attachment is refused`(field: Text, value: JSON, reason: String) throws {
         try tree.link("stage/link.csv", to: tree.path("child/config.yaml").string)
@@ -580,7 +584,7 @@ struct DistributionTests {
         var test = self
         test.manifest["messages"][0]["filename"] = new
         test.plan = try tree.plan([candidate("<m@example.invalid>")])
-        #expect(throws: ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index")) { try test.execute() }
+        #expect(throws: ArchiveError("filename reserved by historical index entry, including tombstones, or by an index")) { try test.execute() }
         #expect(!tree.exists("root/mail/mail.md"))
     }
 
@@ -703,6 +707,34 @@ struct DistributionTests {
         let job = try #require(jobs().first)
         #expect(files(job) == ["state.json"])
         #expect(try journal(job)["phase"] == "aborted_preparation")
+    }
+
+    // spectra-scenario: archive-mail-tree-scope / A place taken while mail is copied
+    @Test(arguments: ["child/mail/mail.md", "child/assets"]) func `A place that is taken while mail is copied stops the run before it writes`(place: String) throws {
+        let tree = tree
+        var distribution = Distribution(registryFile: tree.registryFile)
+        distribution.copied = { try? tree.write(place, "of somebody else") }
+        #expect { try distribution.execute(plan: plan, manifest: manifest) } throws: { "\($0)".contains("bundle file") }
+        try expectNothingWritten()
+        #expect(try journal(#require(jobs().first))["phase"] == "aborted_preparation")
+        try tree.remove(place)
+        try execute()
+        try expectMoved()
+    }
+
+    @Test func `The thread index of a skipped target keeps its place in a workspace`() throws {
+        var test = try skipping()
+        try tree.folder("root-state")
+        try tree.write("root-state/index.json", #"{"version":"1.0","emails":{}}"#)
+        try tree.write("root/index.json", "{")
+        try tree.set("root", "index_file", path: "root-state/index.json")
+        try tree.set("broken", "index_file", path: "root/index.json")
+        test.plan = try tree.plan(skipping: true, [candidate("<m@example.invalid>", "child")])
+        for place in ["threads.json", "threads.json/x.csv", "index.json/x.csv"] as [Text] {
+            test.manifest["messages"][0]["attachments"][0]["intake_path"] = .string(place)
+            #expect(throws: ArchiveError.self) { try test.execute() }
+            #expect(!tree.exists("root/threads.json") && !tree.exists("root/mail/mail.md"))
+        }
     }
 
     // spectra-scenario: archive-mail-tree-scope / A child folder without permission

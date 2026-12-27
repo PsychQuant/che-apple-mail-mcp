@@ -101,6 +101,14 @@ enum Path {
         return nil
     }
 
+    /// The first name that no file on the volume of `folder` can have.
+    static func tooLong(_ way: [Text], in folder: Text) -> Text? {
+        way.first { name in
+            var info = stat()
+            return lstat(join(folder, name).string, &info) != 0 && errno == ENAMETOOLONG
+        }
+    }
+
     /// The same for a file. A reader asks first, because opening a pipe waits for a writer.
     static func fileProblem(_ path: Text) -> Problem? {
         switch look(path) {

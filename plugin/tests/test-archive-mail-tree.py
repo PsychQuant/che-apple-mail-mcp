@@ -214,7 +214,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
     def test_a_target_that_changed_during_the_search_starts_the_run_again(self):
         # spectra-scenario: archive-mail-tree-scope / A target that is repaired during the search
         self.assert_sentences(self.section(self.TREE, '## 2. ', '### 帶 filter 的執行'), '重來', [
-            'plan 會重新讀取整棵樹：它的 `skipped_targets` 與第 1 節 snapshot 的不同時（搜尋期間有目標修好或壞了），從第 1 節重來，因為修好的那個目標沒有搜尋過'])
+            'plan 會重新讀取整棵樹：它的 `registry_sha256` 或 `skipped_targets` 與第 1 節 snapshot 的不同時（搜尋期間登錄表改了，或有目標修好或壞了），從第 1 節重來，因為新加入或修好的那個目標沒有搜尋過'])
 
     def test_the_confirmation_rules_agree_with_the_two_scopes(self):
         # spectra-scenario: archive-mail-tree-scope / Destinations of a run with a filter

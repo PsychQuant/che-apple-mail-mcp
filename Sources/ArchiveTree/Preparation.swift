@@ -13,7 +13,7 @@ struct Preparation {
     private var positions: [Text: Int] = [:]
     /// The keys of every folder above them.
     private var parents: Set<Text> = []
-    /// File names that an index still uses, also those of mail that has left, and those of the thread indexes.
+    /// File names that an index still uses, also those of mail that has left, and those of the indexes themselves.
     private var reserved: Set<Text> = []
     /// The registered folders, with a slash at the end, and whether they belong to a skipped target.
     private var folders: [(key: Text, isSkipped: Bool)] = []
@@ -43,7 +43,6 @@ struct Preparation {
             let target = try registry.target(id), index = try json(disk.bytes(at: target.indexFile), "the index of \(id)")
             guard let index = index.object, let emails = index["emails"]?.object else { throw ArchiveError("\(id): index requires an emails mapping") }
             indexes[id] = index
-            reserved.insert(Self.key(Path.join(target.indexFolder, "threads.json")))   // written after the job
             for (_, entry) in emails.pairs {
                 if let file = entry.object?["file"]?.text { reserved.insert(Self.key(Path.join(target.outputDirectory, file))) }
             }
@@ -182,10 +181,11 @@ struct Preparation {
         for (ids, isSkipped) in [((current.skipped ?? []).map(\.target), true), (current.targets, false)] {
             for id in ids {
                 let target = try registry.target(id)
+                reserved.formUnion([target.indexFile, target.threadsFile].map(Self.key))   // the thread index is written after the job
                 folders += ([target.outputDirectory, isSkipped ? target.indexFolder : target.workspace] + target.attachmentRoots)
                     .map { (Text(Self.key($0).string + "/"), isSkipped) }
                 if isSkipped {
-                    skippedFiles.formUnion([target.workspace, target.configFile, target.indexFile, Path.join(target.indexFolder, "threads.json")].map(Self.key))
+                    skippedFiles.formUnion([target.workspace, target.configFile, target.indexFile, target.threadsFile].map(Self.key))
                 }
             }
         }
@@ -202,6 +202,20 @@ struct Preparation {
         return Text(mapped(mapped(lower, \.uppercaseMapping), \.lowercaseMapping))
     }
 
+    private func requireFree(_ path: Text, below folder: Text) throws {
+        let way = Path.components(path), place = Path.join(folder, path)
+        if let name = Path.tooLong(way, in: folder) { throw ArchiveError("the name of a bundle file is too long: \(name.string.debugDescription)") }
+        if let obstacle = Path.obstacle(on: way, below: folder) {
+            throw ArchiveError("no folder on the way to a bundle file: \(obstacle.string.debugDescription)")
+        }
+        guard !Path.isTaken(place) else { throw ArchiveError("something is already in the place of a bundle file: \(place.string.debugDescription)") }
+    }
+
+    /// Asked again after everything was copied, which can take minutes.
+    func requireFreePlaces() throws {
+        for file in files { try requireFree(file.path, below: registry.target(file.target).folder(file.anchor)) }
+    }
+
     private mutating func addFile(_ target: Target, _ anchor: Text, _ path: Text, _ blob: Text, _ digest: Text, isIntake: Bool, isKept: Bool) throws {
         _ = try Disk.names(path)
         let absolute = Path.join(try target.folder(anchor), path), key = Self.key(absolute), asFolder = Array((key.string + "/").utf8)
@@ -210,7 +224,7 @@ struct Preparation {
         }
         guard !skippedFiles.contains(key), around?.isSkipped != true else { throw ArchiveError("bundle file would be written into a skipped target") }
         let above = sequence(first: Path.parent(key)) { $0 == "/" ? nil : Path.parent($0) }
-        guard !reserved.contains(key), !above.contains(where: reserved.contains) else { throw ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index") }
+        guard !reserved.contains(key), !above.contains(where: reserved.contains) else { throw ArchiveError("filename reserved by historical index entry, including tombstones, or by an index") }
         if let position = positions[key] {
             let other = files[position]
             guard other.sha256 == digest, Path.join(try registry.target(other.target).folder(other.anchor), other.path) == absolute else { throw ArchiveError("two bundle files conflict at the same destination") }
@@ -221,10 +235,7 @@ struct Preparation {
         guard !parents.contains(key), !above.contains(where: { positions[$0] != nil }) else {
             throw ArchiveError("one bundle path is both a folder and a file")
         }
-        if let obstacle = Path.obstacle(on: Path.components(path), below: try target.folder(anchor)) {
-            throw ArchiveError("no folder on the way to a bundle file: \(obstacle.string.debugDescription)")
-        }
-        guard !Path.isTaken(absolute) else { throw ArchiveError("something is already in the place of a bundle file: \(absolute.string.debugDescription)") }
+        try requireFree(path, below: target.folder(anchor))
         positions[key] = files.count
         parents.formUnion(above)
         files.append(.init(target: target.id, anchor: anchor, path: path, blob: blob, sha256: digest, phase: isIntake ? .intakeFiles : .destinationFiles,

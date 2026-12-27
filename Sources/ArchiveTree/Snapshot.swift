@@ -131,12 +131,11 @@ extension Registry {
             }
             guard !Path.isAbsolute(file), !Path.components(file).contains("..") else { throw unreadable(.indexPathOutside) }
             let path = Path.join(target.outputDirectory, file)
+            guard Path.relative(Path.resolved(path), to: target.outputDirectory) != nil else { throw unreadable(.indexPathOutside) }
             let look = Path.look(path)
             if case .unknown(let number) = look {
                 throw number == ENAMETOOLONG ? unreadable(.indexBadEntry) : unreadable(.folderUnreadable, "output_dir")
             }
-            let resolved = Path.resolved(path)
-            guard Path.relative(resolved, to: target.outputDirectory) != nil else { throw unreadable(.indexPathOutside) }
             var isPresent = false
             if case .found(let info) = look { isPresent = info.st_mode & S_IFMT == S_IFREG }
             locations.append((message, .init(target: target.id, file: file, isPresent: isPresent)))
