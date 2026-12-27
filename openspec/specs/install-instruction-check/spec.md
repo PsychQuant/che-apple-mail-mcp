@@ -2,7 +2,7 @@
 
 ## Purpose
 
-TBD - created by archiving change 'idd-900-install-check'. Update Purpose after archive.
+How the documented installation of the plugin is checked: the plugins that the README installs are still listed in the marketplaces it names, and no installation command stands in the README in a form that the check does not read. The rules are Swift code in the `Tools` package (#900).
 
 ## Requirements
 
