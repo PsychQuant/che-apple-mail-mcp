@@ -57,7 +57,7 @@ def changelog_entries(changelog):
         elif line.startswith("  ") and open_entry:
             entries[-1] += blanks + "\n" + line
             blanks = ""
-        elif open_entry and not blanks and not line.startswith("#"):
+        elif open_entry and not blanks and not line.startswith(("#", ">")):
             entries[-1] += "\n" + line   # Markdown reads text at the margin as the same paragraph
         else:
             open_entry = False   # a heading, or text at the margin after a blank line, ends the entry before it
@@ -2969,7 +2969,7 @@ class ArchiveNoConfirmDocsTests(unittest.TestCase):
     def test_changelog_records_the_fix_and_both_behaviour_changes(self):
         # Each entry is found by its issue and opening inside the release that ships it, so neither a heading nor an
         # entry in another release can move the window (#850).
-        release = between(CHANGELOG.read_text(), "\n## [3.0.0]", "\n## [2.")
+        release = between(CHANGELOG.read_text(), "\n## [3.0.0]", "\n## [")
         fixed = changelog_entry(540, "`/archive-mail --no-confirm` was never parsed", release)
         self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
         skips = changelog_entry(540, "`/archive-mail --no-confirm` now skips", release)
