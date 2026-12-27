@@ -20,6 +20,7 @@
 #
 # Env:
 #   MCPB_ALLOW_UNSIGNED=1   permit an ad-hoc / non-universal binary (dev only)
+#   RELEASE_TOOL=<path>     the built Tools/ReleaseTool; without it this script builds it
 
 set -euo pipefail
 
@@ -72,49 +73,12 @@ fi
 # Query the image that will actually be packaged, after the distribution gate.
 # stdin is closed; a failed, malformed or stuck query must not publish a bundle
 # with stale/guessed metadata. The unsigned dev opt-in does not bypass this.
-VERSION=$(python3 - "$PACKAGE_BINARY" "$STAGE/manifest.json" <<'PY_VERSION'
-import json
-import re
-import subprocess
-import sys
-from pathlib import Path
-
-pattern = re.compile(r"(?:0|[1-9][0-9]{0,18})\.(?:0|[1-9][0-9]{0,18})\.(?:0|[1-9][0-9]{0,18})")
-def valid(value):
-    return isinstance(value, str) and bool(pattern.fullmatch(value)) and all(int(p) <= (1 << 63) - 1 for p in value.split('.'))
-
-try:
-    manifest_version = json.loads(Path(sys.argv[2]).read_text(encoding='utf-8'))['version']
-except (OSError, ValueError, KeyError, TypeError):
-    raise SystemExit("error: cannot read packaged manifest version")
-if not valid(manifest_version):
-    raise SystemExit("error: manifest version must be a canonical MAJOR.MINOR.PATCH value")
-try:
-    result = subprocess.run([sys.argv[1], "--version"], stdin=subprocess.DEVNULL,
-                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            check=True, timeout=5)
-except subprocess.TimeoutExpired:
-    raise SystemExit("error: packaged binary --version timed out after 5 seconds")
-except subprocess.CalledProcessError as exc:
-    detail = json.dumps(exc.stderr[:400].decode('utf-8', errors='replace'), ensure_ascii=True)
-    raise SystemExit(f"error: packaged binary --version failed (exit {exc.returncode}, stderr {detail})")
-except OSError as exc:
-    raise SystemExit(f"error: could not run packaged binary --version: {exc.strerror}")
-try:
-    version = result.stdout.decode('ascii')
-except UnicodeDecodeError:
-    raise SystemExit("error: packaged binary returned an invalid version")
-if version.endswith('\n'):
-    version = version[:-1]
-if not valid(version):
-    raise SystemExit("error: packaged binary returned an invalid version")
-if version != manifest_version:
-    raise SystemExit("error: packaged binary version does not match mcpb/manifest.json")
-executable = Path(sys.argv[1])
-executable.with_name('.' + executable.name + '.version').write_text(version + '\n', encoding='ascii')
-print(version)
-PY_VERSION
-)
+# The tool also writes the version next to the binary (#312).
+if [[ -z "${RELEASE_TOOL:-}" ]]; then
+    swift build --package-path Tools --product ReleaseTool >&2 || { echo "error: could not build Tools/ReleaseTool" >&2; exit 1; }
+    RELEASE_TOOL="$(swift build --package-path Tools --show-bin-path)/ReleaseTool"
+fi
+VERSION=$("$RELEASE_TOOL" packaged-version "$PACKAGE_BINARY" "$STAGE/manifest.json")
 
 # ---- Package ----------------------------------------------------------------
 OUTPUT="${2:-mcpb/che-apple-mail-mcp-${VERSION}.mcpb}"

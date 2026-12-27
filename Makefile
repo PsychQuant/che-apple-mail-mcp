@@ -8,6 +8,7 @@ build:
 
 test:
 	swift test
+	swift test --package-path Tools
 	$(MAKE) test-plugin
 
 test-plugin:
