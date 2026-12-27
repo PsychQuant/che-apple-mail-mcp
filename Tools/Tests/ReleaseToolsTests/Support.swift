@@ -3,8 +3,12 @@ import Foundation
 enum Repository {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent()
-    /// The built ReleaseTool: it stands next to the test bundle.
-    static let tool = Bundle(for: Marker.self).bundleURL.deletingLastPathComponent().appendingPathComponent("ReleaseTool")
+    /// The built ReleaseTool. It stands next to the test bundle on macOS; on Linux the tests are a plain executable, and
+    /// their "bundle" is the folder that holds both.
+    static let tool = {
+        let bundle = Bundle(for: Marker.self).bundleURL
+        return (bundle.pathExtension == "xctest" ? bundle.deletingLastPathComponent() : bundle).appendingPathComponent("ReleaseTool")
+    }()
     private final class Marker {}
 }
 

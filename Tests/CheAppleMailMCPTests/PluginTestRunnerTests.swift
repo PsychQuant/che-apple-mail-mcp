@@ -93,10 +93,10 @@ final class PluginTestRunnerTests: XCTestCase {
     }
 
     func testPythonSuiteIsDiscoveredAndFailurePropagates() throws {
-        try executable("shim/python3", event("", "python ${1##*/}", "exit 9"))
+        try executable("shim/python3", event("[ -f \"$1\" ] || exit 99", "python $1", "exit 9"))
         try Data("raise SystemExit(0)\n".utf8).write(to: root.appendingPathComponent("plugin/tests/test-extra.py"))
         XCTAssertNotEqual(try make("test-plugin").status, 0)
-        XCTAssertEqual(events(), ["hook", "python test-extra.py"])
+        XCTAssertEqual(events(), ["hook", "python plugin/tests/test-extra.py"])
     }
 
     func testMissingHookSuiteIsNotZeroTestSuccess() throws {

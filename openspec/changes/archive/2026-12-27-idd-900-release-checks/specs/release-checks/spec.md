@@ -23,7 +23,7 @@
 
 ### Requirement: The tag is made only when every stated version agrees
 
-Before it creates the tag, `scripts/release.sh` SHALL stop unless the tag is `v` and three components of 1 to 19 ASCII digits that fit in Int64, `CHANGELOG.md` has a released header for the version, `mcpb/manifest.json` states it, and `server.json` states it in the entry's `version`, in every package's `version`, in the release tag of every package's download address, and in every version its file name carries. The values SHALL be compared byte for byte inside `ReleaseTool` and SHALL NOT pass through a shell variable. A `version` or `packages` member that is written twice, and a download address that is not `https://HOST/OWNER/REPO/releases/download/vVERSION/FILE`, SHALL count as not agreeing; the fragment and the query of an address SHALL NOT be read. A file that cannot be read SHALL stop the release.
+Before it creates the tag, `scripts/release.sh` SHALL stop unless the tag is `v` and three components of 1 to 19 ASCII digits that fit in Int64, `CHANGELOG.md` has a released header for the version, `mcpb/manifest.json` states it, and `server.json` states it in the entry's `version`, in every package's `version`, in the release tag of every package's download address, and in every version its file name carries. The values SHALL be compared byte for byte inside `ReleaseTool` and SHALL NOT pass through a shell variable. A `version`, `packages` or `identifier` member that is written twice, and a download address that is not `https://HOST/OWNER/REPO/releases/download/vVERSION/FILE` or holds white space or a control character there, SHALL count as not agreeing; the fragment and the query of an address SHALL NOT be read. A file that cannot be read SHALL stop the release.
 
 #### Scenario: A file names another version
 
@@ -50,7 +50,7 @@ Before it creates the tag, `scripts/release.sh` SHALL stop unless the tag is `v`
 
 ### Requirement: The bundle takes its version from its binary
 
-`scripts/package-mcpb.sh` SHALL name the bundle, and write the version file next to the binary, with the version that the packaged binary prints for `--version`, and SHALL refuse to package when the binary fails, prints anything but one canonical version and at most one line feed, does not answer within 5 seconds, or states another version than the packaged manifest. A refusal SHALL leave an existing bundle at the output path unchanged.
+`scripts/package-mcpb.sh` SHALL write the version file next to the binary with the version that the packaged binary prints for `--version`, SHALL use that version in the name of the bundle when the caller gives no output path, and SHALL refuse to package when the binary fails, prints anything but one canonical version and at most one line feed, does not end its output within 5 seconds, or states another version than the packaged manifest. A refusal SHALL leave an existing bundle at the output path unchanged.
 
 #### Scenario: The binary does not confirm the version
 

@@ -22,7 +22,11 @@ public enum VersionChecks {
             guard case .object = package else { return ["\(place) is not an object"] }
             problems.append(mismatch("\(place).version", package.values("version"), version))
             let addresses = package.values("identifier")
-            guard addresses.count == 1, case .string(let address) = addresses[0], let release = releasePath(address) else {
+            guard addresses.count < 2 else {
+                problems.append("\(place).identifier is written \(addresses.count) times")
+                continue
+            }
+            guard case .string(let address)? = addresses.first, let release = releasePath(address) else {
                 problems.append("\(place).identifier holds no release tag, releasing \(quoted(version))")
                 continue
             }
@@ -50,11 +54,13 @@ public enum VersionChecks {
     /// the path counts: a client never sends the fragment, and a query does not say where the file is.
     static func releasePath(_ address: String) -> (tag: String, file: String)? {
         let scheme = "https://"
-        guard address.hasPrefix(scheme), address.unicodeScalars.allSatisfy({ $0.value > 0x20 && $0.value < 0x7F }) else { return nil }
-        let rest = address.dropFirst(scheme.count).prefix { $0 != "?" && $0 != "#" }
-        let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard address.hasPrefix(scheme) else { return nil }
+        // Scalars, not Characters: a combining mark would hide the `?`, `#` or `/` before it.
+        let rest = address.unicodeScalars.dropFirst(scheme.count).prefix { $0 != "?" && $0 != "#" }
+        guard !rest.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control }) else { return nil }
+        let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
         guard parts.count == 7, parts[3] == "releases", parts[4] == "download", parts[5].hasPrefix("v"),
-              parts[0].allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" || $0 == ":" }),
+              parts[0].contains("[") == parts[0].contains("]"),
               [0, 1, 2, 6].allSatisfy({ !parts[$0].isEmpty }) else { return nil }
         return (String(parts[5].dropFirst()), parts[6])
     }

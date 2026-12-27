@@ -12,11 +12,13 @@
 - `release.sh` 開頭編譯一次，之後的檢查與發版說明都呼叫它；`package-mcpb.sh` 沿用同一個執行檔，單獨執行時自己編譯。
 - `VersionTests` 與 `ManifestVersionTests` 直接使用 `ReleaseTools`。
 
-與 Python 版的差別只有三個，不得依性質相似類推第四個：
+與 Python 版的差別：
 
-1. `server.json` 的下載網址不是 `https://` 時，視為沒有 release tag 而拒絕。
-2. JSON 裡重複寫的 `version` 或 `packages` 會被拒絕；Python 版靜靜採用最後一個。
-3. 訊息的文字：缺少的值與不可見字元的寫法不同。
+1. `server.json` 的下載網址不是 `https://`，或主機與路徑裡有空白或控制字元時，視為沒有 release tag 而拒絕。
+2. 重複寫的 `version`、`packages` 或 `identifier` 會被拒絕；Python 版靜靜採用最後一個。
+3. 超過 200 層的 JSON、只有一半的 surrogate 與 `NaN` 這類值，算讀不出的檔案；Python 版讀得進去。
+4. 訊息的文字，以及結束碼：1 是檢查沒過，2 是用法錯誤或檔案讀不出來。`release.sh` 對兩者的處理相同。
+5. `changelog.py entries` 沒有對應的指令：只有測試用過它，測試改讀函式庫。
 
 ## Non-Goals
 

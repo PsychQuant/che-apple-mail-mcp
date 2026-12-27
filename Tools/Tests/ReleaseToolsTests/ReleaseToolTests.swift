@@ -97,7 +97,8 @@ struct PackagedVersionTests {
     @Test(arguments: [
         ("printf '2.99.0\\n'", "does not match mcpb/manifest.json"), ("printf '3.1.0\\nextra\\n'", "invalid version"),
         ("printf '3.1.0\\n\\n'", "invalid version"), ("printf '3.1.0\\0'", "invalid version"), ("printf '\\377'", "invalid version"),
-        ("true", "invalid version"), ("echo fixture-error >&2; exit 1", "(exit 1, stderr 'fixture-error\\n')")
+        ("true", "invalid version"), ("echo 3.1.0; (/bin/sleep 1; echo extra) & exit 0", "invalid version"),
+        ("exec /usr/bin/yes", "timed out"), ("echo fixture-error >&2; exit 1", "(exit 1, stderr 'fixture-error\\n')")
     ])
     func `An answer that is not that version`(_ script: String, _ reason: String) throws {
         guard case .failure(let failure) = try read(script) else { Issue.record("no failure"); return }
@@ -112,7 +113,7 @@ struct PackagedVersionTests {
     }
 
     /// Also when the binary leaves a process behind that keeps its output open.
-    @Test(arguments: ["exec /bin/sleep 30", "/bin/sleep 30 & wait"])
+    @Test(arguments: ["exec /bin/sleep 30", "/bin/sleep 30 & wait", "echo 3.1.0; /bin/sleep 30 & exit 0"])
     func `A binary that does not answer is stopped`(_ script: String) throws {
         let start = ContinuousClock.now
         guard case .failure(let failure) = try read(script, seconds: 1) else { Issue.record("no failure"); return }

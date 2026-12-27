@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// The version of a bundle, asked of the binary that goes into it (#323, #900). A failed, malformed or stuck answer
 /// is an error, never a guess, so that no bundle is published with metadata its binary does not confirm.
@@ -31,42 +32,58 @@ public enum PackagedVersion {
         binary.deletingLastPathComponent().appendingPathComponent(".\(binary.lastPathComponent).version")
     }
 
-    /// The start of what `--version` prints. The output goes to files, not to pipes: a process that the binary leaves
-    /// behind would keep a pipe open past the time limit.
+    /// What `--version` prints, up to the end of its output: a process that the binary leaves behind can still write to
+    /// it. The time limit covers that too.
     private static func ask(_ binary: URL, _ seconds: Double) throws(Failure) -> [UInt8] {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("packaged-version-\(UUID().uuidString)")
-        let output = folder.appendingPathComponent("out"), errors = folder.appendingPathComponent("err")
-        defer { try? FileManager.default.removeItem(at: folder) }
         let process = Process()
-        let ended = DispatchSemaphore(value: 0)
-        do {
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            try Data().write(to: output)
-            try Data().write(to: errors)
-            process.executableURL = binary
-            process.arguments = ["--version"]
-            process.standardInput = FileHandle.nullDevice
-            process.standardOutput = try FileHandle(forWritingTo: output)
-            process.standardError = try FileHandle(forWritingTo: errors)
-            process.terminationHandler = { _ in ended.signal() }
-            try process.run()
-        } catch {
+        let ended = DispatchGroup()
+        let output = Pipe(), errors = Pipe()
+        process.executableURL = binary
+        process.arguments = ["--version"]
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        ended.enter()
+        process.terminationHandler = { _ in ended.leave() }
+        do { try process.run() } catch {
             throw Failure(description: "could not run packaged binary --version: \(error.localizedDescription)")
         }
+        let answer = Start(of: output.fileHandleForReading, ended), complaint = Start(of: errors.fileHandleForReading, ended)
         guard ended.wait(timeout: .now() + seconds) == .success else {
             kill(process.processIdentifier, SIGKILL)
             throw Failure(description: "packaged binary --version timed out after \(Int(seconds)) seconds")
         }
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
-            let detail = VersionChecks.quoted(String(decoding: start(of: errors, 400), as: UTF8.self))
+            let detail = VersionChecks.quoted(String(decoding: complaint.bytes.prefix(400), as: UTF8.self))
             throw Failure(description: "packaged binary --version failed (exit \(process.terminationStatus), stderr \(detail))")
         }
-        return start(of: output, 100)
+        return answer.bytes
     }
 
-    private static func start(of file: URL, _ count: Int) -> [UInt8] {
-        guard let handle = try? FileHandle(forReadingFrom: file) else { return [] }
-        defer { try? handle.close() }
-        return Array((try? handle.read(upToCount: count)) ?? Data())
+    /// Reads a pipe to its end in the background and keeps the first 1,000 bytes, more than any version has.
+    private final class Start: Sendable {
+        private let kept = Mutex<[UInt8]>([])
+        var bytes: [UInt8] { kept.withLock { $0 } }
+
+        init(of pipe: FileHandle, _ ended: DispatchGroup) {
+            let descriptor = pipe.fileDescriptor
+            ended.enter()
+            // A thread of its own: a pipe that stays open would block a shared one.
+            Thread.detachNewThread { [self] in
+                defer { ended.leave() }
+                var buffer = [UInt8](repeating: 0, count: 65_536)
+                while true {
+                    let count = readDescriptor(descriptor, &buffer, buffer.count)
+                    if count < 0 && errno == EINTR { continue }
+                    guard count > 0 else { return }
+                    kept.withLock { $0.append(contentsOf: buffer[..<min(count, 1_000 - $0.count)]) }
+                }
+            }
+        }
     }
+}
+
+/// The system call, whose name `PackagedVersion.read` hides inside the type.
+private func readDescriptor(_ descriptor: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
+    read(descriptor, buffer, count)
 }

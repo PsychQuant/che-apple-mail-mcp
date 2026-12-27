@@ -55,9 +55,11 @@ struct VersionChecksTests {
         VersionChecks.serverEntryProblems(try JSON(parsing: text.utf8), releasing: "9.8.7")
     }
 
-    @Test(arguments: ["Server", "server-9.8.7.mcpb"])
-    func `An entry that agrees passes`(_ file: String) throws {
-        #expect(try Self.problems(Self.entry(address: Self.address("9.8.7", file))) == [])
+    @Test(arguments: [address("9.8.7", "Server"), address("9.8.7", "server-9.8.7.mcpb"), address("9.8.7", "伺服器"),
+                      address("9.8.7", "Server#說明 v9.8.6"), address("9.8.7", "Server?label=測試"),
+                      "https://[2001:db8::1]/o/r/releases/download/v9.8.7/Server"])
+    func `An entry that agrees passes`(_ address: String) throws {
+        #expect(try Self.problems(Self.entry(address: address)) == [])
     }
 
     // spectra-scenario: release-checks / A file names another version / Every place that states the version
@@ -74,6 +76,7 @@ struct VersionChecksTests {
         ("the release tag in packages[0].identifier is '9.8.6'", entry(address: address("9.8.6", "Server"))),
         ("the file name in packages[0].identifier is '9.8.6'", entry(address: address("9.8.7", "server-9.8.6.mcpb"))),
         ("the file name in packages[0].identifier is '9.8.7-rc.1'", entry(address: address("9.8.7", "server-9.8.7-rc.1.mcpb"))),
+        ("packages[0].identifier is written 2 times", entry(address: #"x", "identifier": "\#(address("9.8.7", "Server"))"#)),
         ("packages is missing or empty", #"{"version": "9.8.7", "packages": []}"#),
         ("packages[0] is not an object", #"{"version": "9.8.7", "packages": [1]}"#),
         ("the top level is not an object", "[]")
@@ -88,7 +91,7 @@ struct VersionChecksTests {
     @Test(arguments: [
         "https://example.org/Server", "https://example.org/o/r/releases/latest/download/Server#/releases/download/v9.8.7/Server",
         "https://example.org/Server?from=/releases/download/v9.8.7/Server", "https://[broken/o/r/releases/download/v9.8.7/x",
-        address("9.8.7", "../v9.8.6/Server"), address("9.8.7", ""), "http://example.org/o/r/releases/download/v9.8.7/Server",
+        address("9.8.7", "../v9.8.6/Server"), address("9.8.7", ""), address("9.8.7", "a b"), address("9.8.7\\n", "Server"), "http://example.org/o/r/releases/download/v9.8.7/Server",
         "https:///o/r/releases/download/v9.8.7/Server", "/o/r/releases/download/v9.8.7/Server"
     ])
     func `A tag outside the path is not the release tag`(_ address: String) throws {
