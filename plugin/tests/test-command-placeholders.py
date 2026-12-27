@@ -18,6 +18,7 @@ a scratch directory (#521 diagnosis): `/probe first second` turned `$0` into `fi
 This test reads files only. It does not prove Claude Code's rule; if the rule changes, this test will
 not notice.
 """
+import os
 import itertools
 import json
 from pathlib import Path
@@ -368,7 +369,7 @@ COMMAND_FLAGS = {
     "classify-mail": (),
     "review-draft-render": (),
 }
-_FLAG = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
+_FLAG = re.compile(r"(?<![\w-])--[a-z][\w-]*")
 
 
 def command_text(name: str) -> str:
@@ -570,8 +571,8 @@ class FlagArgumentsTests(unittest.TestCase):
         rule = section(step, "\n6. ", "\n\n")
         self.assertIn("`INDEX_DIR_OVERRIDE`，必須是絕對路徑（以 `/` 開頭）", rule)
         stop = next(line for line in step.split("\n") if line.startswith("上面任何一種錯誤"))
-        for required in ("或 `INDEX_DIR_OVERRIDE` 不是絕對路徑，都停止（`status: bad-arguments`）",
-                         "**不建立目錄、不搬移、不寫任何檔**"):
+        for required in ("或有給 `--index-dir` 而它的值不是絕對路徑，都停止（`status: bad-arguments`；沒給旗標不是錯誤）",
+                         "**不建立歸檔或 index 目錄、不搬移、不寫歸檔與 index 檔**（〈怎麼套用〉的私有暫存檔不算）"):
             with self.subTest(required=required):
                 self.assertIn(required, stop)
 
@@ -586,6 +587,23 @@ class FlagArgumentsTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, rules)
 
+    def test_a_directory_named_like_an_option_gets_its_own_slug_and_is_migrated(self) -> None:
+        # Rule 2 lets `-- -n` through, so the shell lines after it must not read the name as an option.
+        step = section(command_text("archive-mail-rebuild-threads"), "### Step 2", "### Step 3")
+        block = re.search(r"```bash\n(.*?)\n```", step, re.S).group(1)
+        for name, slug in (("-n", "n"), ("--odd", "odd"), ("communication/emails", "communication-emails")):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                (Path(temp) / name).mkdir(parents=True)
+                (Path(temp) / name / ".threads.json").write_text("{}", encoding="utf-8")
+                for shell in (["/bin/bash", "-c"], ["/bin/zsh", "-c"]):
+                    if not Path(shell[0]).exists():
+                        continue
+                    done = subprocess.run([*shell, block], cwd=temp, capture_output=True, text=True, timeout=30,
+                                          env={**os.environ, "archive_dir": name, "INDEX_DIR_OVERRIDE": ""})
+                    self.assertEqual(done.returncode, 0, done.stderr)
+                    self.assertTrue((Path(temp) / ".claude/.mail/state/archives" / slug / "threads.json").is_file(), done.stderr)
+                self.assertFalse((Path(temp) / name / ".threads.json").exists())
+
     def test_every_place_that_asks_the_user_to_rebuild_says_when_to_quote(self) -> None:
         # The recovery step for a broken threads.json: an unquoted path with a space now stops the rebuild.
         for name, count in (("archive-mail", 3), ("archive-mail-tree", 1)):
@@ -593,7 +611,8 @@ class FlagArgumentsTests(unittest.TestCase):
             with self.subTest(command=name):
                 self.assertEqual(len(asks), count)
                 for ask in asks:
-                    self.assertIn("路徑含空白或單引號時用雙引號包住", ask)
+                    self.assertIn("路徑含空白或單引號時用雙引號包住，路徑裡的雙引號與反斜線前面各加一個反斜線", ask)
+        self.ok(r'''"/a/Quarter \"One\"" --index-dir "/b\\s t"''', self.REBUILD, ['/a/Quarter "One"'], "/b\\s t")
         self.ok("\"/a/O'Brien mail\" --index-dir \"/s t\"", self.REBUILD, ["/a/O'Brien mail"], "/s t")
 
 

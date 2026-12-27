@@ -50,7 +50,7 @@ ARGS_RAW: $ARGUMENTS
 6. `--index-dir` 的值存為 `INDEX_DIR_OVERRIDE`，必須是絕對路徑（以 `/` 開頭）。沒給旗標時設為空字串，沿用原本 slug 路徑。
    已登錄樹狀流程使用 registry 的 index_file 所在目錄；直接呼叫則以使用者明確指定的目錄為準。
 
-上面任何一種錯誤，或 `INDEX_DIR_OVERRIDE` 不是絕對路徑，都停止（`status: bad-arguments`），**不建立目錄、不搬移、不寫任何檔**，並輸出其中一句。只指名一個 token，不重印整串 `ARGS_RAW`：
+上面任何一種錯誤，或有給 `--index-dir` 而它的值不是絕對路徑，都停止（`status: bad-arguments`；沒給旗標不是錯誤），**不建立歸檔或 index 目錄、不搬移、不寫歸檔與 index 檔**（〈怎麼套用〉的私有暫存檔不算），並輸出其中一句。只指名一個 token，不重印整串 `ARGS_RAW`：
 
 - `unknown-flag`：`Error: 不認得的旗標 <token>。/archive-mail-rebuild-threads 只支援 --index-dir <絕對路徑>（中間用空白，不用等號）。要用以 - 開頭的目錄名，請放在 -- 之後。`
 - `missing-value` 或不是絕對路徑：`Error: --index-dir 後面要接一個絕對路徑。`
@@ -122,7 +122,7 @@ if __name__ == "__main__":
 
 ```bash
 NAMESPACE_DIR=".claude/.mail"
-SLUG=$(echo "${archive_dir}" | tr '/' '-' | sed 's/^[-.]*//;s/[-.]*$//')
+SLUG=$(printf '%s\n' "${archive_dir}" | tr '/' '-' | sed 's/^[-.]*//;s/[-.]*$//')
 INDEX_DIR="${INDEX_DIR_OVERRIDE:-${NAMESPACE_DIR}/state/archives/${SLUG}}"
 THREADS_FILE="${INDEX_DIR}/threads.json"
 
@@ -130,8 +130,8 @@ mkdir -p "${INDEX_DIR}"
 
 # Auto-migrate legacy(silent)
 if [ ! -f "${THREADS_FILE}" ] && [ -f "${archive_dir}/.threads.json" ]; then
-  mv "${archive_dir}/.threads.json" "${THREADS_FILE}"
-  echo "🔄 Migrated ${archive_dir}/.threads.json → ${THREADS_FILE}"
+  mv -- "${archive_dir}/.threads.json" "${THREADS_FILE}" &&
+    echo "🔄 Migrated ${archive_dir}/.threads.json → ${THREADS_FILE}"
 fi
 
 # Backup existing threads.json before rebuild
@@ -273,7 +273,7 @@ Diff from previous .threads.json:
 | status | 出口 | 意思 | 留下什麼 |
 |--------|------|------|----------|
 | `rebuilt` | Step 6 | 重建完成 | 新的 `threads.json` 與 Step 2 的備份 |
-| `bad-arguments` | Step 1 | 引數不符合 Step 1 的規則（含 `--index-dir` 缺值或不是絕對路徑、不認得的旗標、引號不成對、recipe 無法執行），或 archive 目錄不存在 | 什麼都沒寫 |
+| `bad-arguments` | Step 1 | 引數不符合 Step 1 的規則（含 `--index-dir` 缺值或不是絕對路徑、不認得的旗標、引號不成對、recipe 無法執行），或 archive 目錄不存在 | 歸檔與 index 都沒動 |
 | `order-unavailable` | Step 4 | 拿不到排序的執行能力 | `threads.json` 未重建；Step 2 可能已搬移 legacy 檔並留下備份 |
 
 ## Legacy md 的 backfill 策略
