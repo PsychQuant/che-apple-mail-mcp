@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The description of `get_mail_log_events` no longer says that it has no passed
+  live check: 6.3.0 passed one against the real unified log on 2026-12-27
+  ([#834](https://github.com/PsychQuant/che-apple-mail-mcp/issues/834)). The
+  `events` filter was not part of it, and its own description still says so.
+
 ## [6.3.0] - 2026-12-26
 
 ### Changed
