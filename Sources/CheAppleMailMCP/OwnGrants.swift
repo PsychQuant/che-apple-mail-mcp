@@ -144,7 +144,8 @@ enum OwnGrants {
     static func readsGrants(_ mode: RunMode) -> Bool {
         switch mode {
         case .server, .setup, .checkFDA, .checkFDAQuiet, .printTCCPath, .checkInstalls: return true
-        case .version, .ownGrants, .setDirectTransportCredential, .forgetDirectTransportSend, .draftReview, .usageError:
+        case .version, .ownGrants, .setDirectTransportCredential, .forgetDirectTransportSend, .draftReview, .archiveRegistry,
+             .archiveDistribution, .usageError:
             return false
         }
     }

@@ -30,7 +30,7 @@
 
 ## Implementation Contract
 
-`plugin/scripts/archive_registry.py` 提供 importable Registry + Snapshot + plan 與 JSON CLI；輸入錯誤為具 target 的結構化 error，非零 exit，CLI 不寫入 registry／archive。schema 嚴格檢查 unknown keys、bool 當 version、重複 ID、canonical 路徑共用、dangling parent、cycle。snapshot 讀 index keys 不是掃 md 當去重來源；md 存在與否只是位置證據。
+`Sources/ArchiveTree`（伺服器執行檔的 `--archive-registry`；#900 之前是 `archive_registry.py`）提供 Registry + Snapshot + plan 與 JSON CLI；輸入錯誤為具 target 的結構化 error，非零 exit，CLI 不寫入 registry／archive。schema 嚴格檢查 unknown keys、bool 當 version、重複 ID、canonical 路徑共用、dangling parent、cycle。snapshot 讀 index keys 不是掃 md 當去重來源；md 存在與否只是位置證據。
 
 後續 executor / SOP 的接受條件包括 failure injection：目的地成功前、目的地 index 成功後、來源 tombstone 後中斷皆可復原且不重抓／不丟檔。既有未註冊使用者及外部 distributed_archives 保持相容，但 scope 內同一 target 不由兩套來源互相猜測。core 測試不能代替 executor／SOP 驗證。
 
@@ -44,7 +44,7 @@
 
 ## Executor 介面（2026-09-14 實作）
 
-`archive_distribution.py execute --plan <json> --manifest <json>` 接受已預覽的 plan 與完整 stage bundle；`resume --job-id <uuid>` 接續同一工作。暫存目錄內的 Markdown 與附件會先封存到私有 journal blobs，之後不依賴原始 stage。
+`--archive-distribution execute --plan <json> --manifest <json>`（#900 之前是 `archive_distribution.py`）接受已預覽的 plan 與完整 stage bundle；`resume --job-id <uuid>` 接續同一工作。暫存目錄內的 Markdown 與附件會先封存到私有 journal blobs，之後不依賴原始 stage。
 
 manifest 的 messages 含 message_id、markdown（stage 相對路徑）、filename（單一 .md 名稱）、entry（date/subject/thread_key）、attachments（file/intake_path/destination_path）。附件目的地相對 workspace；若為絕對路徑，必須位於該 target 的 workspace／output 或明確登錄的 `attachment_roots`。新 optional attachment_roots 為絕對目錄陣列，缺省為空；不擴張到 home 任意位置。
 
@@ -62,4 +62,4 @@ executor 驗證 staged Message-ID，並依已知附件清單改寫兩份 Markdow
 registry 要求各 target 的 index parent 不共用，確保 threads.json 唯一歸屬。rebuild-threads 新增明確 --index-dir，tree SOP 傳入 registry index_file 的 parent，避免以不同 slug 寫錯 state。分派回傳 reconcile_required 與 reconcile_targets，完整成功仍待既有 date/index/thread gate。
 
 
-準備階段也先建立 `state.json`（phase=preparing），每個 blob 的 inode 與目錄項 fsync 後、寫入私人內容之前，先持久記錄所有權。preparation 失敗會依 inode 清理；程序退出後，下次 execute 先清理舊 preparing 工作再開始。未知 inode 的檔案保留且回報，不從名稱或 hash 猜所有權。測試包含在附件已複製但 prepared 尚未提交時以 os._exit 終止，重試後清掉舊工作已知 blob，保留未知檔案。
+準備階段也先建立 `state.json`（phase=preparing），每個 blob 的 inode 與目錄項 fsync 後、寫入私人內容之前，先持久記錄所有權。preparation 失敗會依 inode 清理；程序退出後，下次 execute 先清理舊 preparing 工作再開始。未知 inode 的檔案保留且回報，不從名稱或 hash 猜所有權。測試包含在附件已複製但 prepared 尚未提交時中斷，重試後清掉舊工作已知 blob，保留未知檔案。

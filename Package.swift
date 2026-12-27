@@ -43,9 +43,15 @@ let package = Package(
             name: "DraftReview",
             path: "Sources/DraftReview"
         ),
+        // `--archive-registry` and `--archive-distribution` (#900): the registered archive folders, offline.
+        .target(
+            name: "ArchiveTree",
+            path: "Sources/ArchiveTree"
+        ),
         .executableTarget(
             name: "CheAppleMailMCP",
             dependencies: [
+                "ArchiveTree",
                 "DraftReview",
                 .product(name: "CheMCPKit", package: "che-mcp-kit-swift"),
                 .product(name: "SwiftMail", package: "SwiftMail"),
@@ -61,6 +67,11 @@ let package = Package(
             name: "MailSQLiteTests",
             dependencies: ["MailSQLite"],
             path: "Tests/MailSQLiteTests"
+        ),
+        .testTarget(
+            name: "ArchiveTreeTests",
+            dependencies: ["ArchiveTree"],
+            path: "Tests/ArchiveTreeTests"
         ),
         .testTarget(
             name: "DraftReviewTests",
