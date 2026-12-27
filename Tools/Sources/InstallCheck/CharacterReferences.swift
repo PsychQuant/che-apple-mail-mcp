@@ -46,7 +46,7 @@ enum CharacterReferences {
         if isClosed, let value = named[name.string + ";"] { return (Text(value.unicodeScalars), name.endIndex + 1) }
         if isClosed, symbols.contains(name.string) { return (["\u{FFFD}"], name.endIndex + 1) }
         guard let prefix = open.first(where: { name.string.unicodeScalars.starts(with: $0.unicodeScalars) }) else { return nil }
-        let end = start + prefix.count
+        let end = start + prefix.unicodeScalars.count
         return (Text(named[prefix]!.unicodeScalars), isClosed && end == name.endIndex ? end + 1 : end)
     }
 

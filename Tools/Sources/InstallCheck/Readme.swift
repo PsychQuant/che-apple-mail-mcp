@@ -44,7 +44,7 @@ struct Readme {
         let prefix = "https://github.com/"
         var name = Text(source.unicodeScalars)
         if name.starts(with: prefix, at: 0) {
-            name.removeFirst(prefix.count)
+            name.removeFirst(prefix.unicodeScalars.count)
             if name.count >= 4, name.starts(with: ".git", at: name.count - 4) { name.removeLast(4) }
         }
         let parts = name.split(separator: "/", omittingEmptySubsequences: false)
