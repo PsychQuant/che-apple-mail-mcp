@@ -9,11 +9,11 @@ public enum PackagedVersion {
     }
 
     /// The version that both the binary and the manifest state.
-    public static func read(binary: URL, manifest: Data, seconds: Double = 5) throws(Failure) -> String {
-        guard let json = try? JSON(parsing: manifest), json.values("version").count == 1 else {
+    public static func read(binary: URL, manifest: JSON, seconds: Double = 5) throws(Failure) -> String {
+        guard manifest.values("version").count == 1 else {
             throw Failure(description: "cannot read packaged manifest version")
         }
-        guard case .string(let stated) = json.values("version")[0], ReleaseVersion.isCanonical(stated) else {
+        guard case .string(let stated) = manifest.values("version")[0], ReleaseVersion.isCanonical(stated) else {
             throw Failure(description: "manifest version must be a canonical MAJOR.MINOR.PATCH value")
         }
         var answer = try ask(binary, seconds)

@@ -35,6 +35,7 @@ struct ReleaseToolTests {
             let broken = try run(Repository.tool, ["check-server-json", "9.8.7"], in: folder)
             #expect(broken.status == 2)
             #expect(broken.errors.contains("could not read server.json"))
+            #expect(try run(Repository.tool, ["packaged-version", "/bin/echo", "server.json"], in: folder).status == 2)
         }
     }
 
@@ -85,8 +86,9 @@ struct PackagedVersionTests {
             let binary = folder.appendingPathComponent("Server")
             try Data("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\n\(script)\n".utf8).write(to: binary)
             try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+            let manifest = try JSON(parsing: manifest.utf8)
             return Result { () throws(PackagedVersion.Failure) in
-                try PackagedVersion.read(binary: binary, manifest: Data(manifest.utf8), seconds: seconds)
+                try PackagedVersion.read(binary: binary, manifest: manifest, seconds: seconds)
             }
         }
     }
@@ -107,7 +109,7 @@ struct PackagedVersionTests {
         #expect(failure.description.contains(reason), "\(failure)")
     }
 
-    @Test(arguments: [#"{"version": "3.1.0\n"}"#, #"{"version": "3.1.\u00000"}"#, #"{"version": 3.1}"#, #"{"version": null}"#, "{}", "{",
+    @Test(arguments: [#"{"version": "3.1.0\n"}"#, #"{"version": "3.1.\u00000"}"#, #"{"version": 3.1}"#, #"{"version": null}"#, "{}",
                       #"{"version": "3.1.0", "version": "3.1.0"}"#, #"{"version": "03.1.0"}"#])
     func `A manifest without a canonical version`(_ manifest: String) throws {
         guard case .failure(let failure) = try read("printf '3.1.0\\n'", manifest: manifest) else { Issue.record("no failure"); return }
@@ -124,9 +126,10 @@ struct PackagedVersionTests {
     }
 
     @Test func `A binary that cannot run`() throws {
+        let manifest = try JSON(parsing: #"{"version": "3.1.0"}"#.utf8)
         try withFolder { folder in
             _ = #expect(throws: PackagedVersion.Failure.self) {
-                try PackagedVersion.read(binary: folder.appendingPathComponent("none"), manifest: Data(#"{"version": "3.1.0"}"#.utf8))
+                try PackagedVersion.read(binary: folder.appendingPathComponent("none"), manifest: manifest)
             }
         }
     }

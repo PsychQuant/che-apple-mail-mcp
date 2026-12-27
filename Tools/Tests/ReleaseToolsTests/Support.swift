@@ -32,7 +32,7 @@ func run(_ program: URL, _ arguments: [String], in folder: URL, environment: [St
     process.standardOutput = try FileHandle(forWritingTo: output)
     process.standardError = try FileHandle(forWritingTo: errors)
     try process.run()
-    let limit = DispatchWorkItem { process.terminate() }
+    let limit = DispatchWorkItem { if process.isRunning { kill(process.processIdentifier, SIGKILL) } }
     DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
     process.waitUntilExit()
     limit.cancel()

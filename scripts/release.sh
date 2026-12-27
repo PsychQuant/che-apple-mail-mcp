@@ -57,7 +57,7 @@ TITLE="${2:-$VERSION}"
 
 # The checks below that read a version are one Swift tool (#900). Built here, once: an `if !` around
 # `swift run` would report a tool that does not compile as a failed check.
-TOOLS_DIR="$(cd "$(dirname "$0")/../Tools" && pwd)"
+TOOLS_DIR="$(cd "$(dirname "$0")/../Tools" >/dev/null && pwd)"
 swift build --package-path "$TOOLS_DIR" --product ReleaseTool >&2 || die "could not build Tools/ReleaseTool"
 RELEASE_TOOL="$(swift build --package-path "$TOOLS_DIR" --show-bin-path)/ReleaseTool"
 export RELEASE_TOOL

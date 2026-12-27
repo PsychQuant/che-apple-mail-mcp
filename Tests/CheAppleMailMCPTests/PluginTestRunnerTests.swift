@@ -46,18 +46,7 @@ final class PluginTestRunnerTests: XCTestCase {
         process.environment = ProcessInfo.processInfo.environment
             .filter { !["MAKEFLAGS", "MFLAGS", "MAKELEVEL"].contains($0.key) }
             .merging(["PATH": path, "RUNNER_FIXTURE_ROOT": root.path]) { $1 }
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = output
-        process.standardInput = FileHandle.nullDevice
-        try process.run()
-        // A minute is far more than any of these runs needs: a run that hangs fails instead of holding the suite.
-        let limit = DispatchWorkItem { process.terminate() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
-        defer { limit.cancel() }
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        return try outcome(of: process)
     }
 
     private func events() -> [String] {
