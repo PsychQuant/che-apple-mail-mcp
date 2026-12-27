@@ -1,0 +1,70 @@
+import Foundation
+import ReleaseTools
+
+struct Stopped: Error, CustomStringConvertible { let description: String }
+
+extension JSON {
+    subscript(key: String) -> JSON { values(key).first ?? .null }
+    var string: String? { if case .string(let value) = self { value } else { nil } }
+    var int: Int? { if case .number(let value) = self { Int(value) } else { nil } }
+    var bool: Bool? { if case .bool(let value) = self { value } else { nil } }
+    var array: [JSON] { if case .array(let values) = self { values } else { [] } }
+    var keys: Set<String> { if case .object(let members) = self { Set(members.map(\.key)) } else { [] } }
+}
+
+/// A server binary that is driven over MCP on its standard input and output.
+final class Server {
+    struct Answer {
+        let isError: Bool
+        let text: String
+        /// The text as JSON; null when it is none, as an error message.
+        let json: JSON
+    }
+
+    private let process = Process(), input = Pipe(), output = Pipe()
+    private var rest = Data(), lastID = 0
+
+    init(_ binary: String) throws {
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        _ = try request("initialize", ["protocolVersion": "2024-11-05", "capabilities": [String: Any](),
+                                       "clientInfo": ["name": "mail-log-check", "version": "1"]])
+        try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+    }
+
+    /// The server ends with its input. It is killed when it does not.
+    func stop() {
+        try? input.fileHandleForWriting.close()
+        let limit = Date(timeIntervalSinceNow: 5)
+        while process.isRunning, Date() < limit { Thread.sleep(forTimeInterval: 0.05) }
+        if process.isRunning { kill(process.processIdentifier, SIGKILL) }
+    }
+
+    private func send(_ message: [String: Any]) throws {
+        try input.fileHandleForWriting.write(contentsOf: JSONSerialization.data(withJSONObject: message) + Data("\n".utf8))
+    }
+
+    func request(_ method: String, _ parameters: [String: Any] = [:]) throws -> JSON {
+        lastID += 1
+        try send(["jsonrpc": "2.0", "method": method, "params": parameters, "id": lastID])
+        while true {
+            while let end = rest.firstIndex(of: UInt8(ascii: "\n")) {
+                let message = try JSON(parsing: rest[..<end])
+                rest = Data(rest[(end + 1)...])
+                if message["id"].int == lastID { return message["result"] }
+            }
+            let more = output.fileHandleForReading.availableData
+            guard !more.isEmpty else { throw Stopped(description: "the server closed its output") }
+            rest += more
+        }
+    }
+
+    func call(_ arguments: [String: Any]) throws -> Answer {
+        let result = try request("tools/call", ["name": "get_mail_log_events", "arguments": arguments])
+        let text = result["content"].array.compactMap { $0["text"].string }.joined()
+        return Answer(isError: result["isError"].bool ?? false, text: text, json: (try? JSON(parsing: text.utf8)) ?? .null)
+    }
+}

@@ -8,12 +8,15 @@ let package = Package(
     platforms: [.macOS("26.0")],
     products: [
         .library(name: "ReleaseTools", targets: ["ReleaseTools"]),
-        .executable(name: "ReleaseTool", targets: ["ReleaseTool"])
+        .executable(name: "ReleaseTool", targets: ["ReleaseTool"]),
+        .executable(name: "MailLogCheck", targets: ["MailLogCheck"])
     ],
     targets: [
         .target(name: "ReleaseTools"),
         .target(name: "InstallCheck", dependencies: ["ReleaseTools"]),
         .executableTarget(name: "ReleaseTool", dependencies: ["ReleaseTools", "InstallCheck"]),
-        .testTarget(name: "ReleaseToolsTests", dependencies: ["ReleaseTools", "InstallCheck", "ReleaseTool"])
+        .target(name: "MailLogRules"),
+        .executableTarget(name: "MailLogCheck", dependencies: ["MailLogRules", "ReleaseTools"]),
+        .testTarget(name: "ReleaseToolsTests", dependencies: ["ReleaseTools", "InstallCheck", "MailLogRules", "ReleaseTool"])
     ]
 )
