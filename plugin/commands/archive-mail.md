@@ -1064,10 +1064,10 @@ def classify_mailboxes(mailboxes, drop_names):
 ```
 <!-- archive-mail-dropset-recipe:end -->
 
-**每次搜尋都要讀 `truncated`（#664，本步每一個 `search_emails` 都適用：(1)、(2)、Tier 2、3b、3c）**：`limit: 100` 只是起點。回傳的 envelope 若是 `truncated: true`，手上只是其中一頁，不是全部結果，不得直接往下走。跑完一輪搜尋後，把每次搜尋寫成一筆 `{"axis", "account_name", "query", "limit", "response"}`（`axis` 是 `sender`／`recipient`／`subject`／`thread`，3c 一律寫 `thread`；沒帶帳號時 `account_name` 寫 `null`；`response` 只需要 envelope 的 `returned` 與 `truncated`，工具回錯誤時寫 `null`），用 `Write` 存成私有目錄裡的 JSON 檔，路徑走 argv，跑下面的 recipe：
+**每次搜尋都要讀 `truncated`（#664，本步每一個 `search_emails` 都適用：(1)、(2)、Tier 2、3b、3c）**：`limit: 100` 只是起點。回傳的 envelope 若是 `truncated: true`，手上只是其中一頁，不是全部結果，不得直接往下走。跑完一輪搜尋後，把每次搜尋寫成一筆 `{"axis", "account_name", "query", "limit", "response"}`（`axis` 是 `sender`／`recipient`／`subject`／`thread`，3c 一律寫 `thread`；沒帶帳號時 `account_name` 寫 `null`；`response` 只需要 envelope 的 `returned` 與 `truncated`；工具回錯誤、或回傳裡沒有可讀的結果列時寫 `null`），用 `Write` 存成私有目錄裡的 JSON 檔，路徑走 argv，跑下面的 recipe：
 
-1. `searches_to_rerun(searches)` 列出要重跑的搜尋與新的 `limit`。其他參數不變，只提高 `limit` 重跑，用新的一頁**取代**舊的一頁，並更新那一筆的 `limit` 與 `response`。重複到它回空清單。3c 的搜尋依賴前面的結果，所以 (1)、(2)、3b 先跑到完整才展開 3c，再對 3c 做同一輪檢查。
-2. 重跑時工具回錯誤：保留前一頁的列，那一筆的 `response` 寫 `null`。
+1. `searches_to_rerun(searches)` 列出要重跑的搜尋與新的 `limit`。其他參數不變，只提高 `limit` 重跑，用新的一頁**取代**舊的一頁，並更新那一筆的 `limit` 與 `response`。重複到它回空清單。3c 的搜尋依賴前面的結果，所以 (1)、(2)、3b 先重跑到它回空清單才展開 3c（到上限仍不完整的也照樣用已取得的列展開），再對 3c 做同一輪檢查。
+2. 重跑時工具回錯誤、或沒有可讀的結果列：保留前一頁的列，那一筆的 `response` 寫 `null`。
 3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理（`thread` 另見下段），但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7（已登錄的目標沒有這兩處，改列在 `archive-mail-tree.md` 第 2 節的預覽與第 5 節的報告），不得當成完整結果。
 
 上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。主旨短的信不到 500 筆也會比對到不相干的信（`hi` 會比對到 `shipping notice`），所以 3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完），`thread_rows(search, rows)` 只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。100 筆以內的一頁不過濾。代價是前綴不在清單裡的回覆（例如 `AW:`）也會被濾掉，除非 (1)、(2)、3b 找得到它；Step 8b 的警告會註明這個原因。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
@@ -1088,6 +1088,8 @@ def _is_count(value):
 def _returned(response):
     """How many rows the page holds: the envelope's `returned`, else the length of its rows; None when unreadable."""
     if isinstance(response, dict):
+        if "results" in response and not isinstance(response["results"], list):
+            return None   # a count without its rows is not a page
         if _is_count(response.get("returned")):
             return response["returned"]
         response = response.get("results")
@@ -1318,8 +1320,9 @@ def _bare_email(addr_field):
 
 
 def _bare_subject(subject):
-    """Strip leading Re:/Fwd:/FW:/转发:/轉寄:/回覆:/回复: prefixes (case-insensitive); lowercase."""
-    s = subject or ""
+    """Strip leading Re:/Fwd:/FW:/转发:/轉寄:/回覆:/回复: prefixes (case-insensitive) and outer blanks; lowercase.
+    The blanks go first: one before `Re:` does not make another thread (the 3c searches read it the same way)."""
+    s = (subject or "").strip()
     while True:
         m = _RE_FWD_PREFIX.match(s)
         if not m:

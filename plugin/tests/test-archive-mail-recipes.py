@@ -846,6 +846,23 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
                 self.assertFalse(self.ns["thread_narrowed"](search))
                 self.assertEqual(self.ns["thread_rows"](search, self.ROWS), self.ROWS)
 
+    def test_the_narrowed_page_and_the_grouping_agree_on_outer_blanks(self):
+        for subject in ("Plan", " Re: Plan", "Re:  Plan ", "\tFwd: Re: Plan", "  Plan"):
+            with self.subTest(subject=subject):
+                self.assertEqual(self.ns["_bare_subject"](subject), self.ns["thread_subject"](subject).lower())
+
+    def test_a_count_without_rows_is_not_a_page(self):
+        search = {"axis": "sender", "account_name": None, "query": "q", "limit": 500,
+                  "response": {"returned": 120, "truncated": False, "results": None}}
+        self.assertEqual(self.ns["search_state"](search), ("unreadable", None))
+        self.assertEqual(len(self.ns["incomplete_searches_report"]([search])), 4)
+
+    def test_a_search_at_its_ceiling_does_not_block_the_thread_searches(self):
+        capped = {"axis": "sender", "account_name": None, "query": "q", "limit": 10000,
+                  "response": {"returned": 10000, "truncated": True}}
+        self.assertEqual(self.ns["searches_to_rerun"]([capped]), [])
+        self.assertIn("到上限仍不完整的也照樣用已取得的列展開", sop_section("### Step 3:"))
+
     def test_the_filter_keeps_every_row_step_4_0_puts_in_the_same_thread(self):
         cut_off = self.search(9999, 500, "thread", query=self.ns["thread_query"]("Re: Plan"))
         same = self.ns["_bare_subject"]("Re: Plan")
@@ -866,7 +883,7 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
         rule = step[:step.index("**(2) 寄出的郵件**")]
         for word in ("**每次搜尋都要讀 `truncated`（#664", "(1)、(2)、Tier 2、3b、3c", "`searches_to_rerun(searches)`",
                      "`incomplete_searches_report(searches)`", "先判定完整再套 mailbox 後過濾",
-                     "用新的一頁**取代**舊的一頁", "重跑時工具回錯誤：保留前一頁的列",
+                     "用新的一頁**取代**舊的一頁", "重跑時工具回錯誤、或沒有可讀的結果列：保留前一頁的列",
                      "3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完）",
                      "`thread_rows(search, rows)` 只留下 bare subject 與查詢相同", "100 筆以內的一頁不過濾",
                      "`archive-mail-tree.md` 第 2 節的預覽與第 5 節的報告"):
