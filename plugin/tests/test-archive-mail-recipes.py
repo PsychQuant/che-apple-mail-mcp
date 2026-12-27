@@ -57,8 +57,10 @@ def changelog_entries(changelog):
         elif line.startswith("  ") and open_entry:
             entries[-1] += blanks + "\n" + line
             blanks = ""
+        elif open_entry and not blanks and not line.startswith("#"):
+            entries[-1] += "\n" + line   # Markdown reads text at the margin as the same paragraph
         else:
-            open_entry = False   # a heading or text at the margin ends the entry before it
+            open_entry = False   # a heading, or text at the margin after a blank line, ends the entry before it
     return entries
 
 
@@ -100,6 +102,10 @@ class ChangelogEntryTests(unittest.TestCase):
         entry = changelog_entry(604, "The scan recipe is new", text)
         self.assertTrue(entry.endswith("belongs to it.\n\n  So does this."), entry)
         self.assertEqual(len(changelog_entries(text)), len(changelog_entries(self.TEXT)))
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\nSo does this.\n")
+        self.assertTrue(changelog_entry(604, "The scan recipe is new", text).endswith("to it.\nSo does this."))
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\n\nThis does not.\n")
+        self.assertTrue(changelog_entry(604, "The scan recipe is new", text).endswith("belongs to it."))
 
     def test_a_later_mention_and_a_later_heading_do_not_change_the_choice(self):
         entry = changelog_entry(604, "The scan recipe is new", self.TEXT)
