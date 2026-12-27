@@ -2372,7 +2372,9 @@ _NAMED_ZONES = {"UT": 0, "UTC": 0, "GMT": 0, "Z": 0, "EST": -5, "EDT": -4,
                 "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}
 
 
-def _without_date_comments(value):
+def _without_date_comments(value, unbalanced=False):
+    """The value without its comments; None for unbalanced parentheses. With `unbalanced`, a stray one is a blank and a
+    truncated comment runs to the end."""
     output, depth, escaped = [], 0, False
     for character in value:
         if depth:
@@ -2387,11 +2389,13 @@ def _without_date_comments(value):
         elif character == "(":
             depth = 1
             output.append(" ")
-        elif character == ")":
+        elif character == ")" and not unbalanced:
             return None
+        elif character == ")":
+            output.append(" ")
         else:
             output.append(character)
-    return None if depth else " ".join("".join(output).split())
+    return None if depth and not unbalanced else " ".join("".join(output).split())
 
 
 def _loose_month(token):
@@ -2516,28 +2520,11 @@ def _loose_clock_text(fields):
         ".%06d" % microsecond if microsecond else "")
 
 
-def _loose_texts(value):
-    """The readings of a value to try, best first: without its comments, a truncated one running to the end; then with
-    every parenthesis blanked, which keeps a day that only stands inside an unbalanced one."""
-    value = value.strip().strip("\ufeff")
-    text = _without_date_comments(value)
-    if text is not None:
-        return [text]
-    closed = next((text for text in map(_without_date_comments, (value + ")" * n for n in range(1, 4)))
-                   if text is not None), None)
-    blanked = " ".join(re.sub(r"[()]", " ", value).split())
-    return [blanked] if closed is None else [closed, blanked]
-
-
-def _loose_day_and_clock(value):
-    """(day, clock) as written, for a value parse_archive_date refuses; None when no day can be read. Any zone or
-    offset in the text is ignored: the clock is the one the sender wrote."""
-    if not isinstance(value, str) or re.match(r"\s*[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+def _loose_reading(text):
+    """(day, clock) as written in a text without parentheses; None when no day can be read."""
+    if re.search(r"[\x00-\x1f]", text):
         return None
-    # A truncated or stray comment cannot change the day, so unbalanced parentheses are not rejected.
-    for text, pattern in ((text, pattern) for text in _loose_texts(value) for pattern in _LOOSE):
-        if re.search(r"[\x00-\x1f]", text):
-            continue
+    for pattern in _LOOSE:
         match = pattern.fullmatch(text)
         if match is None:
             continue
@@ -2559,6 +2546,22 @@ def _loose_day_and_clock(value):
         except (KeyError, ValueError, OverflowError):
             continue
     return None
+
+
+def _loose_day_and_clock(value):
+    """(day, clock) as written, for a value parse_archive_date refuses; None when no day can be read. Any zone or
+    offset in the text is ignored: the clock is the one the sender wrote."""
+    if not isinstance(value, str) or re.match(r"\s*[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return None
+    value = value.strip().strip("\ufeff")
+    text = _without_date_comments(value)
+    if text is not None:
+        return _loose_reading(text)
+    # A truncated or stray comment cannot change the day, so unbalanced parentheses are blanked instead of rejected.
+    # The clock must not come from inside a comment, though: it is read again without the comments, for the same day.
+    blanked = _loose_reading(" ".join(re.sub(r"[()]", " ", value).split()))
+    closed = _loose_reading(_without_date_comments(value, unbalanced=True))
+    return closed if blanked and closed and closed[0] == blanked[0] else blanked
 
 
 def to_ymd(value):

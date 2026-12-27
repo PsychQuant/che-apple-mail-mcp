@@ -1021,6 +1021,8 @@ class ArchiveThreadOrderTests(unittest.TestCase):
                  "Tue, 30 Jun 2026 09:00:00 PM (UTC": "21:00:00",        # the marker itself still counts
                  "Tue, 30 Jun 2026 09:00:00 (local time) PM +0000 (UTC": "21:00:00",
                  "Tue, 30 Jun 2026 (10:00 meeting) 20:00:00 +0000 (UTC": "20:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift)) +0000": "09:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift) +0000)": "09:00:00",
                  "(PM, 30 Jun 2026 09:00:00 CST": "09:00:00",            # the day stands inside the open parenthesis
                  "Tue, 30 Jun 2026 09:00:00 CST)": "09:00:00", "Tue, 30 Jun 2026 09:00:00 (a (b": "09:00:00",
                  "Tue, 30 Jun 2026 10:00:00.500 +0000": "10:00:00.500000",
@@ -1029,6 +1031,10 @@ class ArchiveThreadOrderTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(self.dates["parse_archive_date"](value))
                 self.assertEqual(key(value), ("2026-06-30", clock))
+        # The day, and with it the index audit, stays what it was: only the clock is read without the comments.
+        for value in ("Tue, 30 Jun 2026 (UTC", "Tue, 30 Jun 2026 (local time) 20:00:00 +0000 (UTC",
+                      "Tue Jun 30 10:00:00 2026 (UTC 0800"):
+            self.assertIsNone(self.dates["to_ymd"](value), value)
         self.assertLess(key("2026-06-30T10:00:00.250Z"), key("Tue, 30 Jun 2026 10:00:00.500 +0000"))
 
     def test_shapes_the_day_reader_reads_and_the_parser_refuses(self):
