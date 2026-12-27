@@ -16,8 +16,8 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-# Matched against the path of the address only: a client never sends the fragment, and a query names nothing.
-ADDRESS = re.compile(r'/releases/download/v([^/]*)/([^/]*)')
+# The whole path of the address, /OWNER/REPO/releases/download/vVERSION/FILE: a client never sends the fragment, and a query names nothing.
+ADDRESS = re.compile(r'/[^/]+/[^/]+/releases/download/v([^/]*)/([^/]+)')
 FILE_VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2}(?:-(?:alpha|beta|rc)(?:[.-]?[0-9]+)*)?')
 
 
@@ -43,7 +43,7 @@ def problems(entry, want):
             return [f'{where} is not an object']
         found.append((f'{where}.version', package.get('version')))
         address = package.get('identifier')
-        parts = ADDRESS.search(address_path(address))
+        parts = ADDRESS.fullmatch(address_path(address))
         found.append((f'the release tag in {where}.identifier', parts.group(1) if parts else None))
         for in_name in FILE_VERSION.findall(parts.group(2)) if parts else []:
             found.append((f'the file name in {where}.identifier', in_name))

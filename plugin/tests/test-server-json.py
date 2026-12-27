@@ -93,7 +93,8 @@ class ServerJsonTests(unittest.TestCase):
     def test_a_tag_outside_the_path_is_not_the_release_tag(self):
         # A client does not send the fragment, and what a query says is not where the file is.
         for address in ("https://example.org/o/r/releases/latest/download/Server#/releases/download/v9.8.7/Server",
-                        "https://example.org/Server?from=/releases/download/v9.8.7/Server", "https://[broken/x"):
+                        "https://example.org/Server?from=/releases/download/v9.8.7/Server", "https://[broken/x",
+                        ADDRESS.format("9.8.7", "../v9.8.6/Server"), ADDRESS.format("9.8.7", "")):
             made = entry()
             made["packages"][0]["identifier"] = address
             with self.subTest(address):
