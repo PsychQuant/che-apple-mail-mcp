@@ -1,3 +1,4 @@
+import ArchiveTree
 import DraftReview
 import Foundation
 
@@ -33,6 +34,8 @@ public enum RunMode: Equatable {
     case ownGrants
     /// `--draft-review …` (#900): prepare or compare captured mails, offline. Everything after the flag is its own.
     case draftReview([String])
+    case archiveRegistry([String])
+    case archiveDistribution([String])
     /// A direct-transport flag without its value, or both at once.
     case usageError(String)
 
@@ -44,7 +47,12 @@ public enum RunMode: Equatable {
         let words = Array(arguments.dropFirst())
         if words == [ownGrantsFlag] { return .ownGrants }
         // First, because a file name after it can look like any of the flags below.
-        if words.first == DraftReviewCommand.flag { return .draftReview(Array(words.dropFirst())) }
+        switch words.first {
+        case DraftReviewCommand.flag: return .draftReview(Array(words.dropFirst()))
+        case ArchiveCommands.registryFlag: return .archiveRegistry(Array(words.dropFirst()))
+        case ArchiveCommands.distributionFlag: return .archiveDistribution(Array(words.dropFirst()))
+        default: break
+        }
         let credential = words.firstIndex(of: "--direct-transport-set-credential")
         let forget = words.firstIndex(of: "--direct-transport-forget")
         if credential != nil && forget != nil {

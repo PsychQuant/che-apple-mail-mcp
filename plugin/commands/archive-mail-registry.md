@@ -1,7 +1,7 @@
 ---
 description: "列出歸檔目標、檢查組織階層與 index 歷史，或依已確認計畫執行／恢復分派"
 argument-hint: "[list | validate | snapshot <target-id> | plan <target-id> <candidates.json> | execute <plan.json> <manifest.json> | resume <job-id>]"
-allowed-tools: Read, Write, Glob, Bash(python3:*)
+allowed-tools: Read, Write, Glob, Bash("${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry *), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-distribution *)
 ---
 
 # 歸檔目標登錄與分派
@@ -12,13 +12,13 @@ allowed-tools: Read, Write, Glob, Bash(python3:*)
 
 ## 只讀命令
 
-先定位**目前載入的 plugin 根目錄**（以下 `<plugin-root>`），不要假設使用者 cwd 有 `plugin/`。執行固定 helper，路徑使用獨立 shell 引數／正確引用，不將 registry 內容當程式碼。
+helper 是伺服器執行檔的兩個工具，一律經過 `mail-tool.sh` 呼叫。路徑使用獨立 shell 引數／正確引用，不將 registry 內容當程式碼。輸出以 `MAIL_TOOL_UNAVAILABLE:` 開頭（結束碼 69）表示裝的執行檔不在或太舊：把訊息告訴使用者並停止，不自己讀寫登錄檔、index 或 journal 來代替。
 
 ```bash
-python3 "<plugin-root>/scripts/archive_registry.py" list
-python3 "<plugin-root>/scripts/archive_registry.py" validate
-python3 "<plugin-root>/scripts/archive_registry.py" snapshot --target "target-id"
-python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --candidates "/absolute/candidates.json"
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry list
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry validate
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry snapshot --target "target-id"
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry plan --target "target-id" --candidates "/absolute/candidates.json"
 ```
 
 - `list` 顯示全部目標的用途、filter 軸、parent/root、路徑與失效項目。有目標的路徑讀不到時照樣列出全部，那個目標的 `errors` 寫明是哪一個路徑。
@@ -97,8 +97,8 @@ python3 "<plugin-root>/scripts/archive_registry.py" plan --target "target-id" --
 新歸檔走 `archive-mail-tree.md`，完成 corpus／目的地預覽及 staging 後，才執行：
 
 ```bash
-python3 "<plugin-root>/scripts/archive_distribution.py" execute --plan "/absolute/plan.json" --manifest "/absolute/manifest.json"
-python3 "<plugin-root>/scripts/archive_distribution.py" resume --job-id "32-character-job-id"
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-distribution execute --plan "/absolute/plan.json" --manifest "/absolute/manifest.json"
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-distribution resume --job-id "32-character-job-id"
 ```
 
 plan/manifest 路徑只是資料引數，不插值為程式碼。`execute` 寫入前會重驗快照；同樹未完成工作必須 resume，不得重複 execute。捕捉或目的地失敗保留 journal；修改任何 scope index 或 registry 會停止復原，須先人工核對，不能改 journal hash 來硬闖。

@@ -1,7 +1,7 @@
 ---
 description: "歸檔指定聯絡人的 Apple Mail 郵件到 Markdown 檔案"
 argument-hint: "[email-filter] [output-dir] [--no-confirm]  # 零參數時讀 .claude/.mail/config.yaml"
-allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_che-apple-mail-mcp_mail__get_email, mcp__plugin_che-apple-mail-mcp_mail__get_email_headers, mcp__plugin_che-apple-mail-mcp_mail__list_accounts, mcp__plugin_che-apple-mail-mcp_mail__get_special_mailboxes, mcp__plugin_che-apple-mail-mcp_mail__list_attachments, mcp__plugin_che-apple-mail-mcp_mail__list_attachments_batch, mcp__plugin_che-apple-mail-mcp_mail__save_attachment, mcp__plugin_che-apple-mail-mcp_mail__batch_export_emails_markdown, Bash(mkdir:*), Read, Write, Glob
+allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_che-apple-mail-mcp_mail__get_email, mcp__plugin_che-apple-mail-mcp_mail__get_email_headers, mcp__plugin_che-apple-mail-mcp_mail__list_accounts, mcp__plugin_che-apple-mail-mcp_mail__get_special_mailboxes, mcp__plugin_che-apple-mail-mcp_mail__list_attachments, mcp__plugin_che-apple-mail-mcp_mail__list_attachments_batch, mcp__plugin_che-apple-mail-mcp_mail__save_attachment, mcp__plugin_che-apple-mail-mcp_mail__batch_export_emails_markdown, Bash(mkdir:*), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry *), Read, Write, Glob
 ---
 
 # Archive Mail
@@ -89,7 +89,7 @@ command 鎖的是**集合相等**（不只 `⊆`）—— round 3 抓到前一�
    server 擋不住檔名本身被誤用成 Markdown 或 shell 字串，也不知道哪個資料夾是這次歸檔該寫的；
 3. frontmatter 的 `Bash(mkdir:*)` 是刻意最小化的：本 SOP 的 bootstrap 區塊另外會跑
    `find` / `mv` / `sed` / `tr` / `python3`，那些呼叫**會逐次向使用者請求授權**，這是接受的
-   代價，不是遺漏。
+   代價，不是遺漏。另一個預授權的 Bash 是 Step 1.3 的登錄比對，它只讀。
 
 `allowed-tools` 只提供 skill／command 生效期間的工具預授權，不限制可見工具；未列出的工具仍由 host 的既有權限規則決定，缺少欄位也不等於自動允許所有工具。此處的明列清單方便檢查及縮小新增預授權。[Claude Code 官方說明](https://code.claude.com/docs/en/skills#pre-approve-tools-for-a-skill)。
 
@@ -528,10 +528,10 @@ fi
 
 ### Step 1.3: 已登錄歸檔的入口（mail#363）
 
-先解析 workspace root、`${CONFIG_FILE}` 與最終 `output_dir`（僅解析，不先建立／修改 index），以目前載入 plugin 的固定 helper 做只讀比對：
+先解析 workspace root、`${CONFIG_FILE}` 與最終 `output_dir`（僅解析，不先建立／修改 index），以固定 helper 做只讀比對：
 
 ```bash
-python3 "<plugin-root>/scripts/archive_registry.py" match --workspace "/absolute/workspace" --output-dir "/absolute/output"
+"${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry match --workspace "/absolute/workspace" --output-dir "/absolute/output"
 ```
 
 `registered: false` 時，零參數而 `FILTERS` 為空就停止；其餘沿用以下既有流程，不建立 registry（`MATCH_REASON` 是 helper 回答的 `reason`）：
@@ -554,7 +554,7 @@ fi
 
 零參數執行遇到 `reason: registry_absent`，而 config 設了 `distributed_archives` 時，在 Step 7 報告加一行（在上面就停止的執行改由那一段印出）：這個工作區有相關的歸檔目標，但還沒有登錄表，所以這次只收了本目標；用 `/archive-mail-registry` 建立登錄表之後，零參數就會一併收。不另做替代流程。帶 filter 的執行不加這一行：它本來就只收那個 filter。
 
-helper 非零 exit（例如 registry 壞掉、路徑歸屬衝突，或有目標的資料夾讀不到、無法判斷是不是這個工作區）就揭露並停止，不把錯誤當成未登錄繞過全域去重。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
+helper 非零 exit（例如 registry 壞掉、路徑歸屬衝突，或有目標的資料夾讀不到、無法判斷是不是這個工作區）就揭露並停止，不把錯誤當成未登錄繞過全域去重。輸出以 `MAIL_TOOL_UNAVAILABLE:` 開頭（裝的伺服器執行檔不在或太舊）時也停止，把訊息告訴使用者；只有 `~/.claude/.mail/archives.json` 不存在時照 `registry_absent` 繼續，因為那時沒有任何目標登錄過。樹狀流程仍需原有本文／附件規則與最終 reconcile，但由 registry 明確指定各目標 index 路徑。
 
 ### Step 1.4: 跨工作區參與者別名（mail#334）
 

@@ -41,6 +41,8 @@ final class RunModeTests: XCTestCase {
         XCTAssertEqual(RunMode.parse(["bin", "--draft-review", "prepare", "--source", "--setup"]),
                        .draftReview(["prepare", "--source", "--setup"]))
         XCTAssertEqual(RunMode.parse(["bin", "--draft-review"]), .draftReview([]))
+        XCTAssertEqual(RunMode.parse(["bin", "--archive-registry", "match", "--workspace", "--version"]), .archiveRegistry(["match", "--workspace", "--version"]))
+        XCTAssertEqual(RunMode.parse(["bin", "--archive-distribution", "--check-fda"]), .archiveDistribution(["--check-fda"]))
         XCTAssertEqual(RunMode.parse(["bin", "--version", "--draft-review"]), .version)
     }
 

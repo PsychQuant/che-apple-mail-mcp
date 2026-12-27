@@ -177,7 +177,7 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone）。缺少或損壞的 index、不能列出的登錄資料夾：預設與帶 filter 的執行拒絕不完整快照；零參數執行（`--skip-unreadable`）略過該非根目標並扣住它的信，根目標或任何 config 讀不到仍停止（#884）。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
 
-[樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。helper 使用 Python 3.9+ 與標準函式庫，不下載套件。
+[樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。兩個 helper 是伺服器執行檔的 `--archive-registry` 與 `--archive-distribution`，經 `scripts/mail-tool.sh` 呼叫（#900）。
 
 ### `.claude/.mail/config.yaml` Schema
 

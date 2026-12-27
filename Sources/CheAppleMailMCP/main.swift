@@ -1,6 +1,7 @@
 import Foundation
 import CheMCPKit
 import DraftReview
+import ArchiveTree
 
 // #320 — ignore SIGPIPE process-wide, before any transport starts.
 //
@@ -76,6 +77,10 @@ case .draftReview(let arguments):
     print(answer.output, terminator: "")
     Diagnostics.emit(answer.error)
     exit(answer.status)
+case .archiveRegistry(let arguments):
+    ArchiveCommands.registry(arguments).finish()
+case .archiveDistribution(let arguments):
+    ArchiveCommands.distribution(arguments).finish()
 case .usageError(let message):
     Diagnostics.emit(message + "\n")
     exit(64)

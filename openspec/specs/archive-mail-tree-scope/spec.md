@@ -39,7 +39,7 @@ When a run without arguments finds no registry and the configuration sets `distr
 
 In a run over the tree, a message SHALL count as matched by a target when the filters or `subject_keywords` of that target select it by the search rules of `/archive-mail`, thread expansion included, and it passes the refinement fields of that target. The selection is made from everything the run found, and the refinement of the target SHALL run once, on that selection: not on everything found, and not on one message at a time. A message that `subject_excludes` of a target drops SHALL NOT count as matched by that target. The date bound of a target SHALL limit only what is searched and SHALL NOT decide ownership: an older message that another target found takes part in the selection and in the refinement like any other. A shared display name SHALL NOT count as a match. A destination that the user names in the preview SHALL replace the other matches of that message; when a skipped target matches it too, the message SHALL stay withheld.
 
-A message that no target matches, because the refinement of every target that found it dropped it, SHALL NOT be written to any target and SHALL appear only in the refinement summary. `archive_registry.py plan --skip-unreadable` SHALL refuse a candidate without a matched target.
+A message that no target matches, because the refinement of every target that found it dropped it, SHALL NOT be written to any target and SHALL appear only in the refinement summary. `--archive-registry plan --skip-unreadable` SHALL refuse a candidate without a matched target.
 
 #### Scenario: One target excludes what another selects
 
@@ -74,9 +74,9 @@ A message that no target matches, because the refinement of every target that fo
 ---
 ### Requirement: An unreadable target is left out together with its mail
 
-A run over the tree SHALL call `archive_registry.py` with `--skip-unreadable`; a run with a filter SHALL NOT, so that any unreadable target stops it.
+A run over the tree SHALL call `--archive-registry` with `--skip-unreadable`; a run with a filter SHALL NOT, so that any unreadable target stops it.
 
-With `--skip-unreadable`, `archive_registry.py` SHALL leave out a target other than the root whose index or registered folders cannot be read, or whose index has an entry that is not valid, SHALL name it in `skipped_targets`, and SHALL keep the other targets. A skipped target SHALL NOT be searched or written to. The reason SHALL be a fixed code and the name of the field, without text of the index and without a path. An index or a configuration that is not a regular file SHALL count as unreadable and SHALL NOT be opened.
+With `--skip-unreadable`, `--archive-registry` SHALL leave out a target other than the root whose index or registered folders cannot be read, or whose index has an entry that is not valid, SHALL name it in `skipped_targets`, and SHALL keep the other targets. A skipped target SHALL NOT be searched or written to. The reason SHALL be a fixed code and the name of the field, without text of the index and without a path. An index or a configuration that is not a regular file SHALL count as unreadable and SHALL NOT be opened.
 
 A new message SHALL be planned as `withheld`, and SHALL NOT be written to any target, when a skipped target matches it, when the index of a skipped target can still be parsed and lists its Message-ID, with or without the angle brackets, or when its destination is a skipped target. A Message-ID found in the Markdown files of a skipped target SHALL count as matched by that target.
 
@@ -133,7 +133,7 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 ---
 ### Requirement: The executor refuses a plan whose skipped targets changed
 
-`archive_distribution.py execute` SHALL accept a plan that lists skipped targets and SHALL NOT write withheld messages. It SHALL refuse a plan made with `--skip-unreadable` as stale, before writing any archive file, when the set of unreadable targets differs from the plan, also when the plan lists none. It SHALL refuse a file at the path of the workspace, the configuration, the index, or the `threads.json` of a skipped target. It SHALL refuse a file at or below the `output_dir`, an attachment root, or the index folder of a skipped target, except when the closest registered folder around that path is the `workspace`, the `output_dir`, or an attachment root of a readable target. The result of `execute` and of `resume` SHALL list the skipped targets and the withheld Message-IDs of such a plan. The `resume` of such a plan SHALL NOT stop because the folders of another tree cannot be inspected.
+`--archive-distribution execute` SHALL accept a plan that lists skipped targets and SHALL NOT write withheld messages. It SHALL refuse a plan made with `--skip-unreadable` as stale, before writing any archive file, when the set of unreadable targets differs from the plan, also when the plan lists none. It SHALL refuse a file at the path of the workspace, the configuration, the index, or the `threads.json` of a skipped target. It SHALL refuse a file at or below the `output_dir`, an attachment root, or the index folder of a skipped target, except when the closest registered folder around that path is the `workspace`, the `output_dir`, or an attachment root of a readable target. The result of `execute` and of `resume` SHALL list the skipped targets and the withheld Message-IDs of such a plan. The `resume` of such a plan SHALL NOT stop because the folders of another tree cannot be inspected.
 
 #### Scenario: Skipped target unchanged
 
@@ -220,14 +220,14 @@ In a run over the tree, a message SHALL NOT be a candidate, whichever target fou
 ---
 ### Requirement: One unreadable target does not hide the others
 
-`archive_registry.py match` SHALL answer for a registered folder whatever the other targets of the registry look like, and the answer SHALL include the `config_file` of the target. When no target matches and the `output_dir` of some target could not be compared with the folder, it SHALL fail and name that target, and SHALL NOT answer that the folder is unregistered. When every `output_dir` could be compared, it SHALL answer that the folder is unregistered, also when the index folder of another target cannot be inspected.
+`--archive-registry match` SHALL answer for a registered folder whatever the other targets of the registry look like, and the answer SHALL include the `config_file` of the target. When no target matches and the `output_dir` of some target could not be compared with the folder, it SHALL fail and name that target, and SHALL NOT answer that the folder is unregistered. When every `output_dir` could be compared, it SHALL answer that the folder is unregistered, also when the index folder of another target cannot be inspected.
 
-`archive_registry.py list` SHALL show every target and SHALL mark a target whose registered paths cannot be read with the path that is the reason. `validate` fails on any such target, so a run over the tree SHALL NOT use it as a gate.
+`--archive-registry list` SHALL show every target and SHALL mark a target whose registered paths cannot be read with the path that is the reason. `validate` fails on any such target, so a run over the tree SHALL NOT use it as a gate.
 
 #### Scenario: The folder above another target is locked
 
 - **WHEN** a folder above the `output_dir` of target A cannot be searched and `/archive-mail` runs in target B
-- **THEN** `match` answers with B, on every supported Python version
+- **THEN** `match` answers with B
 
 #### Scenario: The folder of the run may be the one that cannot be compared
 
@@ -243,3 +243,20 @@ In a run over the tree, a message SHALL NOT be a candidate, whichever target fou
 
 - **WHEN** the index folder or the `output_dir` of target A cannot be read
 - **THEN** `list` succeeds with every target, and only A has an error, which names the field
+
+---
+### Requirement: The archive helpers are tools of the server binary
+
+The commands of the plugin SHALL call the helpers `--archive-registry` and `--archive-distribution` through `scripts/mail-tool.sh`. When the installed binary does not have them, a command SHALL stop, show the message, and SHALL NOT read or write the registry, an index or a journal in their place. `/archive-mail` SHALL go on in that case only when `~/.claude/.mail/archives.json` does not exist, as in a workspace that is not registered.
+
+`resume` SHALL finish a job that the earlier Python helper left unfinished.
+
+#### Scenario: The installed binary is too old
+
+- **WHEN** `/archive-mail` looks for the target of its folder, the registry file exists, and the message starts with `MAIL_TOOL_UNAVAILABLE:`
+- **THEN** the run stops before it searches, and the folder is not taken for an unregistered one
+
+#### Scenario: A job of the Python helper
+
+- **WHEN** the Python helper stopped after it wrote an index, and the server binary resumes the job
+- **THEN** the job is finished, because the journal and the indexes are read and written in the same form

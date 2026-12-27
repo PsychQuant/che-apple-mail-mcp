@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   It reads captured mails, sends nothing and does not need Mail. It refuses more
   of what it does not understand than the script did, such as non-ASCII
   characters in a header.
+- `CheAppleMailMCP --archive-registry` and `--archive-distribution`: the
+  helpers of `/archive-mail`, `/archive-mail-registry` and `/archive-mail-tree`,
+  which were Python scripts of the plugin
+  ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)). They
+  read the registered archive folders and move staged mail into them. They work
+  offline and do not need Mail.
 
 ### Changed
 
