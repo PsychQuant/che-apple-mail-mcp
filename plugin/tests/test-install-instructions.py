@@ -319,6 +319,15 @@ class InstallInstructionsTests(unittest.TestCase):
                     with self.subTest(text=text):
                         self.assertEqual(self.resolve(README + "\n" + text + "\n"), ['mail@external via other/aggregator'])
 
+    def test_a_quote_mark_a_tag_or_a_quoted_dollar_does_not_make_prose_a_command(self):
+        prose = ["Claude Code's plugin guide says you shouldn't install it manually."]
+        texts = [before + line for line in prose for before in ("> ", ">", "> > ", "<td>", "Step 1 -> ")]
+        for dollar in ("'$'", '"$"'):
+            texts.append(f"The {dollar} prompt marker is not part of the plugin install step.")
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(self.resolve(README + "\n" + text + "\n"), ['mail@external via other/aggregator'])
+
     def test_unfenced_commands_are_refused_whatever_quotes_stand_around_them(self):
         commands = ['claude plugin install removed@external', '/plugin install removed@external',
                     'claude plugin marketplace add other/removed', '/plugin marketplace add other/removed',
@@ -338,7 +347,11 @@ class InstallInstructionsTests(unittest.TestCase):
                     'claude --plugin-dir plugin plugin install removed@external',
                     'claude --append-system-prompt "You are Claude Code" plugin install removed@external',
                     'claude --allowedTools "Bash(git *)" "Bash(ls *)" plugin install removed@external',
-                    'claude "a$X" plugin install removed@external']
+                    'claude "a$X" plugin install removed@external',
+                    'claude {log}>x plugin install removed@external', 'claude plugin {log}> x install removed@external',
+                    'env -u X claude plugin install removed@external',
+                    'clau"de" plugin $' + "'inst" + chr(92) + "x61ll' removed@external",
+                    "claude plugin $'install' removed@external", 'claude $"plugin" install removed@external']
         for command in commands:
             for text in [command, '    ' + command, '- ' + command, '> $ ' + command, '> ' + command, '>' + command,
                          '<code>' + command + '</code>', '<td>' + command + '</td>', 'Step 1 -> ' + command, "Don't forget: `" + command + "`.",

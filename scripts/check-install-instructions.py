@@ -125,13 +125,18 @@ def prose_has_install(line):
     the CLI word, `plugin`, then `install` or `marketplace add`, with only options and their values or
     redirections between them. The same words spread over a sentence are prose.
     """
-    if re.search(r"\$['\"]", line) and re.search(r'claude|/plugin|plugin\s+(?:install|marketplace\s+add)', line):
-        raise Invalid('Dollar-quoted installation-looking commands are unsupported')
     text = re.sub(r'[`\'"\\]', '', line).casefold()
+    # A dollar sign alone in quotes ('$', "$") names the prompt; any other `$'` or `$"` may open a shell string
+    # whose escapes are not decoded here. The CLI word is looked for without quotes, as in clau"de".
+    quoted = re.sub(r"""(?<![\w$'"])(['"])\$\1(?![\w$'"])""", ' ', line)
+    if re.search(r"\$['\"]", quoted) and (re.search(r'claude|/plugin|plugin\s+(?:install|marketplace\s+add)', line)
+                                         or any(is_literal_cli(word) for word in re.split(r'[\s();&|<>]+', text))):
+        raise Invalid('Dollar-quoted installation-looking commands are unsupported')
     # `<` and `>` may be a redirection, which stands with its target between any two words, or Markdown and
     # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
-    # option covers both: the word after an option may be its value or a command word.
-    text = re.sub(r'(?:(?<!\w)\d+)?&?[<>]+&?', ' -r ', text)
+    # option covers both: the word after an option may be its value or a command word. A `{name}` before it is the
+    # file descriptor variable of bash and zsh.
+    text = re.sub(r'(?:(?<!\w)\d+|\{\w+\})?&?[<>]+&?', ' -r ', text)
     words = re.sub(r'([();&|]+)', r' \1 ', text).split()  # an operator ends a command
     # `expected` is what may come next once a CLI word was seen. After an option, up to OPTION_VALUES words may
     # be its value: `--scope local`, or `-p "do it now"`, whose quotes are gone. Such a value may hold a command
@@ -143,6 +148,8 @@ def prose_has_install(line):
     for written in words:
         word = written.lstrip('$')
         if is_literal_cli(word):
+            if not expected:
+                values = 0   # what stands before the command (a quote mark, a tag, `env -u X`) is not its option
             following = after['plugin'] if word == '/plugin' else ('plugin',)
         elif word in expected:
             if word in ('install', 'add'):
