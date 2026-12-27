@@ -79,6 +79,8 @@ class ServerJsonTests(unittest.TestCase):
             "the release tag in packages[0].identifier is '9.8.6'": changed(package("identifier", ADDRESS.format("9.8.6", "Server"))),
             "the release tag in packages[0].identifier is None": changed(package("identifier", "https://example.org/Server")),
             "the file name in packages[0].identifier is '9.8.6'": changed(package("identifier", ADDRESS.format("9.8.7", "server-9.8.6.mcpb"))),
+            "the file name in packages[0].identifier is '9.8.7-rc.1'": changed(package(
+                "identifier", ADDRESS.format("9.8.7", "server-9.8.7-rc.1.mcpb"))),
             "packages is missing or empty": changed(lambda e: e.__setitem__("packages", [])),
         }
         for message, value in cases.items():
@@ -87,6 +89,17 @@ class ServerJsonTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stderr)
                 self.assertEqual(len(done.stderr.splitlines()), 1, done.stderr)
                 self.assertIn(message, done.stderr)
+
+    def test_a_tag_outside_the_path_is_not_the_release_tag(self):
+        # A client does not send the fragment, and what a query says is not where the file is.
+        for address in ("https://example.org/o/r/releases/latest/download/Server#/releases/download/v9.8.7/Server",
+                        "https://example.org/Server?from=/releases/download/v9.8.7/Server", "https://[broken/x"):
+            made = entry()
+            made["packages"][0]["identifier"] = address
+            with self.subTest(address):
+                done = self.check(made)
+                self.assertEqual(done.returncode, 1, done.stderr)
+                self.assertIn("the release tag in packages[0].identifier is None", done.stderr)
 
     def test_a_file_that_cannot_be_read_fails(self):
         for text in ("{", "[]"):

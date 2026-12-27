@@ -14,9 +14,19 @@ after the release, from the .sha256 file that release.sh writes; clients compare
 import json
 import re
 import sys
+from urllib.parse import urlsplit
 
+# Matched against the path of the address only: a client never sends the fragment, and a query names nothing.
 ADDRESS = re.compile(r'/releases/download/v([^/]*)/([^/]*)')
-FILE_VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2}')
+FILE_VERSION = re.compile(r'[0-9]+(?:\.[0-9]+){2}(?:-(?:alpha|beta|rc)(?:[.-]?[0-9]+)*)?')
+
+
+def address_path(address):
+    """The path of a download address; empty for anything that is not one."""
+    try:
+        return urlsplit(address).path if isinstance(address, str) else ''
+    except ValueError:
+        return ''
 
 
 def problems(entry, want):
@@ -33,7 +43,7 @@ def problems(entry, want):
             return [f'{where} is not an object']
         found.append((f'{where}.version', package.get('version')))
         address = package.get('identifier')
-        parts = ADDRESS.search(address) if isinstance(address, str) else None
+        parts = ADDRESS.search(address_path(address))
         found.append((f'the release tag in {where}.identifier', parts.group(1) if parts else None))
         for in_name in FILE_VERSION.findall(parts.group(2)) if parts else []:
             found.append((f'the file name in {where}.identifier', in_name))

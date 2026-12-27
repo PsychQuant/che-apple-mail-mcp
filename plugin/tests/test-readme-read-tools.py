@@ -15,14 +15,14 @@ def local_first():
     body = re.search(r"case \.localFirst:\s*return \[(.*?)\]", source, flags=re.S)
     if body is None:
         raise AssertionError("MailToolRoute has no list for .localFirst")
-    return re.findall(r'"([a-z_]+)"', body.group(1))
+    return re.findall(r'"([a-z0-9_]+)"', body.group(1))
 
 
 def tabled():
     readme = (ROOT / "README.md").read_text(encoding="utf-8")
     section = readme.split("\n## Performance & Storage\n", 1)[1].split("\n## ", 1)[0]
     rows = [line for line in section.splitlines() if line.startswith("| `")]
-    return [name for row in rows for name in re.findall(r"`([a-z_]+)`", row.split("|")[1])]
+    return [name for row in rows for name in re.findall(r"`([a-z0-9_]+)`", row.split("|")[1])]
 
 
 class ReadToolTableTests(unittest.TestCase):
