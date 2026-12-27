@@ -21,6 +21,8 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+- `/review-draft-render` runs the server binary (`--draft-review`) through the new `scripts/mail-tool.sh`; the Python helper is gone ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)). The command allows itself that one call instead of every `python3` program. It needs a binary that has the tool and says so when the installed one is older. A review prepared by the Python helper has to be prepared again.
+
 ## [6.3.0] - 2026-12-26
 
 - `binary_version` 6.2.0 → 6.3.0, so the plugin ships the server that does nothing while idle, that speaks MCP 2026-07-28, and whose `create_draft` opens Mail when it is not running ([#891](https://github.com/PsychQuant/che-apple-mail-mcp/issues/891), [#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). The full list is the server CHANGELOG's [6.3.0].
