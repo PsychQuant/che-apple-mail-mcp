@@ -278,9 +278,9 @@ These are FDA-assist bounds; the separate staleness check has its own work.
 ### Draft rendering review (#305)
 
 `/review-draft-render` prepares a private RFC822 review bundle and compares a
-fresh source capture with a received test copy. The offline helper uses Python
-3 standard-library modules, caps input at 16 MiB, and never renders HTML or
-contacts a server. `client_render_verified` always remains false in machine
+fresh source capture with a received test copy. The helper is part of the
+server binary (`--draft-review`), caps input at 16 MiB, and never renders HTML
+or contacts a server. `client_render_verified` always remains false in machine
 output: actual observation in Gmail or another selected non-Apple Mail client
 is a separate, explicitly recorded human step. Test sending/uploading needs its
 own approval. See [the command](commands/review-draft-render.md).

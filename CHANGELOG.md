@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `CheAppleMailMCP --draft-review prepare` and `--draft-review compare`: the
+  offline helper of `/review-draft-render`, which was a Python script of the
+  plugin ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)).
+  It reads captured mails, sends nothing and does not need Mail. It refuses more
+  of what it does not understand than the script did, such as non-ASCII
+  characters in a header.
+
 ### Changed
 
 - The description of `get_mail_log_events` no longer says that it has no passed

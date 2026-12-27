@@ -127,7 +127,12 @@ final class CommandAllowedToolsGuardTests: XCTestCase {
                 .split(separator: ",", omittingEmptySubsequences: false)
                 .map { $0.trimmingCharacters(in: .whitespaces) }
             let tokenPattern = #"^[A-Za-z][A-Za-z0-9_*-]*(?:\([A-Za-z0-9_./: *-]+\))?$"#
-            guard tools.allSatisfy({ $0.range(of: tokenPattern, options: .regularExpression) != nil }) else {
+            // A tool of the server binary (#900): the script that Claude Code finds in the plugin, as the documentation
+            // writes such a rule, with the one tool it may run.
+            let mailTool = #"^Bash\("\$\{CLAUDE_PLUGIN_ROOT\}/scripts/mail-tool\.sh" --[a-z-]+ \*\)$"#
+            guard tools.allSatisfy({ tool in
+                [tokenPattern, mailTool].contains { tool.range(of: $0, options: .regularExpression) != nil }
+            }) else {
                 return Command(name: name, allowedTools: [], body: body,
                                formatError: "allowed-tools contains a non-canonical permission token")
             }

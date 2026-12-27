@@ -38,9 +38,15 @@ let package = Package(
                 .linkedLibrary("sqlite3")
             ]
         ),
+        // `--draft-review` (#900): reads captured mails, offline.
+        .target(
+            name: "DraftReview",
+            path: "Sources/DraftReview"
+        ),
         .executableTarget(
             name: "CheAppleMailMCP",
             dependencies: [
+                "DraftReview",
                 .product(name: "CheMCPKit", package: "che-mcp-kit-swift"),
                 .product(name: "SwiftMail", package: "SwiftMail"),
                 "MailSQLite"
@@ -55,6 +61,11 @@ let package = Package(
             name: "MailSQLiteTests",
             dependencies: ["MailSQLite"],
             path: "Tests/MailSQLiteTests"
+        ),
+        .testTarget(
+            name: "DraftReviewTests",
+            dependencies: ["DraftReview"],
+            path: "Tests/DraftReviewTests"
         ),
         .testTarget(
             name: "LiveChecksTests",

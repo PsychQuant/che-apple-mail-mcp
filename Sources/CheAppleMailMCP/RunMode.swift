@@ -1,3 +1,4 @@
+import DraftReview
 import Foundation
 
 /// How the binary was launched, parsed from `argv` **before** the stdio MCP
@@ -30,6 +31,8 @@ public enum RunMode: Equatable {
     /// `--own-grants` alone (#772): print the three grant states this run sees as one line, for
     /// `OwnGrants.probeOwn`. Internal: the server starts it, not a user.
     case ownGrants
+    /// `--draft-review …` (#900): prepare or compare captured mails, offline. Everything after the flag is its own.
+    case draftReview([String])
     /// A direct-transport flag without its value, or both at once.
     case usageError(String)
 
@@ -40,6 +43,8 @@ public enum RunMode: Equatable {
     public static func parse(_ arguments: [String]) -> RunMode {
         let words = Array(arguments.dropFirst())
         if words == [ownGrantsFlag] { return .ownGrants }
+        // First, because a file name after it can look like any of the flags below.
+        if words.first == DraftReviewCommand.flag { return .draftReview(Array(words.dropFirst())) }
         let credential = words.firstIndex(of: "--direct-transport-set-credential")
         let forget = words.firstIndex(of: "--direct-transport-forget")
         if credential != nil && forget != nil {
