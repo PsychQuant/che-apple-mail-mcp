@@ -15,7 +15,8 @@ let usage = """
     """
 
 func fail(_ message: String, code: Int32 = 1) -> Never {
-    fputs(message + "\n", stderr)   // fputs, not FileHandle.write: the non-throwing write aborts on a broken pipe (#346)
+    // The throwing write: the other one aborts on a broken pipe (#346), and Linux's `stderr` is a mutable global.
+    try? FileHandle.standardError.write(contentsOf: Data((message + "\n").utf8))
     exit(code)
 }
 
