@@ -868,8 +868,9 @@ itself is reported as `stage_failed`, not as a destination error.
 
 ## Per-message draft status
 
-`search_emails` (`full` and `summary`), `list_emails`, `get_email_metadata`, and
-export manifest items include `is_draft`:
+`search_emails` (`full` and `summary`), `list_emails`, `get_email_metadata`,
+export manifest items, and `list_drafts` when it reads a configured drafts mailbox
+(see [Roles and smart mailboxes](#roles-and-smart-mailboxes)) include `is_draft`:
 
 - `true` when the message, or any copy of it (the same message in another
   mailbox, such as Gmail's All Mail), has Mail's draft type (`messages.type` 5) or
