@@ -2558,10 +2558,15 @@ def _loose_day_and_clock(value):
     if text is not None:
         return _loose_reading(text)
     # A truncated or stray comment cannot change the day, so unbalanced parentheses are blanked instead of rejected.
-    # The clock must not come from inside a comment, though: it is read again without the comments, for the same day.
+    # The clock must not come from inside a comment, though: it is read again, for the same day, without the comments,
+    # or, when the year stands in one, with an AM/PM that opens a comment kept apart from the clock by a dot.
     blanked = _loose_reading(" ".join(re.sub(r"[()]", " ", value).split()))
-    closed = _loose_reading(_without_date_comments(value, unbalanced=True))
-    return closed if blanked and closed and closed[0] == blanked[0] else blanked
+    dotted = re.sub(r"\((?=\s*[ap]\.?m\b)", " .", value, flags=re.IGNORECASE)
+    for text in (_without_date_comments(value, unbalanced=True), " ".join(re.sub(r"[()]", " ", dotted).split())):
+        reading = _loose_reading(text)
+        if blanked and reading and reading[0] == blanked[0]:
+            return reading
+    return blanked
 
 
 def to_ymd(value):
