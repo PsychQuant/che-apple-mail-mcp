@@ -2516,20 +2516,28 @@ def _loose_clock_text(fields):
         ".%06d" % microsecond if microsecond else "")
 
 
+def _loose_texts(value):
+    """The readings of a value to try, best first: without its comments, a truncated one running to the end; then with
+    every parenthesis blanked, which keeps a day that only stands inside an unbalanced one."""
+    value = value.strip().strip("\ufeff")
+    text = _without_date_comments(value)
+    if text is not None:
+        return [text]
+    closed = next((text for text in map(_without_date_comments, (value + ")" * n for n in range(1, 4)))
+                   if text is not None), None)
+    blanked = " ".join(re.sub(r"[()]", " ", value).split())
+    return [blanked] if closed is None else [closed, blanked]
+
+
 def _loose_day_and_clock(value):
     """(day, clock) as written, for a value parse_archive_date refuses; None when no day can be read. Any zone or
     offset in the text is ignored: the clock is the one the sender wrote."""
     if not isinstance(value, str) or re.match(r"\s*[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
         return None
-    # A truncated or stray comment cannot change the day, so unbalanced parentheses are blanked instead of rejected.
-    # An AM/PM that opens a comment is not the clock's marker; the dot keeps it apart once the parenthesis is gone.
-    text = _without_date_comments(value.strip().strip("\ufeff"))
-    if text is None:
-        text = re.sub(r"\((?=\s*[ap]\.?m\b)", " .", value.strip().strip("\ufeff"), flags=re.IGNORECASE)
-        text = " ".join(re.sub(r"[()]", " ", text).split())
-    if re.search(r"[\x00-\x1f]", text):
-        return None
-    for pattern in _LOOSE:
+    # A truncated or stray comment cannot change the day, so unbalanced parentheses are not rejected.
+    for text, pattern in ((text, pattern) for text in _loose_texts(value) for pattern in _LOOSE):
+        if re.search(r"[\x00-\x1f]", text):
+            continue
         match = pattern.fullmatch(text)
         if match is None:
             continue

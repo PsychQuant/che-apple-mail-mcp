@@ -1019,6 +1019,10 @@ class ArchiveThreadOrderTests(unittest.TestCase):
                  "Tue, 30 Jun 2026 09:00:00 (PM shift": "09:00:00", "Tue, 30 Jun 2026 09:00:00 ( p.m. shift": "09:00:00",
                  "Tue Jun 30 09:00:00 2026 (PM": "09:00:00",
                  "Tue, 30 Jun 2026 09:00:00 PM (UTC": "21:00:00",        # the marker itself still counts
+                 "Tue, 30 Jun 2026 09:00:00 (local time) PM +0000 (UTC": "21:00:00",
+                 "Tue, 30 Jun 2026 (10:00 meeting) 20:00:00 +0000 (UTC": "20:00:00",
+                 "(PM, 30 Jun 2026 09:00:00 CST": "09:00:00",            # the day stands inside the open parenthesis
+                 "Tue, 30 Jun 2026 09:00:00 CST)": "09:00:00", "Tue, 30 Jun 2026 09:00:00 (a (b": "09:00:00",
                  "Tue, 30 Jun 2026 10:00:00.500 +0000": "10:00:00.500000",
                  "Tue, 30 Jun 2026 10:00:00.5 PM": "22:00:00.500000", "Tue, 30 Jun 2026 10:00:00.000 +0000": "10:00:00"}
         for value, clock in cases.items():
