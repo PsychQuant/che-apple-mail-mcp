@@ -234,6 +234,29 @@ final class EmailAddressLookAlikeTests: XCTestCase {
         XCTAssertFalse(EmailAddress.allCanonical("\u{212A}im@x.example").contains("kim@x.example"))
     }
 
+    /// The account list shows a mapped address only when the strict reader returns it unchanged but for case, so both
+    /// sides of that comparison need the same lower case form.
+    func testAnAccountWhoseAddressHoldsALookAlikeLetterKeepsIt() throws {
+        let addresses = ["33333333-3333-4333-8333-333333333333": "\u{212A}IM@x.example",
+                         "44444444-4444-4444-8444-444444444444": "\u{130}da@X.example",
+                         "55555555-5555-4555-8555-555555555555": "Ann@x.example"]
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent("accounts847-\(UUID().uuidString)")
+        for id in addresses.keys {
+            try FileManager.default.createDirectory(at: storage.appendingPathComponent(id), withIntermediateDirectories: true)
+        }
+        let previous = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = storage.path
+        defer {
+            EnvelopeIndexReader.mailStoragePathOverride = previous
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let accounts = try EnvelopeIndexReader.localAccounts(mapping: addresses)
+        XCTAssertEqual(accounts.map(\.id), addresses.keys.sorted())
+        for account in accounts {
+            XCTAssertEqual(scalars(account.address), scalars(addresses[account.id]), account.id)
+        }
+    }
+
     /// Every other letter keeps the lower case form it had, so an address in another script still compares equal.
     func testEveryOtherScalarIsLowercasedAsBefore() {
         var different: [UInt32] = [], changed = 0

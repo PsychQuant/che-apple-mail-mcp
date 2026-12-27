@@ -20,7 +20,8 @@ The Message-ID recipe of `/archive-mail-repair-synthetic-ids` follows the parser
 
 - Lower case for ASCII letters only, as the issue words it. The configured addresses and callers in the executable target compare with the usual lower case form, so an address with an upper case letter of another script would stop matching itself.
 - A message with two `From` fields. The last one still counts, and nothing says that there was another: which one counts is for the maintainer to decide.
-- The strict reader of one configured address still trims Unicode white space.
+- The strict reader of one address still trims Unicode white space. The classification policy uses it for the sender, and compares without regard to case in the usual way of Unicode, so a rule for a plain address still matches some look-alikes.
+- The `sender` field of an exported file. It is flattened after the address is read, so a control character or a Unicode space at the edge is not visible there; `direction` is right.
 
 ## Success Criteria
 

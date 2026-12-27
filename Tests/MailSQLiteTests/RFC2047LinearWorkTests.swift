@@ -14,7 +14,7 @@ import XCTest
 ///  - work count: `RFC822Parser.decodeRFC2047CountingWork` returns how much of the
 ///    value the decoder's searches looked at; the tests assert that count grows at
 ///    most linearly when the value is doubled and quadrupled. No clock;
-///  - one bounded timing check, for what no count of the searches shows: copying (#723).
+///  - one bounded check of CPU time, for what no count of the searches shows: copying (#723).
 final class RFC2047LinearWorkTests: XCTestCase {
 
     /// How many pieces the enumerations join: `usual`, or `full` when the slow run is asked for.
@@ -226,13 +226,36 @@ final class RFC2047LinearWorkTests: XCTestCase {
 
     /// The counter sees what the searches look at, not what is copied. Copying the charset before the word is
     /// known to be complete (as the code did before #720) leaves every count unchanged, while each of these
-    /// openers copies up to the same `?`: over a terabyte in all here. One pass takes about a second in a debug build.
-    func testManyRejectedOpenersDecodeWithinABoundedTime() {
-        let value = String(repeating: "=?\u{0301}", count: 800_000) + "?Q?no end"
-        let start = DispatchTime.now().uptimeNanoseconds
-        XCTAssertEqual(RFC822Parser.decodeRFC2047(value), value)
-        let seconds = Double(DispatchTime.now().uptimeNanoseconds - start) / 1e9
-        XCTAssertLessThan(seconds, 10, "\(value.utf8.count) bytes")
+    /// openers copies up to the same `?`: over a terabyte in all for the longest value here. One pass over that
+    /// one takes about a second in a debug build, and may take ten.
+    ///
+    /// Each value is twice as long as the one before and has its share of the ten seconds (at least half a
+    /// second, so that a short one is not a matter of noise). Quadratic work is over its share early, so the test
+    /// fails there and does not go on to a value that would take minutes.
+    func testManyRejectedOpenersDecodeWithinABoundedTime() throws {
+        let longest = 800_000
+        var count = longest / 256
+        while count <= longest {
+            let value = String(repeating: "=?\u{0301}", count: count) + "?Q?no end"
+            let start = try threadCPUSeconds()
+            let decoded = RFC822Parser.decodeRFC2047(value)
+            let seconds = try threadCPUSeconds() - start
+            XCTAssertEqual(decoded, value)
+            let limit = max(0.5, 10 * Double(count) / Double(longest))
+            guard seconds < limit else {
+                return XCTFail("\(count) openers took \(seconds) s of CPU time, more than \(limit) s")
+            }
+            count *= 2
+        }
+    }
+
+    /// CPU time of this thread, on which the decoder does all its work: other processes do not add to it.
+    private func threadCPUSeconds() throws -> Double {
+        var time = timespec()
+        guard clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+        return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
     }
 
     func testWorkIsLinearForManyValidWordsFollowedByUnterminatedOnes() {

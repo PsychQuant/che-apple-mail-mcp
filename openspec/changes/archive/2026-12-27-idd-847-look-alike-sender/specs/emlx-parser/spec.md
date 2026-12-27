@@ -2,12 +2,17 @@
 
 ### Requirement: An address is not made to look like another one
 
-When the system reduces an address field to a bare address, for showing it or for comparing it with other addresses, it SHALL remove only spaces, tabs, CR and LF around the address, and SHALL keep any other character there (a control character, U+00A0, U+3000) as part of the address, as it does in the middle of one. (The header parser has removed Unicode spaces at the two ends of the whole field value before.) It SHALL write the address in lower case so that no character that is not an ASCII letter becomes one: KELVIN SIGN (U+212A) and U+0130 stay as they are, every other character takes its usual lower case form. This is what "lower case" means wherever such an address is shown or compared. The strict reader of a single configured address follows the rule on lower case; it still removes Unicode white space at the edge.
+When the system reduces an address field to a bare address, it SHALL remove only spaces, tabs, CR and LF around the address, and SHALL keep any other character there (a control character, U+00A0, U+3000) as part of the address, as it does in the middle of one. (The header parser has removed Unicode spaces at the two ends of the whole field value before.) It SHALL write the address in lower case so that no character that is not an ASCII letter becomes one: KELVIN SIGN (U+212A) and U+0130 stay as they are, every other character takes its usual lower case form. The markdown export SHALL decide `direction` by comparing such bare addresses of the sender and of the user.
+
+Two places show or compare less than the bare address holds:
+
+- The `sender` field of an exported file is flattened after this step, as the frontmatter contract in `batch-operations` requires: each control character, U+2028 and U+2029 becomes a space, and spaces at the two ends, Unicode ones included, are removed. A control character or a Unicode space at the edge of the address is therefore not visible in that field, which then shows the plain address, while `direction` still treats it as another address.
+- The strict reader of a single address, which reads the configured addresses, the account list and the sender that a classification policy compares, follows the rule on lower case but removes Unicode white space at the edge. The policy itself compares without regard to case in the usual way of Unicode, where KELVIN SIGN equals `k`.
 
 #### Scenario: A look-alike stays another address
 
 - **WHEN** the address in an address field holds KELVIN SIGN, or a control character or a Unicode space at its edge
-- **THEN** the address that is shown keeps that character, and it does not equal the plain ASCII address
+- **THEN** the bare address keeps that character, and it does not equal the plain ASCII address
 
 ##### Example: addresses that look like a plain one
 
