@@ -49,6 +49,12 @@ struct InstallCheckTests {
         #expect(outcome(readme, manifest("external.v2", "mail.v2")) == .success(["mail.v2@external.v2 via other/aggregator"]))
     }
 
+    @Test func `A name in another Unicode spelling is another name`() throws {
+        let readme = sampleReadme.replacing("mail@external", with: "MailKit@external")
+        #expect(outcome(readme, manifest("external", "MailKit", "Mail\u{212A}it")) == .success(["MailKit@external via other/aggregator"]))
+        #expect(try reason(outcome(readme, manifest("external", "Mail\u{212A}it"))).contains("MailKit missing"))
+    }
+
     @Test(arguments: ["", "claude plugin install mail@external", "```sh\nclaude plugin install mail@external\n```"])
     func `A README without the instructions`(_ readme: String) { #expect(isInvalid(outcome(readme))) }
 
