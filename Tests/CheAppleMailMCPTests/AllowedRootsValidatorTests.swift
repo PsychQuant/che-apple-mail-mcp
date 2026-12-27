@@ -235,7 +235,7 @@ final class AllowedRootsValidatorTests: XCTestCase {
         let fm = FileManager.default
         let home = try XCTUnwrap(realpath(fm.temporaryDirectory.path, nil).map { p -> String in defer { free(p) }; return String(cString: p) })
             + "/idd402-home-\(UUID().uuidString)"
-        addTeardownBlock { try? fm.removeItem(atPath: home) }
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: home) }
         let dotfiles = home + "/Library/CloudStorage/Dropbox/dotfiles"
         try fm.createDirectory(atPath: dotfiles, withIntermediateDirectories: true)
         try Data("x".utf8).write(to: URL(fileURLWithPath: dotfiles + "/.zshrc"))
@@ -259,7 +259,7 @@ final class AllowedRootsValidatorTests: XCTestCase {
         let fm = FileManager.default
         let home = try XCTUnwrap(realpath(fm.temporaryDirectory.path, nil).map { p -> String in defer { free(p) }; return String(cString: p) })
             + "/idd402-home-\(UUID().uuidString)"
-        addTeardownBlock { try? fm.removeItem(atPath: home) }
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: home) }
         let cloud = home + "/Library/CloudStorage/Dropbox/dotfiles"
         let repo = home + "/Developer/config"
         try fm.createDirectory(atPath: cloud, withIntermediateDirectories: true)
@@ -285,7 +285,7 @@ final class AllowedRootsValidatorTests: XCTestCase {
         let fm = FileManager.default
         let home = try XCTUnwrap(realpath(fm.temporaryDirectory.path, nil).map { p -> String in defer { free(p) }; return String(cString: p) })
             + "/idd402-home-\(UUID().uuidString)"
-        addTeardownBlock { try? fm.removeItem(atPath: home) }
+        addTeardownBlock { try? FileManager.default.removeItem(atPath: home) }
         let config = home + "/Developer/config"
         try fm.createDirectory(atPath: config, withIntermediateDirectories: true)
         try fm.createSymbolicLink(atPath: config + "/alias", withDestinationPath: config + "/not-yet-created")

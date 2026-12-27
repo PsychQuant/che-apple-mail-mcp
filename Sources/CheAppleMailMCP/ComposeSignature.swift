@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 
 struct ComposeSignatureSelection: Equatable, Sendable {
     enum Mode: String, Codable, Sendable { case mailDefault = "mail_default", none, named }

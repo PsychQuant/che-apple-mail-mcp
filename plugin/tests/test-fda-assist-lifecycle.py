@@ -92,10 +92,26 @@ sys.exit(mode.get('status',1))
         # ps and not pgrep: the path is matched literally, and a failed listing raises instead of reading as none.
         deadline=time.monotonic()+wait
         while True:
-            listing=subprocess.run(['/bin/ps','-axww','-o','pid=,command='],capture_output=True,text=True,check=True).stdout
-            found=[line.split()[0] for line in listing.splitlines() if str(self.binary) in line]
+            # Bytes, not text: the listing holds every process on the machine, and one command line that is
+            # not UTF-8 would fail the decoding of all of them (#823).
+            listing=subprocess.run(['/bin/ps','-axww','-o','pid=,command='],capture_output=True,check=True).stdout
+            found=[line.split()[0].decode('ascii') for line in listing.split(b'\n') if os.fsencode(self.binary) in line]
             if not found or time.monotonic()>=deadline:return found
             time.sleep(.05)
+
+    def test_a_command_line_that_is_not_utf8_does_not_fail_the_listing(self):
+        # The process list is the machine's, so it is stood in for here (#823).
+        fixture=b'  42 /usr/bin/python3 '+os.fsencode(self.binary)+b' --version\n'
+        for name,listing,expected in [('beside the fixture',b'  41 caf\xe9 --serve\n'+fixture,['42']),
+                                      ('on the fixture line',fixture[:-1]+b' \xff\xfe\n',['42']),
+                                      ('without the fixture',b'  41 caf\xe9 --serve\n',[])]:
+            result=subprocess.CompletedProcess([],0,listing,b'')
+            def run(args,**kwargs):
+                self.assertTrue(kwargs.get('check'))
+                if kwargs.get('text'):return subprocess.CompletedProcess(args,0,listing.decode('utf-8'),'')
+                return result
+            with self.subTest(name=name),mock.patch.object(subprocess,'run',run):
+                self.assertEqual(self.fixture_processes(0),expected)
 
     def assert_fixture_group_gone(self,elapsed,grace=1,wait=POLL_SECONDS):
         # #624: no pid means the deadline beat the fixture's pid line. That is only true of a full
@@ -167,9 +183,9 @@ sys.exit(mode.get('status',1))
 
     def test_a_fixture_that_is_still_leaving_is_waited_for(self):
         # The listings are scripted: a real process racing a timer passes without any poll under load.
-        listings=iter([f'123 {self.binary} --version\n',''])
+        listings=iter([f'123 {self.binary} --version\n'.encode(),b''])
         def scripted(command,**kwargs):
-            return subprocess.CompletedProcess(command,0,next(listings),'')
+            return subprocess.CompletedProcess(command,0,next(listings),b'')
         with mock.patch('subprocess.run',scripted):
             self.assertEqual(self.fixture_processes(POLL_SECONDS),[])
         self.assertEqual(list(listings),[])

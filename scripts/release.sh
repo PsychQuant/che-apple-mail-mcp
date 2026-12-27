@@ -192,6 +192,17 @@ then
   Bump it alongside the CHANGELOG entry (ManifestVersionTests pins the same invariant in CI)."
 fi
 
+# server.json, the MCP registry entry, must name this release too (#796). It had
+# no owner either and stayed at 2.17.0 until 6.2.0. The same rules as above
+# apply: compare in python, fail closed, do not edit the file here. Its
+# fileSha256 cannot be checked yet: the file it describes is signed further
+# down. "Next steps" at the end prints the value to put there.
+if ! python3 scripts/check-server-json.py "$VERSION_NO_V" server.json; then
+    die "server.json does not match '$VERSION_NO_V' (details above).
+  Set version, packages[].version and the tag in packages[].identifier alongside the CHANGELOG entry.
+  Reproduce:   python3 scripts/check-server-json.py $VERSION_NO_V"
+fi
+
 # mcpb/manifest.json's `tools` ARRAY must list exactly the registered tools (#348).
 # Same rot as the `version` field one line up, one field over: no owner, so it
 # drifted to 47 entries against 53 registered — the packaged .mcpb advertised an
@@ -572,5 +583,7 @@ echo "    - Bump version AND binary_version in plugin/.claude-plugin/plugin.json
 echo "      (the installed-plugin cache is keyed by version — bumping only binary_version ships nothing)"
 echo "    - Mirror the new version into .claude-plugin/marketplace.json plugins[0].version"
 echo "      (ManifestVersionTests pins the two equal)"
+echo "    - Set packages[0].fileSha256 in server.json to $(cat "$BINARY_PATH.sha256")"
+echo "      (clients compare it with the $BINARY_NAME they download; do not publish server.json before)"
 echo "    - /plugin marketplace update che-apple-mail-mcp"
 echo "    - /plugin update che-apple-mail-mcp@che-apple-mail-mcp"

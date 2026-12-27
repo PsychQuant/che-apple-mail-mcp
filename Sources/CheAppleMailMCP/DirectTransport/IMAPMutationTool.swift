@@ -1,6 +1,6 @@
 import Foundation
 import MailSQLite
-import MCP
+import CheMCPKit
 
 /// An explicit, account-scoped request. Never try a second route after
 /// entering this tool, including when a connection or read-back fails.
