@@ -36,6 +36,7 @@ struct ReleaseToolTests {
         }
     }
 
+    // spectra-scenario: release-checks / A file names another version / release.sh stops before the tag
     /// The check as release.sh ships it, from its `if !` to its `fi`: it stops the release, and it stands before the tag.
     @Test(arguments: ["check-server-json", "check-manifest", "changelog has", "check-tag"])
     func `release.sh stops before the tag`(_ command: String) throws {

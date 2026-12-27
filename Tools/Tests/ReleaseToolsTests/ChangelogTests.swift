@@ -4,6 +4,7 @@ import Testing
 
 /// #349, #900: one definition of "a released CHANGELOG header" for release.sh and the two version guards.
 struct ChangelogTests {
+    // spectra-scenario: release-checks / Examples and comments are not releases / Headers that are not releases
     @Test(arguments: [
         ("a prerelease header", "## [Unreleased]\n\n## [2.27.0-rc1] - 2026-08-12\npre\n\n## [2.27.0] - 2026-08-10\nreal\n"),
         ("a backtick fence", "```markdown\n## [9.9.9] - 2099-01-01\n```\n\n## [2.27.0] - 2026-08-10\nreal\n"),
@@ -23,6 +24,7 @@ struct ChangelogTests {
         #expect(log.notes("2.27.0") == "real")
     }
 
+    // spectra-scenario: release-checks / Examples and comments are not releases / Notes keep fenced headings
     @Test func `Notes end at the next level 2 header and keep fenced headings`() {
         let log = Changelog("""
             ## [Unreleased]

@@ -81,6 +81,7 @@ final class McpbSidecarTests: XCTestCase {
         XCTAssertEqual(try String(contentsOf: URL(fileURLWithPath: output.path + ".sha256"), encoding: .utf8), sum + "\n")
     }
 
+    // spectra-scenario: release-checks / The binary does not confirm the version / A refused version preserves the previous package
     /// Which answers are refused is tested in Tools (PackagedVersionTests); here, that a refusal leaves the previous
     /// package alone and says why.
     func testARefusedVersionPreservesThePreviousPackage() throws {

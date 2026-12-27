@@ -60,6 +60,7 @@ struct VersionChecksTests {
         #expect(try Self.problems(Self.entry(address: Self.address("9.8.7", file))) == [])
     }
 
+    // spectra-scenario: release-checks / A file names another version / Every place that states the version
     @Test(arguments: [
         ("version is '9.8.6'", entry(version: #""9.8.6""#)),
         ("version is '9.8.7\\n'", entry(version: #""9.8.7\n""#)),
@@ -94,6 +95,7 @@ struct VersionChecksTests {
         #expect(try Self.problems(Self.entry(address: address)) == ["packages[0].identifier holds no release tag, releasing '9.8.7'"])
     }
 
+    // spectra-scenario: release-checks / A file names another version / Bytes that a shell would drop
     @Test(arguments: [
         (#"{"version": "9.8.7"}"#, nil), (#"{"version": "9.8.7\n"}"#, "version is '9.8.7\\n', releasing '9.8.7'"),
         (#"{"version": "9.8.7\u0000"}"#, "version is '9.8.7\\u{0}', releasing '9.8.7'"),
