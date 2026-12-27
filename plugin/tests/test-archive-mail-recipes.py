@@ -1100,6 +1100,17 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
                                       "dropped_subject_excludes", "dropped_includes_filter", "malformed_messages",
                                       "recipient_undecided"})
 
+    def test_the_report_with_nothing_dropped_still_carries_the_undecided_line(self):
+        # The report has a second line although no thread was dropped, so Step 7 may not stop at the first one (#663).
+        config = {"recipient_excludes": ["ann@example.invalid"]}
+        _, stats, dropped = self.run_refine([{"subject": "Hello", "sender": "a@x.test"}], config)
+        lines = self.ns["refinement_report"](config, stats, dropped)
+        self.assertEqual((stats["kept"], len(dropped), len(lines)), (1, 0, 2), lines)
+        self.assertIn("could not decide", lines[1])
+        rule = next(line for line in sop_section("### Step 7:").split("\n") if line.startswith("`Refinement` 區塊"))
+        self.assertIn("印第一行摘要與後面的註記行", rule)
+        self.assertNotIn("只印第一行", rule)
+
     def test_first_failing_field_is_reported_in_a_fixed_order(self):
         config = {"sender_includes": ["zzz"], "subject_excludes": ["hello"]}
         _, _, dropped = self.run_refine([self.mail("Hello")], config)
