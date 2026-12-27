@@ -283,6 +283,59 @@ final class DraftStoreWriterDirectoryTests: XCTestCase {
         XCTAssertEqual(messageRows(), 1)
     }
 
+    /// The other order: a reversal commits first and removes afterwards. While COMMIT is refused the row
+    /// stays, and a reader must still find its file. Waits for the writer's busy timeout of 5 seconds.
+    func testAReversalThatCannotCommitKeepsTheFile() throws {
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        let ins = try writer.insert(draft(), emlx: Data("x".utf8))
+
+        // A second connection in the middle of a read: with a rollback journal the writer cannot commit past it.
+        var reader: OpaquePointer?, st: OpaquePointer?
+        defer { sqlite3_finalize(st); sqlite3_close(reader) }
+        XCTAssertEqual(sqlite3_open_v2(databasePath, &reader, SQLITE_OPEN_READONLY, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_prepare_v2(reader, "SELECT ROWID FROM messages", -1, &st, nil), SQLITE_OK)
+        XCTAssertEqual(sqlite3_step(st), SQLITE_ROW)
+
+        XCTAssertThrowsError(try writer.rollback(ins)) {
+            XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("database is locked"))
+        }
+        XCTAssertEqual(messageRows(), 2, "the draft's row is still there")
+        XCTAssertEqual(try? Data(contentsOf: URL(fileURLWithPath: emlxPath)), Data("x".utf8), "and so is its file")
+
+        sqlite3_finalize(st); st = nil
+        try writer.rollback(ins)
+        XCTAssertEqual(messageRows(), 1)
+        XCTAssertFalse(exists(emlxPath))
+        XCTAssertFalse(exists(level0))
+    }
+
+    /// SQLite ends the transaction by itself, so the writer's own ROLLBACK fails. That is no failed
+    /// reversal: the write reports the first error, and nothing stays.
+    func testAWriteWhoseTransactionSQLiteEndedReportsTheFirstErrorAndLeavesNothing() throws {
+        try exec("""
+            CREATE TRIGGER end_it BEFORE INSERT ON recipients
+            BEGIN SELECT RAISE(ROLLBACK, 'fixture ends the transaction'); END;
+            """)
+        let writer = try DraftStoreWriter(databasePath: databasePath)
+        var placed = false, lockWasFree = false
+        writer.placementHook = { [self] step in
+            if case .filePlaced(let path) = step { placed = exists(path) }
+            if step == .cleanedUp { lockWasFree = canTakeWriteLock() }
+        }
+        try withExtendedLifetime(writer) {
+            XCTAssertThrowsError(try writer.insert(draft(), emlx: Data("x".utf8))) {
+                XCTAssertEqual($0 as? DraftStoreWriter.WriteError, .sql("fixture ends the transaction"))
+            }
+            XCTAssertTrue(canTakeWriteLock())
+        }
+        XCTAssertTrue(placed, "the failure came after the file was placed")
+        XCTAssertTrue(lockWasFree, "the transaction had ended before the writer's own ROLLBACK")
+        XCTAssertFalse(exists(emlxPath))
+        XCTAssertFalse(exists(level0))
+        XCTAssertTrue(exists(dataDir))
+        XCTAssertEqual(messageRows(), 1)
+    }
+
     /// Another process creates `Data/0` after the walk-up found it missing and before this write's mkdir.
     private func anotherProcessCreatesLevel0(_ writer: DraftStoreWriter) {
         writer.placementHook = { [level0] step in

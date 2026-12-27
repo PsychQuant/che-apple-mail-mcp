@@ -449,7 +449,8 @@ public final class DraftStoreWriter {
             removeCreatedDirectories(created)
             try? placementHook?(.cleanedUp)
             // SQLite may have rolled back by itself; then ROLLBACK fails and no transaction is open. The
-            // lock was gone before the cleanup in that case, which nothing here can change.
+            // lock was gone before the cleanup in that case, so another write that had already placed its
+            // own file at the same path would lose it (known limit; the paths are not compared by identity).
             let rolledBack = (try? exec("ROLLBACK")) != nil || sqlite3_get_autocommit(db) != 0
             guard rolledBack, fileGone else {
                 let left = [rolledBack ? nil : "the transaction could not be rolled back",
