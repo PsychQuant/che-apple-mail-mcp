@@ -5,7 +5,8 @@ import ReleaseTools
 struct Marketplace {
     let repository: String
     let name: String
-    private let entries: [String: Int]
+    /// How often each name is listed. By bytes: a String equals its other Unicode spellings, as the Kelvin sign for K.
+    private let entries: [[UInt8]: Int]
     private let hasUnreadableEntries: Bool
 
     init(_ manifest: [UInt8], of repository: String) throws(Refusal) {
@@ -21,7 +22,7 @@ struct Marketplace {
         self.repository = repository
         self.name = name
         let names = plugins.compactMap(Self.name)
-        entries = names.reduce(into: [:]) { $0[$1, default: 0] += 1 }
+        entries = names.reduce(into: [:]) { $0[Array($1.utf8), default: 0] += 1 }
         hasUnreadableEntries = names.count < plugins.count
     }
 
@@ -32,7 +33,7 @@ struct Marketplace {
     }
 
     func confirm(_ plugin: String, line: Int) throws(Refusal) {
-        switch entries[plugin, default: 0] {
+        switch entries[Array(plugin.utf8), default: 0] {
         case 1: return
         case 0 where hasUnreadableEntries:
             throw .uncertain("\(repository): target \(plugin) not confirmed; some entry names are unreadable")
