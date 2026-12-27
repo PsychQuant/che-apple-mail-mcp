@@ -143,7 +143,7 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 #### Scenario: Skipped target unchanged
 
 - **WHEN** a plan lists child A as skipped and A is still unreadable
-- **THEN** the messages of the other targets are distributed, nothing changes in the `output_dir`, the attachment roots and the index folder of A, and the result names A and the withheld messages
+- **THEN** the messages of the other targets are distributed, nothing changes in the `output_dir`, the attachment roots and the index folder of A outside the folders of a readable target nested in them, and the result names A and the withheld messages
 
 #### Scenario: Skipped target repaired after planning
 

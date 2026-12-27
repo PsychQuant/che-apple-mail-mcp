@@ -1,7 +1,7 @@
 ---
 description: "歸檔指定聯絡人的 Apple Mail 郵件到 Markdown 檔案"
 argument-hint: "[email-filter] [output-dir] [--no-confirm]  # 零參數時讀 .claude/.mail/config.yaml"
-allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_che-apple-mail-mcp_mail__get_email, mcp__plugin_che-apple-mail-mcp_mail__get_email_headers, mcp__plugin_che-apple-mail-mcp_mail__list_accounts, mcp__plugin_che-apple-mail-mcp_mail__get_special_mailboxes, mcp__plugin_che-apple-mail-mcp_mail__list_attachments, mcp__plugin_che-apple-mail-mcp_mail__list_attachments_batch, mcp__plugin_che-apple-mail-mcp_mail__save_attachment, mcp__plugin_che-apple-mail-mcp_mail__batch_export_emails_markdown, Bash(mkdir:*), Bash("${CLAUDE_PLUGIN_ROOT}/scripts/mail-tool.sh" --archive-registry *), Read, Write, Glob
+allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__search_emails, mcp__plugin_che-apple-mail-mcp_mail__get_email, mcp__plugin_che-apple-mail-mcp_mail__get_email_headers, mcp__plugin_che-apple-mail-mcp_mail__list_accounts, mcp__plugin_che-apple-mail-mcp_mail__get_special_mailboxes, mcp__plugin_che-apple-mail-mcp_mail__list_attachments, mcp__plugin_che-apple-mail-mcp_mail__list_attachments_batch, mcp__plugin_che-apple-mail-mcp_mail__save_attachment, mcp__plugin_che-apple-mail-mcp_mail__batch_export_emails_markdown, Bash(mkdir:*), Read, Write, Glob
 ---
 
 # Archive Mail

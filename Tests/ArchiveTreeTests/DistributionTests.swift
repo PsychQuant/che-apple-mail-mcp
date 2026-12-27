@@ -732,8 +732,9 @@ struct DistributionTests {
         test.plan = try tree.plan(skipping: true, [candidate("<m@example.invalid>", "child")])
         for place in ["threads.json", "threads.json/x.csv", "index.json/x.csv"] as [Text] {
             test.manifest["messages"][0]["attachments"][0]["intake_path"] = .string(place)
+            if place == "index.json/x.csv" { try tree.remove("root/index.json") }   // a missing index is left out too
             #expect(throws: ArchiveError.self) { try test.execute() }
-            #expect(!tree.exists("root/threads.json") && !tree.exists("root/mail/mail.md"))
+            #expect(!tree.exists("root/threads.json") && !tree.exists("root/index.json/x.csv") && !tree.exists("root/mail/mail.md"))
         }
     }
 

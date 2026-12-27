@@ -303,6 +303,7 @@ struct RegistryTests {
         (#"{"version":"1.0","emails":{"<x@y>":{"file":"escape.md"}}}"#, "index-path-outside"),
         (#"{"version":"1.0","emails":{"<x@y>":{"file":"loop.md"}}}"#, "folder-unreadable: output_dir"),
         ("{\"version\":\"1.0\",\"emails\":{\"<x@y>\":{\"file\":\"\(String(repeating: "x", count: 300)).md\"}}}", "index-bad-entry"),
+        ("{\"version\":\"1.0\",\"emails\":{\"<x@y>\":{\"file\":\"\(String(repeating: "a/", count: 100_000))m.md\"}}}", "index-bad-entry"),
     ])
     func `A damaged index leaves out its target with everything in it`(text: String, reason: String) throws {
         try tree.index("b", ["<b@example.invalid>": ["file": "b.md"]])
