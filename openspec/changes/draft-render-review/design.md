@@ -16,6 +16,8 @@ Fingerprint保留MIME樹結構、leaf decoded bytes、Content-Type/Disposition�
 
 ## Implementation Contract
 
+助手是伺服器執行檔的 `--draft-review`（Swift，#900），由 `plugin/scripts/mail-tool.sh` 呼叫；參數錯誤 exit64，執行檔沒有這個工具時 `mail-tool.sh` exit69。`schema_version` 為 2：指紋的算法與 Python 版（1）不同，舊封包要重新準備。
+
 CLI `prepare --source FILE --output NEW_DIR` 回傳review.json及source.eml；目錄0700、檔案0600，拒絕覆寫，metadata最後寫入。輸入最多16MiB，MIME最多256parts/16depth；解析節點在建立／attach時就執行part/depth上限，不等整棵樹完成；解析缺陷與不支援編碼拒絕。Quoted-printable接受ASCII hex escape及CRLF/LF soft break，拒絕bare等號、非法escape/control與行尾裸空白；這是明列的capture profile，不宣稱完整RFC conformance。
 
 CLI `compare --review DIR --current-source FILE --received FILE` 重算snapshot並驗證manifest一致；回傳snapshot_matches、content_matches與client_render_verified=false。任一比對不符exit2，解析/檔案錯誤exit1；全相符仍只表示ready_for_client_review，不能當作render PASS。

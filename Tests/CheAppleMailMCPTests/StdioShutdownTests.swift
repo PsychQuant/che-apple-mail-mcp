@@ -9,7 +9,8 @@ import Foundation
 /// nothing past `initialize` (#578, tracked in #623).
 /// `testTheProbeIsSentNothingPastInitialize` pins that.
 final class StdioShutdownTests: XCTestCase {
-    private static var probeDirectory: URL?
+    // `unsafe`: XCTest runs the tests of a class one at a time.
+    nonisolated(unsafe) private static var probeDirectory: URL?
 
     override class func tearDown() {
         if let directory = probeDirectory { try? FileManager.default.removeItem(at: directory) }

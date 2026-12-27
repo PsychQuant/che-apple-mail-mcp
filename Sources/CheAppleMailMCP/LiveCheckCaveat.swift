@@ -32,7 +32,7 @@ enum LiveCheckCaveat {
 
     /// Tools every subject of which has a `passed` latest row. Add a tool here in the commit that records the
     /// passed run of its last subject.
-    static let toolsWithPassedLiveResult: Set<String> = []
+    static let toolsWithPassedLiveResult: Set<String> = ["get_mail_log_events"]
 
     static var caveatedTools: Set<String> {
         Set(MailToolRoute.allCases.flatMap(\.names)).subtracting(toolsWithPassedLiveResult)

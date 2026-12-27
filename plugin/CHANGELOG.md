@@ -29,6 +29,7 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 - `confirmation: skip` skips the one preview of a run over the tree only when every target that would be written to has it ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). `--no-confirm` skips it when you give the flag to `/archive-mail`, and the report says so; `/archive-mail-tree` does not take the flag.
 - A run with a filter in a registered target asks before it writes to any other target, also for a single message and with `--no-confirm` ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). The shared thresholds used to let fewer than five messages through without a question.
 - `archive_registry.py validate`, `snapshot` and `plan`, and `archive_distribution.py execute`, stop when a registered folder of the tree cannot be listed ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Before, mail was captured first, and the job then stayed open and blocked the next run. With `--skip-unreadable` such a target is left out instead.
+- `/review-draft-render` runs the server binary (`--draft-review`) through the new `scripts/mail-tool.sh`; the Python helper is gone ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)). The command allows itself that one call instead of every `python3` program. It needs a binary that has the tool and says so when the installed one is older. A review prepared by the Python helper has to be prepared again.
 
 ### Added
 
@@ -39,6 +40,10 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 - `archive_registry.py match` answers when another target of the registry sits in a folder that cannot be read ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). It used to stop, and every `/archive-mail` run with it. When it cannot tell whether the folder is that target, it stops and names the target. The answer now includes `config_file`.
 - `archive_registry.py list` shows all targets when one of them cannot be read, and names the path in the `errors` of that target ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). It used to stop.
+
+## [6.3.0] - 2026-12-26
+
+- `binary_version` 6.2.0 → 6.3.0, so the plugin ships the server that does nothing while idle, that speaks MCP 2026-07-28, and whose `create_draft` opens Mail when it is not running ([#891](https://github.com/PsychQuant/che-apple-mail-mcp/issues/891), [#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). The full list is the server CHANGELOG's [6.3.0].
 
 ## [6.2.0] - 2026-12-23
 

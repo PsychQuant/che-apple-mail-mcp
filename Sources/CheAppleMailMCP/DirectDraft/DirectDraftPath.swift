@@ -52,6 +52,8 @@ func buildDirectDraftMarkReadScript(rowId: Int64) -> String {
 /// one; tests give `DirectDraftPath` a stand-in, so every outcome after the write
 /// can be exercised without Mail, against a real `DraftStoreWriter` on a test store.
 protocol DirectDraftMailControl: Sendable {
+    /// Opens Mail when it is not running; returns what it had to do (#887).
+    func openMailIfNotRunning(mayLaunch: Bool) async throws -> MailLauncher.Start
     func getSpecialMailboxes(accountId: String?, accountName: String?) async throws -> [String: Any]
     func confirmSpecialMailboxPaths(accountId: String, candidates: [SpecialMailboxPathCandidate]) async throws -> SpecialMailboxPathProof
     func triggerDirectDraftUpload(rowId: Int64, timing: Bool) async throws -> String
@@ -76,6 +78,8 @@ struct DirectDraftPath {
     let controller: any DirectDraftMailControl
     let reader: EnvelopeIndexReader?
     var enabled: Bool = DirectDraft.isEnabled
+    /// Shared with the GUI path of the same call (#887).
+    var opening = MailOpening()
     var databasePath: String = EnvelopeIndexReader.defaultDatabasePath
     /// #479: refused for attachments on top of the shared list.
     var refusedAttachmentDirectories = DirectDraftAttachment.refusedDirectories
@@ -128,8 +132,12 @@ struct DirectDraftPath {
         /// mail_default for an account Mail has a signature for (#322 verify, #587).
         case accountSignature
         case version
+        /// The account or its number changed while Mail started (#887).
+        case accountChanged
         case account(count: Int)
         case index
+        /// Mail was not running and did not start (#887). No other path is tried: each of them needs Mail.
+        case mailNotOpened(String)
         case draftsUnidentified(String)
         case draftsUnmatched
         case writerOpen(String)
@@ -147,9 +155,10 @@ struct DirectDraftPath {
             case .unrenderable: return String(describing: DirectDraft.Ineligible.format)
             case .unusableAttachment, .protectedAttachment, .attachmentChanged, .cancelled: return String(describing: DirectDraft.Ineligible.attachments)
             case .version: return "version"
-            case .account: return "account"
+            case .account, .accountChanged: return "account"
             case .accountSignature: return "account_signature"
             case .index: return "index"
+            case .mailNotOpened: return "mail_not_opened"
             case .draftsUnidentified: return "drafts_unidentified"
             case .draftsUnmatched: return "drafts_unmatched"
             case .writerOpen: return "writer_open"
@@ -168,9 +177,11 @@ struct DirectDraftPath {
             case .cancelled: return "the call was cancelled before the draft was written"
             case .unusableAttachment(let why), .protectedAttachment(let why), .attachmentChanged(let why): return "the attachments cannot be written directly: \(why)"
             case .version: return "Mail/macOS version outside the verified range (Mail 16, macOS 27)"
+            case .accountChanged: return "the account of from_address changed while Mail started"
             case .account(let n): return "from_address maps to \(n) accounts, not exactly one"
             case .accountSignature: return "Mail lists a signature for this account, or the list could not be read, and the direct write does not insert signatures yet (#587)"
             case .index: return "the Envelope Index is not readable"
+            case .mailNotOpened(let why): return why
             case .draftsUnidentified(let why): return "could not identify the Drafts mailbox: \(why)"
             case .draftsUnmatched: return "Mail did not confirm a Drafts mailbox path in the index"
             case .writerOpen(let why): return "the store could not be opened for writing: \(why)"
@@ -249,7 +260,9 @@ struct DirectDraftPath {
             // text only and cannot thread a draft.
             // A write that was not fully reversed may not be followed by another path either.
             guard format == .plain, !isReply, refusal.mayTakeTheGUIPath else {
-                throw MailError.invalidParameter(refusal.message(format, isReply: isReply))
+                let message = refusal.message(format, isReply: isReply)
+                if case .notWritten(.mailNotOpened) = refusal { throw MailError.operationFailed(message) }   // no parameter is wrong
+                throw MailError.invalidParameter(message)
             }
             // After an upload request, an error of the GUI path alone would read as "no draft" (#479).
             var after = ""
@@ -299,7 +312,8 @@ struct DirectDraftPath {
 
         var mayTakeTheGUIPath: Bool {
             switch self {
-            case .notFullyReversed, .notWritten(.protectedAttachment), .notWritten(.attachmentChanged), .notWritten(.cancelled): return false
+            case .notFullyReversed, .notWritten(.protectedAttachment), .notWritten(.attachmentChanged), .notWritten(.cancelled),
+                 .notWritten(.mailNotOpened): return false
             default: return true
             }
         }
@@ -335,6 +349,10 @@ struct DirectDraftPath {
                 return "create_draft did not create this draft: \(DirectDraftPath.Gate.cancelled.reason). Nothing was written, and no other path was tried."
             case .notWritten(.protectedAttachment(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried."
+            case .notWritten(.mailNotOpened(let why)):
+                let without = rich == nil && !isReply ? "" : " Without Mail, transport: \"imap\" can write \(what) for an account set up for it"
+                    + (isReply ? " (threaded, but without the quoted original)." : ".")
+                return MailOpening.nothingWritten(why) + without
             case .notWritten(.attachmentChanged(let why)):
                 return "create_draft did not create this draft: \(why). Nothing was written, and no other path was tried, because the "
                     + "path may name another file by now. Check the file and call again."
@@ -378,6 +396,12 @@ struct DirectDraftPath {
                                          attachments: attachments, format: format, fromAddress: fromAddress,
                                          signature: signature, reply: reply, original: &original, written: &written, accepted: &accepted, timer: timer)
         timer.finish(outcome)
+        // #887: a later step of this call may not say that nothing was written.
+        switch outcome {
+        case .fellBack: opening.recordReversedWrite(uploadRequested: true)
+        case .notAttempted(.insert(_, reversed: true)?): opening.recordReversedWrite(uploadRequested: false)
+        default: break
+        }
         // #479: one more look before a call goes on to the GUI path, which opens the paths again.
         if enabled, format == .plain, reply == nil, outcome.leadsToTheGUIPath {
             // A list that was refused for another reason was not accepted, and may lead into the closed part by now.
@@ -396,6 +420,7 @@ struct DirectDraftPath {
             if written.files > 0 {
                 text = Self.withDisclosure(text, " [\(written.files) attachment\(written.files == 1 ? "" : "s") written into the draft, \(written.octets) octets]")
             }
+            text = Self.withDisclosure(text, opening.disclosure)
             return .created(Self.withSignatureDisclosure(text, signature), pending: pending)
         }
         return outcome
@@ -455,6 +480,20 @@ struct DirectDraftPath {
             return .notAttempted(.accountSignature)
         }
         guard let reader else { return .notAttempted(.index) }
+
+        // #887: the first step that needs Mail. Everything above is judged without it, so a call that is
+        // refused there does not make Mail appear.
+        let start: MailLauncher.Start
+        do { start = try await controller.openMailIfNotRunning(mayLaunch: opening.mayLaunch) }
+        catch { return .notAttempted(.mailNotOpened(error.localizedDescription)) }
+        opening.record(start)
+        // Gates 2 and 3 read files that Mail may rewrite while it starts, so they are judged again.
+        if start != .alreadyReady {
+            guard accountUUIDs(from) == uuids else { return .notAttempted(.accountChanged) }
+            guard DirectDraft.signatureAllowsDirectWrite(signature, accountSignatureIDs: accountSignatureIDs(account)) else {
+                return .notAttempted(.accountSignature)
+            }
+        }
 
         // Drafts mailbox: the sanctioned identification (r-must-direct-db #186),
         // then a native-confirmed path (#376), then exactly one row.

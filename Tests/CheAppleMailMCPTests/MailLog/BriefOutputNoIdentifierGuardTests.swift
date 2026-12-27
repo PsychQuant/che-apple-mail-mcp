@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #465 — task 4.1. The brief output's whole promise is that it **cannot**

@@ -1,3 +1,4 @@
+import ReleaseTools
 import XCTest
 
 /// #311 — mcpb/manifest.json's `version` had no owner in the release pipeline
@@ -15,18 +16,16 @@ final class ManifestVersionTests: XCTestCase {
             .deletingLastPathComponent()   // repo root
     }
 
+    private func changelog(_ path: String) throws -> Changelog {
+        try XCTUnwrap(Changelog(try Data(contentsOf: repoRoot().appendingPathComponent(path))), "\(path) is not UTF-8")
+    }
+
     private func newestChangelogVersion() throws -> String {
-        // #349: one shared parser (`scripts/changelog.py`). This used to be the
+        // #349: one shared parser (`Changelog` in Tools, #900). This used to be the
         // second of three independent readings of the same file — it required
         // three integer components while `VersionTests` went through `SemVer()`,
         // so a `## [2.27.0-rc1]` header made them measure different releases.
-        let probe = try ChangelogParserTests.run(
-            ["newest"], changelog: repoRoot().appendingPathComponent("CHANGELOG.md").path)
-        guard probe.status == 0, !probe.out.isEmpty else {
-            XCTFail("no released ## [x.y.z] header found in CHANGELOG.md")
-            return ""
-        }
-        return probe.out
+        try XCTUnwrap(try changelog("CHANGELOG.md").newest, "no released ## [x.y.z] header found in CHANGELOG.md")
     }
 
     func testManifestVersionMatchesNewestRelease() throws {
@@ -134,24 +133,17 @@ final class ManifestVersionTests: XCTestCase {
         // at anointing time it was already two minor versions behind). Pin its
         // newest released header to plugin.json's `version` — a shell release that
         // forgets its changelog entry now fails the suite.
-        let probe = try ChangelogParserTests.run(
-            ["newest"], changelog: repoRoot().appendingPathComponent("plugin/CHANGELOG.md").path)
-        guard probe.status == 0, !probe.out.isEmpty else {
-            XCTFail("no released ## [x.y.z] header found in plugin/CHANGELOG.md")
-            return
-        }
+        let log = try changelog("plugin/CHANGELOG.md")
+        let newest = try XCTUnwrap(log.newest, "no released ## [x.y.z] header found in plugin/CHANGELOG.md")
         let pjData = try Data(contentsOf: repoRoot().appendingPathComponent("plugin/.claude-plugin/plugin.json"))
         let pj = try XCTUnwrap(try JSONSerialization.jsonObject(with: pjData) as? [String: Any])
         let shellVersion = try XCTUnwrap(pj["version"] as? String)
-        XCTAssertEqual(probe.out, shellVersion,
-            "plugin/CHANGELOG.md newest released header ('\(probe.out)') must match plugin.json "
+        XCTAssertEqual(newest, shellVersion,
+            "plugin/CHANGELOG.md newest released header ('\(newest)') must match plugin.json "
             + "version ('\(shellVersion)') — the single narrative source needs an owner (#396); "
             + "write the release entry alongside the version bump.")
 
-        let notes = try ChangelogParserTests.run(
-            ["notes", probe.out], changelog: repoRoot().appendingPathComponent("plugin/CHANGELOG.md").path)
-        XCTAssertEqual(notes.status, 0)
-        let visible = notes.out.replacingOccurrences(of: #"(?s)<!--.*?-->"#, with: "", options: .regularExpression)
+        let visible = try XCTUnwrap(log.notes(newest)).replacingOccurrences(of: #"(?s)<!--.*?-->"#, with: "", options: .regularExpression)
         let substantive = visible.split(separator: "\n").filter {
             let line = $0.trimmingCharacters(in: .whitespaces)
             return !line.isEmpty && !line.hasPrefix("#") && !line.hasPrefix("```") && !line.hasPrefix("~~~")
@@ -160,10 +152,7 @@ final class ManifestVersionTests: XCTestCase {
     }
 
     func testPluginChangelogIsOrderedAndComplete() throws {
-        let probe = try ChangelogParserTests.run(
-            ["entries"], changelog: repoRoot().appendingPathComponent("plugin/CHANGELOG.md").path)
-        XCTAssertEqual(probe.status, 0)
-        let rows = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(probe.out.utf8)) as? [[String: Any]])
+        let rows = try changelog("plugin/CHANGELOG.md").entries
         guard !rows.isEmpty else { XCTFail("Shell changelog has no release entries"); return }
         var entries: [(version: String, parts: [Int], date: String)] = []
         let formatter = DateFormatter()
@@ -173,8 +162,7 @@ final class ManifestVersionTests: XCTestCase {
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.isLenient = false
         for row in rows {
-            let version = try XCTUnwrap(row["version"] as? String)
-            let header = try XCTUnwrap(row["header"] as? String)
+            let version = row.version, header = row.header
             let parts = version.split(separator: ".").compactMap { Int($0) }
             guard parts.count == 3 else { XCTFail("Version components overflow: \(version)"); continue }
             let prefix = "## [\(version)] - "
@@ -226,8 +214,7 @@ final class ManifestVersionTests: XCTestCase {
         let binaryPin = try XCTUnwrap(pj["binary_version"] as? String,
             "plugin.json must declare binary_version — the wrapper downloads whatever it names")
 
-        let result = try ChangelogParserTests.run(["has", binaryPin])
-        XCTAssertEqual(result.status, 0,
+        XCTAssertTrue(try changelog("CHANGELOG.md").has(binaryPin),
             "binary_version \(binaryPin) must have a real, unfenced root changelog section. "
             + "This is a documentation check; release availability is verified separately.")
     }

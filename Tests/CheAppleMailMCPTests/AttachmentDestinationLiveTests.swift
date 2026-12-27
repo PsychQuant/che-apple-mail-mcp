@@ -29,7 +29,7 @@ private extension MailController {
         let target = root.appendingPathComponent("saved.bin")
         let destination = try AttachmentDestination(savePath: target.path, allowedRoots: [root.path])
         try Data("old destination".utf8).write(to: target)
-        var stages: [String] = []
+        nonisolated(unsafe) var stages: [String] = []   // Everything here runs on this actor, one step at a time.
         let save: (String) throws -> String = { stage in
             stages.append(stage)
             let parent = URL(fileURLWithPath: stage).deletingLastPathComponent()

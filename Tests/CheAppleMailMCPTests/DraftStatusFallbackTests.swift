@@ -3,7 +3,7 @@ import XCTest
 
 final class DraftStatusFallbackTests: XCTestCase {
     func testListFallbackDisclosesUnknownWithOneExistingCall() async throws {
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: {
             scripts.append($0)
             return "1\u{001E}fixture\u{001E}sender@example.test"
@@ -22,7 +22,7 @@ final class DraftStatusFallbackTests: XCTestCase {
     }
 
     func testSearchFallbackDisclosesUnknownWithoutExtraHeaderCalls() async throws {
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: nil, refusal: { nil }, scriptListRunner: {
             scripts.append($0)
             return ["1⏐fixture⏐sender@example.test⏐date⏐Fixture⏐All Mail"]
@@ -41,7 +41,7 @@ final class DraftStatusFallbackTests: XCTestCase {
     }
 
     func testMetadataFallbackDisclosesUnknownWithExistingCallCount() async throws {
-        var scripts: [String] = []
+        nonisolated(unsafe) var scripts: [String] = []
         await MailController.shared.setTestSeams(scriptRunner: { scripts.append($0); return "false" }, refusal: { nil })
         do {
             let metadata = try await MailController.shared.getEmailMetadata(id: "1", mailbox: "Drafts", accountName: "Fixture")
