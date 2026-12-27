@@ -12,6 +12,8 @@ enum Path {
     static func join(_ folder: Text, _ relative: Text) -> Text {
         isAbsolute(relative) ? relative : absolute(components(folder) + components(relative))
     }
+    /// A path as the user gave it, relative to the working folder.
+    static func given(_ path: Text) -> Text { join(Text(FileManager.default.currentDirectoryPath), path) }
     static func parent(_ path: Text) -> Text { absolute(components(path).dropLast()) }
     static func name(_ path: Text) -> Text { components(path).last ?? "" }
     static func absolute(_ components: some Sequence<Text>) -> Text { Text("/" + components.map(\.string).joined(separator: "/")) }

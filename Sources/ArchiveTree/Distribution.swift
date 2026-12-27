@@ -41,6 +41,7 @@ struct Distribution {
             preparation.copied = copied
             do {
                 let work = try preparation.run(plan: plan, manifest: manifest)
+                _ = try registry.currentSnapshot(for: plan)   // copying can take minutes
                 job = preparation.job
                 job.work = work
                 job.work!.earlierCleanup = cleanup
@@ -116,8 +117,8 @@ struct Distribution {
     private func save(_ job: Job, _ folder: Text) throws { try disk.save(job.json, as: "state.json", below: folder) }
 
     private func load(_ folder: Text) throws -> Job {
-        // A journal holds whole indexes a few levels down.
-        try Job(json(disk.bytes("state.json", below: folder), "the journal of job \(Path.name(folder))", maxDepth: JSONParser.maxDepth + 8))
+        // A journal holds whole indexes a few levels down, and the Python helper took deeper ones.
+        try Job(json(disk.bytes("state.json", below: folder), "the journal of job \(Path.name(folder))", maxDepth: 1000))
     }
 
     /// Cleans up after jobs that ended before they wrote into an archive, and stops at one that did not finish.

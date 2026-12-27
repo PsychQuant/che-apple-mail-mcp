@@ -82,11 +82,7 @@ public enum ArchiveCommands {
         let flags: Set<String>
 
         subscript(option: String) -> Text { Text(values[option]!) }   // `parse` requires every option of the command
-        func path(_ option: String) -> Text { absolute(values[option]!) }
-    }
-
-    private static func absolute(_ path: String) -> Text {
-        Path.join(Text(FileManager.default.currentDirectoryPath), Text(path))
+        func path(_ option: String) -> Text { Path.given(Text(values[option]!)) }
     }
 
     private static func run(_ arguments: [String], _ usage: String, _ commands: [String: [String]], flags: [String: Set<String>] = [:],
@@ -118,6 +114,6 @@ public enum ArchiveCommands {
             }
         }
         guard let command, commands[command]!.allSatisfy({ values[$0] != nil }) else { return nil }
-        return Call(command: command, registry: values["--registry"].map(absolute) ?? Registry.defaultFile, values: values, flags: given)
+        return Call(command: command, registry: values["--registry"].map { Path.given(Text($0)) } ?? Registry.defaultFile, values: values, flags: given)
     }
 }

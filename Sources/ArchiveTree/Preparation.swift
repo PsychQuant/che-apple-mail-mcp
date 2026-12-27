@@ -11,6 +11,8 @@ struct Preparation {
     private var files: [Job.File] = []
     /// The files by the key of their path.
     private var positions: [Text: Int] = [:]
+    /// The keys of every folder above them.
+    private var parents: Set<Text> = []
     /// File names that an index still uses, also those of mail that has left.
     private var reserved: Set<Text> = []
     /// The registered folders, with a slash at the end, and whether they belong to a skipped target.
@@ -33,8 +35,8 @@ struct Preparation {
         guard let messages = manifest["messages"]?.array, messages.count == destinations.count else {
             throw ArchiveError("manifest must contain exactly the new plan messages")
         }
-        let stage = Path.resolved(stageRoot)
-        guard Path.isAbsolute(stageRoot), Path.folderProblem(stage) == nil else { throw ArchiveError("stage_root must be an existing folder") }
+        let stage = Path.resolved(Path.given(stageRoot))
+        guard stageRoot.isLabel, Path.folderProblem(stage) == nil else { throw ArchiveError("stage_root must be an existing folder") }
 
         var indexes: [Text: JSON.Object] = [:], added: [Text: [(Text, JSON.Object)]] = [:]
         for id in current.targets {
@@ -190,7 +192,10 @@ struct Preparation {
 
     /// One key for the names that a volume that ignores case and the form of accents takes for one file.
     private static func key(_ path: Text) -> Text {
-        func mapped(_ text: String, _ mapping: (Unicode.Scalar.Properties) -> String) -> String { text.unicodeScalars.map { mapping($0.properties) }.joined() }
+        // The dotless i has the capital I, and is no i.
+        func mapped(_ text: String, _ mapping: (Unicode.Scalar.Properties) -> String) -> String {
+            text.unicodeScalars.map { $0 == "\u{131}" ? "\u{131}" : mapping($0.properties) }.joined()
+        }
         // Lower case first: the capital of ß has no other capital, and the capital of ß itself is SS.
         let lower = mapped(path.string.decomposedStringWithCanonicalMapping, \.lowercaseMapping)
         return Text(mapped(mapped(lower, \.uppercaseMapping), \.lowercaseMapping))
@@ -211,7 +216,13 @@ struct Preparation {
             if isIntake { files[position].phase = .intakeFiles }
             return
         }
+        let above = sequence(first: Path.parent(key)) { $0 == "/" ? nil : Path.parent($0) }
+        guard !parents.contains(key), !above.contains(where: { positions[$0] != nil }) else {
+            throw ArchiveError("one bundle path is both a folder and a file")
+        }
+        guard !Path.isTaken(absolute) else { throw ArchiveError("something is already in the place of a bundle file: \(absolute.string.debugDescription)") }
         positions[key] = files.count
+        parents.formUnion(above)
         files.append(.init(target: target.id, anchor: anchor, path: path, blob: blob, sha256: digest, phase: isIntake ? .intakeFiles : .destinationFiles,
                            isKept: isKept, temporary: Job.File.temporary(beside: path, job: job.id, String(files.count)), inode: nil))
     }

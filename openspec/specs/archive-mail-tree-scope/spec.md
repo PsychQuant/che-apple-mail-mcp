@@ -8,7 +8,7 @@ Defines which mail one `/archive-mail` run covers when its target is registered 
 
 ### Requirement: A run without a filter covers the registered tree
 
-A run over the tree is `/archive-mail` without a positional argument in a registered target, or `/archive-mail-tree <target-id>` without a filter. It SHALL cover every target of the registered tree, starting from the root, and each target SHALL use the `filters` and `subject_keywords` of its own configuration. The run SHALL NOT ask whether to widen the scope. An invocation whose only argument is `--no-confirm` gives no positional argument. A target with neither field, the one the user stands in included, SHALL NOT stop the run: it is not searched, matches no mail, and is reported with zero messages.
+A run over the tree is `/archive-mail` without a positional argument in a registered target, or `/archive-mail-tree <target-id>` without a filter. It SHALL cover every target of the registered tree, starting from the root, and each target SHALL use the `filters` and `subject_keywords` of its own configuration. The run SHALL NOT ask whether to widen the scope. An invocation whose only argument is `--no-confirm` gives no positional argument. A target with neither field, the one the user stands in included, SHALL NOT stop the run: it is not searched, matches no mail, and is reported with no match. As an intake it can still receive mail, and the report SHALL count that mail.
 
 When the invocation gives a filter, the run SHALL keep that filter and SHALL NOT search the configurations of the other targets.
 
@@ -27,7 +27,7 @@ When a run without arguments finds no registry and the configuration sets `distr
 #### Scenario: A target without selecting fields
 
 - **WHEN** `/archive-mail` runs without arguments in a registered target whose configuration has neither `filters` nor `subject_keywords`
-- **THEN** the other targets are searched, and that target is reported with zero messages and the reason
+- **THEN** the other targets are searched, and that target is reported with no match and the reason
 
 #### Scenario: No registry yet
 
@@ -138,7 +138,7 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 ---
 ### Requirement: The executor refuses a plan whose skipped targets changed
 
-`--archive-distribution execute` SHALL accept a plan that lists skipped targets and SHALL NOT write withheld messages. It SHALL refuse a plan made with `--skip-unreadable` as stale, before writing any archive file, when the set of unreadable targets differs from the plan, also when the plan lists none. It SHALL refuse a file at the path of the workspace, the configuration, the index, or the `threads.json` of a skipped target. It SHALL refuse a file at or below the `output_dir`, an attachment root, or the index folder of a skipped target, except when the closest registered folder around that path is the `workspace`, the `output_dir`, or an attachment root of a readable target. The result of `execute` and of `resume` SHALL list the skipped targets and the withheld Message-IDs of such a plan. The `resume` of such a plan SHALL NOT stop because the folders of another tree cannot be inspected.
+`--archive-distribution execute` SHALL accept a plan that lists skipped targets and SHALL NOT write withheld messages. It SHALL refuse a plan made with `--skip-unreadable` as stale, before writing any archive file, when the set of unreadable targets differs from the plan, also when the plan lists none, and also when the set changes while the staged mail is copied. It SHALL refuse a bundle, before writing any archive file, when something is already in the place of one of its files, or when one path is both a file and the folder of another. It SHALL refuse a file at the path of the workspace, the configuration, the index, or the `threads.json` of a skipped target. It SHALL refuse a file at or below the `output_dir`, an attachment root, or the index folder of a skipped target, except when the closest registered folder around that path is the `workspace`, the `output_dir`, or an attachment root of a readable target. The result of `execute` and of `resume` SHALL list the skipped targets and the withheld Message-IDs of such a plan. The `resume` of such a plan SHALL NOT stop because the folders of another tree cannot be inspected.
 
 #### Scenario: Skipped target unchanged
 
@@ -153,6 +153,11 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 #### Scenario: A target breaks after a plan that skipped nothing
 
 - **WHEN** a plan made with `--skip-unreadable` lists no skipped target and the index of A breaks afterwards
+- **THEN** `execute` fails with `stale plan` and writes no archive file
+
+#### Scenario: Skipped target repaired while mail is copied
+
+- **WHEN** the index of A becomes readable after `execute` began and before the first archive file is written
 - **THEN** `execute` fails with `stale plan` and writes no archive file
 
 #### Scenario: An attachment path inside a skipped target
@@ -210,7 +215,7 @@ In a run with a filter, a target SHALL count as matched only when a confirmed cl
 ---
 ### Requirement: Mail that the tree already holds is not a candidate
 
-In a run over the tree, a message SHALL NOT be a candidate, whichever target found it, when its Message-ID is in the history of a readable target, in a Markdown file in the `output_dir` of a readable target, or in one of the extra sources that `/archive-mail` reads for any target: the `distributed_archives` outside the tree and the linked folders below an `output_dir`. The Markdown files are read to the depth that `/archive-mail` uses for those sources. In the folder of a target only a file whose first line opens the frontmatter SHALL count, and the folders `archive-stage-*` and the attachment folders of the target SHALL be left out. The report SHALL name where the message is.
+In a run over the tree, a message SHALL NOT be a candidate, whichever target found it, when its Message-ID is in the history of a readable target, in a Markdown file in the `output_dir` of a readable target, or in one of the extra sources that `/archive-mail` reads for any target: the `distributed_archives` outside the tree and the linked folders below an `output_dir`. The Markdown files are read to the depth that `/archive-mail` uses for those sources. In the folder of a target only a file whose first line opens the frontmatter SHALL count. A file whose real place is in a folder `archive-stage-*`, in an attachment folder of any target, or in the `output_dir` of a skipped target SHALL NOT count, whichever target or link leads to it. The report SHALL name where the message is.
 
 #### Scenario: Mail that is already in a folder but not in its index
 

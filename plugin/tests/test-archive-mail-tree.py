@@ -80,7 +80,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('沒設定 filters', output)
         self.assert_sentences(self.section(self.TREE, '## 1. ', '## 2. '), '都沒有的目標', [
-            '`filters` 與 `subject_keywords` 都沒有的目標（例如只當 intake 的根目標）不搜尋、不認領，報告列 0 封並註明沒有選信條件'])
+            '`filters` 與 `subject_keywords` 都沒有的目標（例如只當 intake 的根目標）不搜尋、不認領，報告的搜尋命中列 0 封並註明沒有選信條件'])
 
     def test_the_hint_about_a_missing_registry_is_for_runs_without_arguments(self):
         # spectra-scenario: archive-mail-tree-scope / No registry yet
@@ -124,7 +124,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
         self.assert_sentences(scope, '--skip-unreadable', ['整棵樹的執行：snapshot 與 plan 都帶 `--skip-unreadable`'])
         self.assert_sentences(scope, '被略過的目標', [
             '被略過的目標**不搜尋、不寫入**；它的 config 只用來判斷別的目標搜到的信是不是它的（第 2 節），所以扣住的封數是下限，只有它自己搜得到的信不在內',
-            '被略過的目標不在這一項，它的 Markdown 用來認領（第 2 節）'])
+            '被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住'])
         self.assert_sentences(scope, 'config 檔', [
             '根目標讀不到，或任何目標的 config 檔讀不到時，指令會失敗，就停止',
             'config 檔讀得到而 YAML 解析不了時指令不會發現，由你停止並指出是哪一個目標：不知道它的 filters，就分不出哪些信是它的'])
@@ -143,13 +143,15 @@ class ArchiveMailTreeTests(unittest.TestCase):
         scope = self.section(self.TREE, '## 1. ', '## 2. ')
         self.assert_sentences(scope, 'Step 2.1', [
             '樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告', '來源有兩種，深度都同 Step 2.1，這些信不是候選，報告列出它在哪裡：',
-            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄；指到下一項排除的附件資料夾的不算'])
+            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄'])
         self.assert_sentences(scope, '聯集', [
             'date-only 策略不能取代已知 ID 歷史：帶 filter 的執行仍可拿它作額外篩選；整棵樹的執行裡 `last_archived` 只限制該目標自己的搜尋，不拿來篩掉聯集裡的信',
             '整棵樹的執行把所有目標的額外去重來源合成一份，套用到所有目標搜尋結果的聯集，不論是哪個目標搜到、也不論本地的 `dedup_strategy`'])
-        self.assert_sentences(scope, 'frontmatter', [
-            '只算第一行就是 `---`（frontmatter 開頭）的檔案，而且不讀兩種資料夾：`archive-stage-*`，以及附件資料夾（該目標有效的 `data_dir`、'
-            '`{documents_dir}/{email_md_stem}/` 與登錄的 `attachment_roots`；設定成 output_dir 本身的不排除）'])
+        self.assert_sentences(scope, 'frontmatter', ['只算第一行就是 `---`（frontmatter 開頭）的檔案'])
+        self.assert_clauses(scope, [
+            '兩種來源都不讀下面三種資料夾。看的是檔案實際在哪裡（連結先解析），不論掃到它的是哪個目標、經過哪個連結：- `archive-stage-*`：沒清掉的暫存檔'
+            '不能證明信已經歸檔。- 任何目標的附件資料夾（該目標有效的 `data_dir`、`{documents_dir}/{email_md_stem}/` 與登錄的 `attachment_roots`；設定成 output_dir '
+            '本身的不排除）：附件不能證明信已經歸檔。- 被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住。'])
         self.assert_clauses(scope, ['每個讀得到的目標 output_dir 裡 Markdown 的 `message_id`：index 沒有記到、但檔案已經在的信'])
 
     def test_ownership_is_decided_by_each_configuration_not_by_the_date_bound(self):
@@ -247,7 +249,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
             '這份報告': ['整棵樹的執行，snapshot 成功之後不論怎麼結束都給這份報告：完成、沒有要寫入的信、使用者取消、中途停止都一樣'],
             '第一行': ['使用者所在的目標被略過時，報告與預覽的第一行先說：這個目標這次沒有收信、原因代碼的意思，修法在 `archive-mail-registry.md`〈讀不到的原因〉'],
             'no-confirm': ['`--no-confirm` 略過了預覽時，寫出 `確認略過的依據: --no-confirm(使用者叫用);略過: 整棵樹的預覽`'],
-            '幾封': ['逐一列出每個目標收了幾封（0 封也列）；沒有選信條件的目標註明', '被略過的目標：目標、原因、扣住幾封',
+            '幾封': ['逐一列出每個目標收了幾封（0 封也列，留在 intake 的算在那個目標）；沒有選信條件的目標註明', '被略過的目標：目標、原因、扣住幾封',
                     '目標與原因取 snapshot 或 plan 的 `skipped_targets`，各扣住幾封從 plan 的 `skipped_target_ids` 算；還沒有 plan 就停止時，寫「扣住的封數還沒有計算」'],
             '還沒有 plan': ['目標與原因取 snapshot 或 plan 的 `skipped_targets`，各扣住幾封從 plan 的 `skipped_target_ids` 算；還沒有 plan 就停止時，寫「扣住的封數還沒有計算」'],
             '下限': ['有目標被略過時寫明限制：扣住的封數是下限，扣住的信裡可能有早已歸檔的；被略過的目標不搜尋，所以只因為 thread 擴展才屬於它的信認不出來，可能收進別的目標；'

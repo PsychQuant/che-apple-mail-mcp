@@ -44,14 +44,15 @@ struct StagedMail {
 
     // MARK: Links
 
-    /// The bytes between `](` and the next `)`.
-    private var inlineLinks: [Range<Int>] {
-        var links: [Range<Int>] = [], index = 0
-        while index + 1 < bytes.count {
-            guard bytes[index] == UInt8(ascii: "]"), bytes[index + 1] == UInt8(ascii: "(") else { index += 1; continue }
-            guard let end = bytes[(index + 2)...].firstIndex(of: UInt8(ascii: ")")) else { break }
-            links.append(index + 2..<end)
-            index = end
+    /// What stands after the last `](` before a `)`. An open one before it in the mail begins no link.
+    private var inlineLinks: [ArraySlice<UInt8>] {
+        var links: [ArraySlice<UInt8>] = [], start: Int?
+        for index in bytes.indices.dropFirst() {
+            if bytes[index] == UInt8(ascii: "("), bytes[index - 1] == UInt8(ascii: "]") { start = index + 1 }
+            if bytes[index] == UInt8(ascii: ")"), let begin = start {
+                links.append(bytes[begin...])
+                start = nil
+            }
         }
         return links
     }
@@ -89,19 +90,25 @@ struct StagedMail {
             return Path.resolved(Path.join(folder, path)) == expected
         }
         guard !referenceLinks.contains(where: leadsThere),
-              !inlineLinks.contains(where: { !bytes[$0].elementsEqual(url.utf8) && leadsThere(bytes[$0]) }) else {
+              !inlineLinks.contains(where: { !$0.starts(with: (url + ")").utf8) && leadsThere($0) }) else {
             throw ArchiveError("noncanonical attachment link; use a plain URL-encoded inline link")
         }
     }
 
-    /// The decoded path of a link without a scheme and a host. A title after it does not count.
+    /// The decoded path at the start of `link`, without a scheme and a host. It ends at a space, or at a parenthesis that
+    /// it did not open. What is longer than any path leads nowhere.
     private static func localPath(_ link: ArraySlice<UInt8>) -> Text? {
         func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || (0x09...0x0D).contains(byte) }
-        var url = link.drop(while: isSpace)
+        var url = link.drop(while: isSpace).prefix(3 * Int(PATH_MAX) + 2)
         if url.first == UInt8(ascii: "<"), let end = url.firstIndex(of: UInt8(ascii: ">")), end > url.startIndex + 1 {
             url = url[(url.startIndex + 1)..<end]
         } else {
-            url = url.prefix { !isSpace($0) }
+            var open = 0
+            url = url.prefix { byte in
+                if byte == UInt8(ascii: "(") { open += 1 }
+                if byte == UInt8(ascii: ")") { open -= 1 }
+                return !isSpace(byte) && open >= 0
+            }
         }
         let letters = url.prefix { (0x61...0x7A).contains($0 | 0x20) || (0x30...0x39).contains($0) || "+-.".utf8.contains($0) }
         if let first = letters.first, (0x61...0x7A).contains(first | 0x20), url[letters.endIndex...].first == UInt8(ascii: ":") { return nil }

@@ -21,13 +21,17 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
    - 整棵樹的執行仍有兩種情形要停止。根目標讀不到，或任何目標的 config 檔讀不到時，指令會失敗，就停止。config 檔讀得到而 YAML 解析不了時指令不會發現，由你停止並指出是哪一個目標：不知道它的 filters，就分不出哪些信是它的。
    - 帶 filter 的執行：不帶這個旗標，缺少／損壞 index 即停止，不以空歷史繼續。
 2. 範圍只有兩種（#884）：
-   - 本命令未另限 filter，或從零參數 `/archive-mail` 轉入：範圍是整棵樹，各目標依自己 config 的 `filters` 與 `subject_keywords` 搜尋，因為父層 filter 不保證包含子層；不另外詢問要不要擴大範圍。`filters` 與 `subject_keywords` 都沒有的目標（例如只當 intake 的根目標）不搜尋、不認領，報告列 0 封並註明沒有選信條件。
+   - 本命令未另限 filter，或從零參數 `/archive-mail` 轉入：範圍是整棵樹，各目標依自己 config 的 `filters` 與 `subject_keywords` 搜尋，因為父層 filter 不保證包含子層；不另外詢問要不要擴大範圍。`filters` 與 `subject_keywords` 都沒有的目標（例如只當 intake 的根目標）不搜尋、不認領，報告的搜尋命中列 0 封並註明沒有選信條件。它仍可能以 intake 收到信，那個封數照實列。
    - 本命令另限了 filter，或從 `/archive-mail <filter> <output>` 轉入：**保留原本已授權的 filter／範圍**，不搜尋其他目標的 config。需要擴大 corpus 時先顯示範圍並取得使用者同意。
 3. 搜尋、sender/recipient 判斷、refinement、false-positive scan、草稿處理及 Message-ID 正規化沿用 `archive-mail.md` Steps 1.4、1.5、3–4 的程序；以每個目標自己的 config 和共同 identity alias 結果執行。這是引用程序，**不要遞迴呼叫 /archive-mail**。這條流程不經過 archive-mail.md 的 Step 1.6／2：Step 1.5 規定的順序（Step 1.6 解析 `${THREADS_FILE}`、legacy auto-migrate）對已登錄的 target 換成 registry 綁定的路徑，也就是**該目標** registry `index_file` 同目錄的 `threads.json`（§5 的同一份綁定）；這裡不搬、不寫那個位置的任何檔。Step 1.5 讀它的 participants 之前，先對當下的檔案跑 archive-mail.md 的 `load_threads_index`，沒有回報錯誤才讀（#558）。回報 `threads_error` 時印同一行 `⚠ threads_error: <名稱>` 並停止：不問消歧義、不搜尋、不寫任何檔；請使用者執行 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registry index_file 所在目錄>`（§5 的同一份綁定；路徑含空白或單引號時用雙引號包住，路徑裡的雙引號與反斜線前面各加一個反斜線），不自動執行。整棵樹的執行也一樣停止，並在那一行後面寫出是哪一個目標的 `threads.json`；`skipped_targets` 裡的目標不跑 Step 1.5，所以不會因為它的 `threads.json` 停止。
 4. 各層候選以真實 Message-ID 去重，再排除 snapshot.history 的全部鍵（包含 tombstone），即使 local 設 `last_archived` 也必須做 registry 去重。date-only 策略不能取代已知 ID 歷史：帶 filter 的執行仍可拿它作額外篩選；整棵樹的執行裡 `last_archived` 只限制該目標自己的搜尋，不拿來篩掉聯集裡的信。
 5. 樹內目標由 registry index 負責；`distributed_archives` 若解析到樹內 output，略過重複掃描。樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告。不從 distributed_archives 反向建立 parent。整棵樹的執行把所有目標的額外去重來源合成一份，套用到所有目標搜尋結果的聯集，不論是哪個目標搜到、也不論本地的 `dedup_strategy`。來源有兩種，深度都同 Step 2.1，這些信不是候選，報告列出它在哪裡：
-   - 每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄；指到下一項排除的附件資料夾的不算。
-   - 每個讀得到的目標 output_dir 裡 Markdown 的 `message_id`：index 沒有記到、但檔案已經在的信。只算第一行就是 `---`（frontmatter 開頭）的檔案，而且不讀兩種資料夾：`archive-stage-*`，以及附件資料夾（該目標有效的 `data_dir`、`{documents_dir}/{email_md_stem}/` 與登錄的 `attachment_roots`；設定成 output_dir 本身的不排除）。附件或沒清掉的暫存檔不能證明信已經歸檔。被略過的目標不在這一項，它的 Markdown 用來認領（第 2 節）。
+   - 每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄。
+   - 每個讀得到的目標 output_dir 裡 Markdown 的 `message_id`：index 沒有記到、但檔案已經在的信。只算第一行就是 `---`（frontmatter 開頭）的檔案。
+   兩種來源都不讀下面三種資料夾。看的是檔案實際在哪裡（連結先解析），不論掃到它的是哪個目標、經過哪個連結：
+   - `archive-stage-*`：沒清掉的暫存檔不能證明信已經歸檔。
+   - 任何目標的附件資料夾（該目標有效的 `data_dir`、`{documents_dir}/{email_md_stem}/` 與登錄的 `attachment_roots`；設定成 output_dir 本身的不排除）：附件不能證明信已經歸檔。
+   - 被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住。
 6. 已在 history 的信只回報位置及 index-only 狀態，不重抓補檔。這不阻擋保留「父 filter 沒抓到、child 才發現」且 history 沒有的新信。
 
 ## 2. 目的地預覽
@@ -113,6 +117,6 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 
 - 使用者所在的目標被略過時，報告與預覽的第一行先說：這個目標這次沒有收信、原因代碼的意思，修法在 `archive-mail-registry.md`〈讀不到的原因〉。
 - `--no-confirm` 略過了預覽時，寫出 `確認略過的依據: --no-confirm(使用者叫用);略過: 整棵樹的預覽`。
-- 逐一列出每個目標收了幾封（0 封也列）；沒有選信條件的目標註明。
+- 逐一列出每個目標收了幾封（0 封也列，留在 intake 的算在那個目標）；沒有選信條件的目標註明。
 - 被略過的目標：目標、原因、扣住幾封。目標與原因取 snapshot 或 plan 的 `skipped_targets`，各扣住幾封從 plan 的 `skipped_target_ids` 算；還沒有 plan 就停止時，寫「扣住的封數還沒有計算」。只用 job id 復原、沒有 plan 檔時，取 executor 結果的 `skipped_targets` 與 `withheld`，只報總封數。
 - 有目標被略過時寫明限制：扣住的封數是下限，扣住的信裡可能有早已歸檔的；被略過的目標不搜尋，所以只因為 thread 擴展才屬於它的信認不出來，可能收進別的目標；被略過目標的 index 解析不了、Markdown 也讀不到時，認不出它已有的信，別的目標認領的話可能再收一份。
