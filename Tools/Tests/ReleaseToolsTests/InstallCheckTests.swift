@@ -111,14 +111,13 @@ struct InstallCheckTests {
             for (path, data) in files { try Data(data).write(to: folder.appendingPathComponent(path)) }
             try Data(served).write(to: folder.appendingPathComponent("served"))
             let curl = folder.appendingPathComponent("curl")
-            try Data("""
+            try writeProgram("""
                 #!/bin/sh
                 [ "$2" = --version ] && { echo 'curl 8.4.0 fixture'; exit 0; }
                 for last; do [ "$before" = --output ] && cp served "$last"; before=$last; done
                 echo "$last" >> asked
                 printf \(http)
-                """.utf8).write(to: curl)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: curl.path)
+                """, to: curl)
             return try run(Repository.tool, ["check-install"] + options, in: folder, environment: ["PATH": "\(folder.path):/usr/bin:/bin"])
         }
     }

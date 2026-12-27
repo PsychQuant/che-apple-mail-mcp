@@ -40,6 +40,14 @@ func run(_ program: URL, _ arguments: [String], in folder: URL, environment: [St
                errors: String(decoding: try Data(contentsOf: errors), as: UTF8.self))
 }
 
+/// Writes a program for a test to run. A child process writes it: a file that this process holds open for writing is
+/// inherited by whatever another test starts at that moment, and Linux then refuses to run it ("text file busy").
+func writeProgram(_ text: String, to file: URL) throws {
+    let made = try run(URL(fileURLWithPath: "/bin/sh"), ["-c", #"printf %s "$2" > "$1" && chmod 755 "$1""#, "sh", file.path, text],
+                       in: file.deletingLastPathComponent())
+    guard made.status == 0 else { throw CocoaError(.fileWriteUnknown) }
+}
+
 func withFolder<Result>(_ body: (URL) throws -> Result) throws -> Result {
     let folder = FileManager.default.temporaryDirectory.appendingPathComponent("release-tools-\(UUID().uuidString)")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
