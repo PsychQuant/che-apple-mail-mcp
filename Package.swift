@@ -5,6 +5,9 @@ let package = Package(
     name: "CheAppleMailMCP",
     platforms: [.macOS("26.0")],
     dependencies: [
+        // The maintainer's tools (#900): the version tests use the same rules as scripts/release.sh. Not linked into
+        // the server binary.
+        .package(path: "Tools"),
         .package(url: "https://github.com/PsychQuant/che-mcp-kit-swift.git", .upToNextMinor(from: "0.3.0")),
         // Direct SMTP/IMAP transport (#742). Pinned to the commit of its 1.17.0 tag, not to the
         // version: SwiftMail itself pins swift-nio-imap to a revision, and SwiftPM refuses a version
@@ -62,7 +65,10 @@ let package = Package(
         ),
         .testTarget(
             name: "CheAppleMailMCPTests",
-            dependencies: ["CheAppleMailMCP", "LiveChecks", .product(name: "SwiftMail", package: "SwiftMail")],
+            dependencies: ["CheAppleMailMCP", "LiveChecks", .product(name: "SwiftMail", package: "SwiftMail"),
+                           .product(name: "ReleaseTools", package: "Tools"),
+                           // Not linked: the packaging tests run it.
+                           .product(name: "ReleaseTool", package: "Tools")],
             path: "Tests/CheAppleMailMCPTests",
             // Synthetic ndjson inputs for the mail-log tests (#465) are read via
             // #filePath, not bundled — exclude so SwiftPM does not warn about them.

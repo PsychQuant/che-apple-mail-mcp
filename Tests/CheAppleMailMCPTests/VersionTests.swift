@@ -1,3 +1,4 @@
+import ReleaseTools
 import XCTest
 @testable import CheAppleMailMCP
 
@@ -23,19 +24,14 @@ final class VersionTests: XCTestCase {
             .deletingLastPathComponent()   // Tests/
             .deletingLastPathComponent()   // repo root
         let changelog = repoRoot.appendingPathComponent("CHANGELOG.md")
-        let text = try String(contentsOf: changelog, encoding: .utf8)
-
-        // #349: ask `scripts/changelog.py` — the repo's single definition of a
+        // #349: ask `Changelog` (Tools, #900) — the repo's single definition of a
         // released header — instead of re-parsing. This local scan went through
         // `SemVer()`, which discards a `-suffix` by design, so `## [2.27.0-rc1]`
         // was accepted here while `ManifestVersionTests` skipped it: the two
         // guards #303/#311 set against each other could measure different
         // headers and both stay green.
-        let probe = try ChangelogParserTests.run(["newest"], changelog: changelog.path)
-        XCTAssertEqual(probe.status, 0, "scripts/changelog.py could not read CHANGELOG.md")
-        let newestVersion = probe.out
-        XCTAssertFalse(newestVersion.isEmpty, "no released `## [x.y.z]` header in CHANGELOG.md")
-        _ = text
+        let log = try XCTUnwrap(Changelog(try Data(contentsOf: changelog)), "CHANGELOG.md is not UTF-8")
+        let newestVersion = try XCTUnwrap(log.newest, "no released `## [x.y.z]` header in CHANGELOG.md")
         XCTAssertEqual(AppVersion.current, newestVersion,
                        "AppVersion.current ('\(AppVersion.current)') must match the newest CHANGELOG release "
                        + "('\(newestVersion)') — bump both together (release.sh enforces this at tag time).")

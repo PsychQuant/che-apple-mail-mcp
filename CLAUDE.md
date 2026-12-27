@@ -62,7 +62,7 @@ Prerequisites:
    `server.json` (the MCP registry entry) names the new version in `version`,
    `packages[].version` and the tag of `packages[].identifier`
    ([#796](https://github.com/PsychQuant/che-apple-mail-mcp/issues/796); check with
-   `python3 scripts/check-server-json.py X.Y.Z`)
+   `swift run --package-path Tools ReleaseTool check-server-json X.Y.Z`)
 2. HEAD is on `main`, working tree is clean, and the commit is pushed to origin
 3. `gh` CLI is authenticated
 
