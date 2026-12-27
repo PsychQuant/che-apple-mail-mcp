@@ -20,8 +20,25 @@ def without_blocks(text):
     """Blank out HTML comments and fenced code, whose lines are not headings or requirement text.
 
     A comment has to start its line: a `<!--` in inline code or a table cell is text, and taking it for a comment would
-    hide everything up to the next `-->`. One pattern reads both, so that a `<!--` inside a fence opens nothing."""
-    return re.sub(r"^ {0,3}<!--.*?-->|^(`{3,}|~{3,})[^\n]*\n.*?^\1[ \t]*$", "", text, flags=re.S | re.M)
+    hide everything up to the next `-->`. One pass reads both, so that a `<!--` inside a fence opens nothing. As in
+    Markdown, a fence may be indented by up to three spaces, is closed by one at least as long, and runs to the end of
+    the text when nothing closes it."""
+    kept, fence, comment = [], None, False
+    for line in text.split("\n"):
+        if fence:
+            mark = re.fullmatch(r" {0,3}(`{3,}|~{3,})[ \t]*", line)
+            if mark and mark[1][0] == fence[0] and len(mark[1]) >= len(fence):
+                fence = None
+            line = ""
+        elif comment or re.match(r" {0,3}<!--", line):
+            comment = "-->" not in line
+            line = "" if comment else line.split("-->", 1)[1]
+        else:
+            mark = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line)
+            if mark:
+                fence, line = mark[1], ""
+        kept.append(line)
+    return "\n".join(kept)
 
 
 def split_at(marker, text):
@@ -38,7 +55,7 @@ def structure_problems(text, spec="sample"):
     if not requirements:
         return problems + ["no `### Requirement:` under `## Requirements`"]
     for title, body in requirements:
-        statement = body.split("#### Scenario:", 1)[0]
+        statement = re.split(r"^#### Scenario:", body, maxsplit=1, flags=re.M)[0]
         if (spec, title) not in NO_KEYWORD and not re.search(r"\b(SHALL|MUST)\b", statement):
             problems.append(f"requirement without SHALL or MUST: {title}")
         scenarios = split_at("#### Scenario:", body)
@@ -78,11 +95,20 @@ class OpenSpecStructureTests(unittest.TestCase):
 
     def test_the_check_reports_each_missing_part(self):
         self.assertEqual(structure_problems(GOOD), [])
+        for text in (GOOD.replace("The tool SHALL do one thing.", "The literal `#### Scenario:` SHALL be kept."),
+                     GOOD.replace("one thing.\n", "one thing.\n\n  ````md\n## Example\n```\n## Still inside\n  ````\n")):
+            self.assertEqual(structure_problems(text), [])
         summary = GOOD.split("### Requirement:")[0] + "- Does one thing\n"
         broken = "\n#### Scenario: Broken\n\n- **WHEN** asked\n\n<!-- @trace\nsource: sample\n-->\n"
         cases = {
             "bullet summary, as in #678": (summary, "no `### Requirement:`"),
             "requirement only inside a code fence": (summary + "```\n### Requirement: One\n```\n", "no `### Requirement:`"),
+            "requirement only inside an indented fence": (summary + "  ```md\n### Requirement: One\n  ```\n",
+                                                          "no `### Requirement:`"),
+            "requirement only inside a fence closed by a longer one": (
+                summary + "```\n### Requirement: One\n`````\n", "no `### Requirement:`"),
+            "requirement only inside a fence nothing closes": (summary + "~~~\n### Requirement: One\n",
+                                                               "no `### Requirement:`"),
             "requirement only inside a comment": (summary + "<!--\n### Requirement: One\n-->\n", "no `### Requirement:`"),
             "requirement under another section": (GOOD.replace("## Requirements", "## Requirements\n\n## Notes"),
                                                   "no `### Requirement:`"),

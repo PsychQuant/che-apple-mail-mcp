@@ -203,7 +203,7 @@ The run report SHALL state how many attachments were downloaded, how many of the
 ---
 ### Requirement: Coverage audit checks saved attachments on disk
 
-After the report, the workflow SHALL compare, for every newly archived email, the number of attachments `list_attachments` gives with the files on disk, and the number of inline `cid:` images in the HTML body with the files under `{email_md_stem}/inline/`. It SHALL warn when files are missing, naming separately the attachments whose destination was refused in this run, the inline images that have only a note, and the inline images that have neither a file nor a note. An inline image that reuses the file this run saved for the same cid in the same thread SHALL count as saved, although the file stands under another email's folder. It SHALL also read each file's size and warn about every file of 0 bytes, whether or not the numbers match.
+After the report, the workflow SHALL compare, for every newly archived email, the number of attachments `list_attachments` gives with the files on disk, and the number of distinct inline `cid:` images in the HTML body with the files under `{email_md_stem}/inline/`. It SHALL warn when files are missing, naming separately the attachments whose destination was refused in this run, the inline images that have only a note, and the inline images that have neither a file nor a note. An inline image that reuses the file this run saved for the same cid in the same thread SHALL count as saved, although the file stands under another email's folder. It SHALL also read each file's size and warn about every file of 0 bytes, whether or not the numbers match.
 
 #### Scenario: The number matches but a file is empty
 
