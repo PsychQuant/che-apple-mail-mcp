@@ -1,5 +1,5 @@
 import XCTest
-import MCP
+import CheMCPKit
 @testable import CheAppleMailMCP
 
 /// #466 — the `events` parameter: keep only events whose DISPLAYED `event` name equals one of the

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Execute the shipped SOP recipes, rather than a second implementation."""
 import copy
-from datetime import date, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import importlib.util
 import itertools
 import json
@@ -38,6 +38,93 @@ def recipe(name):
     namespace = {"__name__": "archive_recipe"}
     exec(compile(code, str(DOCUMENT) + ":" + name, "exec"), namespace)
     return namespace
+
+
+CHANGELOG = DOCUMENT.parents[1] / "CHANGELOG.md"
+LAST_ARCHIVED_AUDIT = "`/archive-mail`: for an unregistered target with `dedup_strategy: last_archived`"   # the #545 entry
+
+
+def changelog_entries(changelog):
+    """The list items of the plugin changelog: a line starting with `- `, with the indented lines that continue it.
+    A blank line does not end an item: an indented paragraph after it still belongs to the item, as in Markdown."""
+    entries, open_entry, blanks = [], False, ""
+    for line in changelog.split("\n"):
+        if line.startswith("- "):
+            entries.append(line)
+            open_entry, blanks = True, ""
+        elif not line.strip():
+            blanks += "\n"
+        elif line.startswith("  ") and open_entry:
+            entries[-1] += blanks + "\n" + line
+            blanks = ""
+        elif open_entry and not blanks and not line.startswith(("#", ">")):
+            entries[-1] += "\n" + line   # Markdown reads text at the margin as the same paragraph
+        else:
+            open_entry = False   # a heading, or text at the margin after a blank line, ends the entry before it
+    return entries
+
+
+def changelog_entry(issue, opening, changelog=None):
+    """The one entry about `issue` that starts with `opening`, wherever a release moved it (#775, #850).
+
+    The issue number alone is not enough: a later entry may mention it. The opening alone is not either:
+    several entries start with the same command name."""
+    text = CHANGELOG.read_text() if changelog is None else changelog
+    found = [entry for entry in changelog_entries(text)
+             if entry.startswith("- " + opening) and re.search(rf"#{issue}(?!\d)", entry)]
+    if len(found) != 1:
+        raise AssertionError(f"expected one changelog entry for #{issue} starting {opening!r}, found {len(found)}")
+    return found[0]
+
+
+class ChangelogEntryTests(unittest.TestCase):
+    TEXT = """## [Unreleased]
+
+### Changed
+
+- Later: the scan recipe is mentioned again, and [#604](x) with it. It quotes the old wording.
+
+## [3.0.0] - 2026-10-27
+
+### Changed
+
+- The scan recipe is new ([#604](x)).
+  Its second line belongs to it.
+- The scan recipe is new for #6040 as well.
+
+### Fixed
+
+- Something else ([#604](x)).
+"""
+
+    def test_an_indented_paragraph_after_a_blank_line_belongs_to_the_entry(self):
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\n\n  So does this.\n")
+        entry = changelog_entry(604, "The scan recipe is new", text)
+        self.assertTrue(entry.endswith("belongs to it.\n\n  So does this."), entry)
+        self.assertEqual(len(changelog_entries(text)), len(changelog_entries(self.TEXT)))
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\nSo does this.\n")
+        self.assertTrue(changelog_entry(604, "The scan recipe is new", text).endswith("to it.\nSo does this."))
+        text = self.TEXT.replace("  Its second line belongs to it.\n", "  Its second line belongs to it.\n\nThis does not.\n")
+        self.assertTrue(changelog_entry(604, "The scan recipe is new", text).endswith("belongs to it."))
+
+    def test_a_later_mention_and_a_later_heading_do_not_change_the_choice(self):
+        entry = changelog_entry(604, "The scan recipe is new", self.TEXT)
+        self.assertEqual(entry, "- The scan recipe is new ([#604](x)).\n  Its second line belongs to it.")
+
+    def test_none_or_two_matches_fail_by_naming_the_issue(self):
+        for issue, opening in [(604, "Nothing"), (999, "The scan recipe is new"), (604, "")]:
+            with self.subTest(issue=issue, opening=opening), self.assertRaisesRegex(AssertionError, f"#{issue}"):
+                changelog_entry(issue, opening, self.TEXT)
+
+    def test_the_real_entries_survive_a_new_release_on_top(self):
+        text = CHANGELOG.read_text()
+        newer = text.replace("## [Unreleased]\n", "## [Unreleased]\n\n### Changed\n\n- See `archive-mail-scan-recipe` "
+                             "([#604](x), [#545](x), [#540](x)); it still works.\n\n### Fixed\n\n- `--no-confirm` again (#540).\n", 1)
+        self.assertNotEqual(newer, text)
+        for issue, opening in [(604, "`/archive-mail` Step 8.5 now has one fixed directory-scan recipe"),
+                               (545, LAST_ARCHIVED_AUDIT), (540, "`/archive-mail --no-confirm` was never parsed")]:
+            with self.subTest(issue=issue):
+                self.assertEqual(changelog_entry(issue, opening, newer), changelog_entry(issue, opening, text))
 
 
 class ArchiveDateRecipesTests(unittest.TestCase):
@@ -762,9 +849,7 @@ class ArchiveDropSetSopTests(unittest.TestCase):
                 self.assertIn(word, rule)
 
     def test_the_changelog_no_longer_promises_a_stop_and_its_claim_is_true(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#594]" in line)
+        entry = changelog_entry(594, "`/archive-mail`: `exclude_mailboxes` now expands")
         self.assertNotIn("confirm", entry)
         self.assertNotIn("stops and asks", entry)
         self.assertNotIn("existing configs behave as before", entry)
@@ -875,9 +960,7 @@ class ArchiveSkipDraftsSopTests(unittest.TestCase):
         self.assertIn("`{total}` 不變", warning)
 
     def test_the_changelog_does_not_promise_a_subtraction(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#580]" in line)
+        entry = changelog_entry(580, "`/archive-mail` now uses the server's draft exclusion")
         self.assertNotIn("subtract", entry.replace("subtracting skipped drafts can count one mail twice", ""))
         self.assertNotIn("undecidable", entry)
         self.assertIn("Step 8b keeps `total` as computed", entry)
@@ -921,9 +1004,7 @@ class ArchiveSkipDraftsSopTests(unittest.TestCase):
         self.assertIn("mailbox 名稱 drop-set", rule)
 
     def test_the_changelog_states_the_fallback_residual(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#580]" in line)
+        entry = changelog_entry(580, "`/archive-mail` now uses the server's draft exclusion")
         self.assertIn("a draft outside a Drafts-named mailbox can be archived, as it could before", entry)
         self.assertIn("A whole-batch failure still archives mail", entry)
         self.assertNotIn("get_email_metadata", entry)
@@ -992,14 +1073,114 @@ class ArchiveThreadOrderTests(unittest.TestCase):
             ordered, unreadable = self.dates["thread_order"](list(perm))
             self.assertEqual([m["date"] for m in ordered], [jan, cst, kst, dec])
             self.assertEqual(unreadable, ["b.md", "c.md"])
-        got, unreadable = self.order("garbage", "2026-07-01T00:00:00Z")
-        self.assertEqual((got, unreadable), (["2026-07-01T00:00:00Z", "garbage"], ["f0.md"]))
+        late, junk = {"date": "2026-07-01T00:00:00Z", "file": "b.md"}, {"date": "garbage", "file": "a.md"}
+        for perm in itertools.permutations([junk, late]):
+            self.assertEqual(self.dates["thread_order"](list(perm)), ([late, junk], ["a.md"]))
+        for first, second in (("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00Z"),
+                              ("2026-06-30T10:00:00Z", "Tue, 30 Jun 2026 10:00:00 -0000")):
+            tied = [{"date": first, "file": "a.md"}, {"date": second, "file": "b.md"}]   # equal keys: file name decides
+            for perm in itertools.permutations(tied):
+                self.assertEqual(self.dates["thread_order"](list(perm)), (tied, []))
         key = self.dates["thread_sort_key"]
         self.assertEqual(key("Tue, 30 Jun 2026 10:00:00 -0000", "x")[:3], key("2026-06-30T10:00:00Z", "x")[:3])
-        self.assertEqual(self.order("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00Z")[1], [])
-        self.assertEqual(key(cst, "x"), key("2026-06-30", "x"))   # placed like a date-only value of that day
+        self.assertEqual(key(cst, "x"), key("2026-06-30T10:00:00", "x"))   # placed like a zone-less value (#685)
         self.assertEqual(key("2026-06-30", "x"), (0, "2026-06-30", "00:00:00", "x"))           # unchanged
         self.assertEqual(key("2026-06-30T10:00:00", "x"), (0, "2026-06-30", "10:00:00", "x"))  # naive: unchanged
+
+    def test_a_refused_zone_reply_stays_after_its_parent(self):
+        # #685: 20:00 US Central is 02:00Z the next day; the start of its written day put the reply before the parent
+        parent = {"date": "2026-06-30T15:00:00Z", "file": "b.md"}
+        reply = {"date": "Tue, 30 Jun 2026 20:00:00 CST", "file": "a.md"}
+        for perm in itertools.permutations([parent, reply]):
+            self.assertEqual(self.dates["thread_order"](list(perm)), ([parent, reply], ["a.md"]))
+
+    def test_a_comment_or_a_fraction_does_not_move_a_loosely_read_clock(self):
+        key = lambda value: self.dates["thread_sort_key"](value, "a.md")[1:3]
+        cases = {"Tue, 30 Jun 2026 10:00:00 (PM meeting) +0000 (UTC": "10:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift": "09:00:00", "Tue, 30 Jun 2026 09:00:00 ( p.m. shift": "09:00:00",
+                 "Tue Jun 30 09:00:00 2026 (PM": "09:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 PM (UTC": "21:00:00",        # the marker itself still counts
+                 "Tue, 30 Jun 2026 09:00:00 (local time) PM +0000 (UTC": "21:00:00",
+                 "Tue, 30 Jun 2026 (10:00 meeting) 20:00:00 +0000 (UTC": "20:00:00",
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift)) +0000": "09:00:00",
+                 "Tue Jun 30 09:00:00 (PM shift 2026": "09:00:00",       # the year stands inside the comment
+                 "Tue, 30 Jun 2026 09:00:00 (PM shift) +0000)": "09:00:00",
+                 "(PM, 30 Jun 2026 09:00:00 CST": "09:00:00",            # the day stands inside the open parenthesis
+                 "Tue, 30 Jun 2026 09:00:00 CST)": "09:00:00", "Tue, 30 Jun 2026 09:00:00 (a (b": "09:00:00",
+                 "Tue, 30 Jun 2026 10:00:00.500 +0000": "10:00:00.500000",
+                 "Tue, 30 Jun 2026 10:00:00.5 PM": "22:00:00.500000", "Tue, 30 Jun 2026 10:00:00.000 +0000": "10:00:00"}
+        for value, clock in cases.items():
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value))
+                self.assertEqual(key(value), ("2026-06-30", clock))
+        # The day, and with it the index audit, stays what it was: only the clock is read without the comments.
+        for value in ("Tue, 30 Jun 2026 (UTC", "Tue, 30 Jun 2026 (local time) 20:00:00 +0000 (UTC",
+                      "Tue Jun 30 10:00:00 2026 (UTC 0800"):
+            self.assertIsNone(self.dates["to_ymd"](value), value)
+        self.assertLess(key("2026-06-30T10:00:00.250Z"), key("Tue, 30 Jun 2026 10:00:00.500 +0000"))
+
+    def test_shapes_the_day_reader_reads_and_the_parser_refuses(self):
+        # spec-example: archive-mail-thread-order / shapes placed by their written day and clock
+        for value, day, clock in [
+                ("Tue, 30 Jun 2026 10:00:00 CST", "2026-06-30", "10:00:00"),              # refused zone name
+                ("Tue, 30 Jun 2026 10:00:00 PM", "2026-06-30", "22:00:00"),               # AM/PM
+                ("Tue, 30 Jun 2026 12:05 a.m. CST", "2026-06-30", "00:05:00"),
+                ("Tue, 30 Jun 2026 12:05 PM", "2026-06-30", "12:05:00"),
+                ("Tue, 30 Jun 2026 22:00:00 PM", "2026-06-30", "22:00:00"),               # already a 24-hour clock
+                ("Tue, 30 Jun 2026 22:00:00 AM", "2026-06-30", "22:00:00"),               # only hours 1-12 take a marker
+                ("Tue, 30 Jun 2026 13:00 am", "2026-06-30", "13:00:00"),
+                ("Tue, 30 Jun 2026 0:30 PM", "2026-06-30", "00:30:00"),
+                ("Tue, 30 Jun 2026 10:00:00 CST PM", "2026-06-30", "10:00:00"),           # not right after the clock
+                ("Tue, 30 Jun 2026 10:00:00 PMST", "2026-06-30", "10:00:00"),             # a zone name, not PM
+                ("Tue, 30 Jun 2026 10:00:00 +0800 (CS", "2026-06-30", "10:00:00"),        # truncated comment
+                ("Tue, 30 Jun 2026 10:00:00+0800", "2026-06-30", "10:00:00"),             # glued offset
+                ("Tue, 30 Jun 2026 10:00:00 +9900", "2026-06-30", "10:00:00"),            # out-of-range offset
+                ("Tue, 30 Jun 2026 10.30 KST", "2026-06-30", "10:30:00"),
+                ("June 30, 2026", "2026-06-30", "00:00:00"),                              # no clock: start of the day
+                ("June 30, 2026 10:00 PM", "2026-06-30", "22:00:00"),
+                ("Tue, 30 Jun 26 10:00:00 KST", "2026-06-30", "10:00:00"),                # two- and three-digit years
+                ("Tue, 30 Jun 126 10:00:00 KST", "2026-06-30", "10:00:00"),
+                ("Tue Jun 30 10:00:00 CST 2026", "2026-06-30", "10:00:00"),               # asctime with a zone name
+                ("Tue Jun 30 10:00:00 PM 2026", "2026-06-30", "22:00:00"),
+                # The only bare number after the clock is the year, as in to_ymd and in the strict asctime form, even
+                # where the sender may have meant an offset without its sign. One rule for the day, so it sorts first.
+                ("Tue Jun 30 10:00:00 CST 0800", "0800-06-30", "10:00:00")]:
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value))
+                self.assertEqual(self.dates["to_ymd"](value), day)
+                self.assertEqual(self.dates["thread_sort_key"](value, "x"), (0, day, clock, "x"))
+                self.assertEqual(self.dates["thread_order"]([{"date": value, "file": "a.md"}])[1], ["a.md"])
+                self.assertEqual(self.dates["thread_bounds"]([{"date": value, "file": "a.md"}]),
+                                 {"first_message": None, "last_message": None})
+
+    def test_values_with_no_position_sort_last(self):
+        # spec-example: archive-mail-thread-order / values that sort last
+        for value in ["garbage", "", None, 5, "2026-06-30T10:00:00 CST", "2026-06-30 10:00:00 PM",
+                      "0001-01-01T00:00:00+08:00", "Fri, 31 Dec 9999 23:59:59 -0800",
+                      "Tue, 30 Jun 2026 24:00:00 KST", "Tue Jun 30 10:00:00 CST"]:
+            with self.subTest(value=value):
+                self.assertEqual(self.dates["thread_sort_key"](value, "x"), (1, "", "", "x"))
+
+    def test_the_unreadable_list_follows_the_returned_order(self):
+        # spec-example: archive-mail-thread-order / the unreadable list follows the order
+        msgs = [{"date": d, "file": f} for d, f in (("Wed, 1 Jul 2026 09:00:00 KST", "a.md"), ("garbage", "b.md"),
+                ("2026-06-30T12:00:00Z", "c.md"), ("Tue, 30 Jun 2026 10:00:00 CST", "d.md"))]
+        for perm in itertools.permutations(msgs):
+            ordered, unreadable = self.dates["thread_order"](list(perm))
+            self.assertEqual([m["file"] for m in ordered], ["d.md", "c.md", "a.md", "b.md"])
+            self.assertEqual(unreadable, ["d.md", "a.md", "b.md"])
+
+    def test_each_position_is_computed_once(self):
+        dates, calls = recipe("date"), []
+        original = dates["_thread_position"]
+        dates["_thread_position"] = lambda value: calls.append(value) or original(value)
+        msgs = [{"date": "Tue, 30 Jun 2026 10:00:00 CST", "file": "a.md"}, {"date": "2026-07-01", "file": "b.md"},
+                {"date": "garbage", "file": "c.md"}]
+        for name in ("thread_order", "thread_bounds"):
+            with self.subTest(name=name):
+                calls.clear()
+                dates[name](msgs)
+                self.assertCountEqual(calls, [m["date"] for m in msgs])
 
     def test_bounds_ignore_day_placed_values(self):
         # spec-example: archive-mail-thread-order / bounds ignore day-placed values
@@ -1036,9 +1217,7 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
         self.assertIn("要時序的讀取端自己呼叫 `thread_order`，不可假設 `messages[-1]` 是最新一封", item)
 
     def test_the_changelog_states_the_order_change_and_what_readers_do(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#556]" in line)
+        entry = changelog_entry(556, "`/archive-mail`, `/archive-mail-rebuild-threads` and `/archive-mail-view` no longer order message dates as strings")
         self.assertIn("`messages` stays in arrival order", entry)
         self.assertIn("the option to insert an earlier mail at its place is gone", entry)
         self.assertIn("A reader that needs time order calls `thread_order`", entry)
@@ -1049,7 +1228,8 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
         self.assertNotIn("entry.unreadable_dates", rebuild)
         self.assertIn("report.unreadable_dates.extend(unreadable)", rebuild)
         self.assertIn("`unreadable_dates` 只進 Step 6 的報告，不寫進 `.threads.json`", rebuild)
-        self.assertIn("date unreadable (placed by its day if one can be read, otherwise last in its thread; kept)", rebuild)
+        self.assertIn("date unreadable (placed by the day written, and by the time if one is written; last in its thread "
+                      "if no day can be read or its UTC time is outside years 1-9999; kept)", rebuild)
         self.assertNotIn("sorted last in its thread", rebuild)
 
     def test_rebuild_and_view_state_the_day_limit(self):
@@ -1058,7 +1238,31 @@ class ArchiveThreadOrderSopTests(unittest.TestCase):
             text = (self.ROOT / name).read_text()
             with self.subTest(name=name):
                 self.assertIn("一天之內的先後無法從歸檔還原", text)
-                self.assertIn("依它寫明的那一天排", text)
+                self.assertIn("依寫明的日期與時刻排", text)
+                self.assertNotIn("依它寫明的那一天排", text)
+                # what still sorts last (#685): no day, ISO-prefixed but refused, UTC conversion overflow
+                self.assertIn("`2026-06-30T10:00:00 CST`", text)
+                self.assertIn("年份 1 或 9999 帶 offset", text)
+                # the offset limit is claimed only for a value that is read as the sender meant it
+                limit = next(line for line in text.split("\n") if "差距不超過那個時區的 offset" in line)
+                self.assertIn("日期、年份與上下午都讀對時，與真正時刻的差距", limit)
+                self.assertIn("沒有這個上限", limit)
+
+    def test_the_rebuild_rules_sit_under_step_4_where_the_order_is_made(self):
+        text = (self.ROOT / "archive-mail-rebuild-threads.md").read_text()
+        step = text[text.index("### Step 4:"):text.index("### Step 5:")]
+        self.assertIn("依寫明的日期與時刻排", step)
+
+    def test_the_time_span_comes_from_the_bounds_not_from_the_order(self):
+        view = (self.ROOT / "archive-mail-view.md").read_text()
+        view = view[view.index("### Step 5:"):view.index("### Step 6:")]
+        rebuild = (self.ROOT / "archive-mail-rebuild-threads.md").read_text()
+        rebuild = rebuild[rebuild.index("### Step 6:"):rebuild.index("### Step 7:")]
+        for name, text in (("view", view), ("rebuild", rebuild)):
+            with self.subTest(name=name):
+                line = next(line for line in text.split("\n") if "`thread_bounds`" in line)
+                for needle in ("`first_message`／`last_message`", "不取排序後的第一封與最後一封", "`unknown`"):
+                    self.assertIn(needle, line)
 
     def test_rebuild_and_view_name_the_recipe_and_the_stop_outcome(self):
         for name in ("archive-mail-rebuild-threads.md", "archive-mail-view.md"):
@@ -1097,7 +1301,19 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         _, stats, _ = self.run_refine([self.mail("Hello")], {"subject_includes": ["zzz"]})
         self.assertEqual(stats["dropped_includes_filter"], 1)
         self.assertEqual(set(stats), {"kept", "dropped_sender_excludes", "dropped_recipient_excludes",
-                                      "dropped_subject_excludes", "dropped_includes_filter", "malformed_messages"})
+                                      "dropped_subject_excludes", "dropped_includes_filter", "malformed_messages",
+                                      "recipient_undecided"})
+
+    def test_the_report_with_nothing_dropped_still_carries_the_undecided_line(self):
+        # The report has a second line although no thread was dropped, so Step 7 may not stop at the first one (#663).
+        config = {"recipient_excludes": ["ann@example.invalid"]}
+        _, stats, dropped = self.run_refine([{"subject": "Hello", "sender": "a@x.test"}], config)
+        lines = self.ns["refinement_report"](config, stats, dropped)
+        self.assertEqual((stats["kept"], len(dropped), len(lines)), (1, 0, 2), lines)
+        self.assertIn("could not decide", lines[1])
+        rule = next(line for line in sop_section("### Step 7:").split("\n") if line.startswith("`Refinement` 區塊"))
+        self.assertIn("印第一行摘要與後面的註記行", rule)
+        self.assertNotIn("只印第一行", rule)
 
     def test_first_failing_field_is_reported_in_a_fixed_order(self):
         config = {"sender_includes": ["zzz"], "subject_excludes": ["hello"]}
@@ -1182,20 +1398,20 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         self.assertEqual(len(kept), 1)    # read as characters this would have matched the h
 
     def test_to_and_cc_of_any_shape_do_not_raise(self):
-        for value, passes in ((None, False), ("b@x.test", True), (["b@x.test"], True), (3, False),
+        for value, passes in ((None, True), ("b@x.test", True), (["b@x.test"], True), (3, False),
                               ([None, 3, "b@x.test"], True)):
             with self.subTest(value=value):
                 message = self.mail("Hello")
-                message["to"], message["cc"] = value, value
+                message["to"], message["cc"] = value, value   # None is a row without `to`: not judged (#663)
                 kept, _, _ = self.run_refine([message], {"recipient_includes": ["b@x"]})
                 self.assertEqual(len(kept), 1 if passes else 0)
 
     def test_missing_or_wrong_typed_fields_are_counted_and_the_mail_stays(self):
         rows = [{"to": []}, {"subject": None, "sender": None}, "not a row", {"subject": 3, "sender": "a@x.test"},
-                dict(self.mail("Bad cc"), cc=3), dict(self.mail("Bad to"), to=["a@x.test", 3]),
-                dict(self.mail("Bad cc item"), cc=[None]), self.mail("Hello")]
+                dict(self.mail("Bad to"), to=3), dict(self.mail("Bad to item"), to=["a@x.test", 3]),
+                dict(self.mail("Cc is not read"), cc=3), self.mail("Hello")]
         refined, stats, _ = self.run_refine(rows, {"subject_excludes": ["zzz"]})
-        self.assertEqual((stats["malformed_messages"], len(refined)), (7, 8))
+        self.assertEqual((stats["malformed_messages"], len(refined)), (6, 8))
 
     def test_absent_or_none_to_and_cc_are_not_malformed(self):
         rows = [{"subject": "A", "sender": "a@x.test"}, {"subject": "B", "sender": "a@x.test", "to": None, "cc": None}]
@@ -1221,7 +1437,7 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
 
     def test_tuples_work_like_lists_in_config_and_rows(self):
         self.assertEqual(self.ns["_listed"](("a", " ")), ["a"])
-        self.assertEqual(self.ns["_addresses"]({"to": ("a@x.test",), "cc": ("b@x.test", 5)}), ["a@x.test", "b@x.test"])
+        self.assertEqual(self.ns["_addresses"]({"to": ("a@x.test",), "cc": ("b@x.test", 5)}), ["a@x.test"])
 
     def test_a_config_that_only_has_ignored_entries_says_so(self):
         config = {"subject_includes": [" "]}
@@ -1238,6 +1454,100 @@ class ArchiveRefinementRecipeTests(unittest.TestCase):
         _, stats, dropped = self.run_refine([{"to": []}], config)
         self.assertEqual(self.ns["refinement_report"](config, stats, dropped)[0],
                          "Refinement: kept 1 / dropped 0 threads")
+
+
+class ArchiveRecipientAxisTests(unittest.TestCase):
+    """#663: the recipient axis reads `to` only, and a row without `to` is unknown, not a mail to nobody."""
+    ANN, BOB = "ann@example.invalid", "bob@example.invalid"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.ns = {"__name__": "archive_recipe"}
+        for name in ("date", "refinement"):
+            exec(compile(recipe_code(name), name, "exec"), cls.ns)
+
+    @staticmethod
+    def full(to, subject="Plan"):
+        """formatSearchResultForJSON in Server.swift: `to` holds the To recipients, and there is no `cc` key."""
+        return {"id": "1", "is_draft": False, "subject": subject, "sender": "Cy <cy@example.invalid>",
+                "date_received": "2026-06-30T10:00:00Z", "account_name": "owner", "mailbox": "INBOX", "to": to}
+
+    @staticmethod
+    def summary(subject="Plan"):
+        return {"id": "2", "date": "2026-06-30T10:00:00Z", "sender": "Cy <cy@example.invalid>", "subject": subject,
+                "mailbox": "INBOX", "is_draft": None}
+
+    @staticmethod
+    def fallback(subject="Plan"):
+        return {"id": "3", "subject": subject, "sender": "Cy <cy@example.invalid>", "date_received": "June 30, 2026",
+                "account_name": "owner", "mailbox": "INBOX", "is_draft": None}
+
+    def refine(self, rows, **config):
+        """-> (kept rows, reasons, undecided threads, report)"""
+        refined, stats, dropped = self.ns["apply_refinement"](rows, config, lambda e: True)
+        return (len(refined), [d["reason"] for d in dropped], stats["recipient_undecided"],
+                "\n".join(self.ns["refinement_report"](config, stats, dropped)))
+
+    def test_a_full_row_is_judged_by_its_to(self):
+        for config, kept, reasons in (({"recipient_includes": [self.ANN]}, 1, []),
+                                      ({"recipient_includes": [self.BOB]}, 0, ["recipient_includes"]),
+                                      ({"recipient_excludes": [self.ANN]}, 0, ["recipient_excludes"]),
+                                      ({"recipient_excludes": [self.BOB]}, 1, [])):
+            with self.subTest(config=config):
+                result = self.refine([self.full([self.ANN])], **config)
+                self.assertEqual(result[:3], (kept, reasons, 0))
+                self.assertNotIn("could not decide", result[3])
+
+    def test_a_row_without_to_never_drops_its_thread(self):
+        for name, row in (("summary", self.summary()), ("fallback", self.fallback()), ("null", self.full(None))):
+            for config in ({"recipient_includes": [self.ANN]}, {"recipient_excludes": [self.ANN]}):
+                with self.subTest(row=name, config=config):
+                    kept, reasons, undecided, report = self.refine([row], **config)
+                    self.assertEqual((kept, reasons, undecided), (1, [], 1))
+                    self.assertIn("kept 1 threads the recipient filters could not decide (search rows without To)", report)
+
+    def test_a_cc_on_the_row_is_never_read_in_place_of_a_missing_to(self):
+        row = dict(self.fallback(), cc=[self.ANN])
+        self.assertEqual(self.refine([row], recipient_excludes=[self.ANN])[:3], (1, [], 1))
+        self.assertEqual(self.refine([row], recipient_includes=[self.BOB])[:3], (1, [], 1))
+
+    def test_an_empty_to_is_known_and_is_judged(self):
+        self.assertEqual(self.refine([self.full([])], recipient_includes=[self.ANN])[:3], (0, ["recipient_includes"], 0))
+
+    def test_known_rows_still_decide_a_mixed_thread_when_they_can(self):
+        mixed = [self.full([self.ANN]), self.fallback("Re: Plan")]
+        for config, expected in (({"recipient_includes": [self.ANN]}, (2, [], 0)),
+                                 ({"recipient_includes": [self.BOB]}, (2, [], 1)),
+                                 ({"recipient_excludes": [self.ANN]}, (0, ["recipient_excludes"], 0)),
+                                 ({"recipient_excludes": [self.BOB]}, (2, [], 1))):
+            with self.subTest(config=config):
+                self.assertEqual(self.refine(mixed, **config)[:3], expected)
+
+    def test_the_other_axes_still_drop_a_row_without_to(self):
+        result = self.refine([self.fallback()], recipient_includes=[self.ANN], subject_excludes=["plan"])
+        self.assertEqual(result[:3], (0, ["subject_excludes"], 0))
+
+    def test_nothing_is_undecided_when_the_recipient_fields_are_off(self):
+        kept, _, undecided, report = self.refine([self.fallback()], subject_includes=["plan"])
+        self.assertEqual((kept, undecided, report), (1, 0, "Refinement: kept 1 / dropped 0 threads"))
+
+    def test_the_sop_and_the_config_table_say_to_only(self):
+        section = sop_section("#### Step 4.0: Pre-dedup refinement")
+        for word in ("**收件人軸只看 To（#663）**", "| `projection: \"summary\"` | 沒有 | 沒有 | 這一筆不判斷 |",
+                     "| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |"):
+            with self.subTest(word=word):
+                self.assertIn(word, section)
+        rows = [line for line in DOCUMENT.read_text().split("\n") if line.startswith("| `recipient_")]
+        self.assertEqual(len(rows), 2)                                  # the field table at the top of the command
+        for line in rows:
+            with self.subTest(line=line[:30]):
+                self.assertIn("只比對 To,不含 Cc／Bcc", line)
+        guide = (DOCUMENT.parents[1] / "CLAUDE.md").read_text()
+        for line in guide.split("\n"):
+            if line.startswith(("| `recipient_includes`", "| `recipient_excludes`", "- **比對內容**")):
+                with self.subTest(line=line[:30]):
+                    self.assertNotIn("To／Cc", line)
+                    self.assertIn("Cc", line)
 
 
 class ArchiveRefinementSopTests(unittest.TestCase):
@@ -1388,6 +1698,33 @@ class ArchiveWatermarkTests(unittest.TestCase):
         self.assertTrue(self.after("2026-01-01T00:00:01", "2026-01-01"))   # naive MAIL date: read in the boundary's zone
         self.assertFalse(self.after("2025-12-31T23:59:59", "2026-01-01"))
 
+    def test_an_unknown_offset_mail_time_compares_as_its_z_twin(self):
+        # #686: RFC 5322 -0000 / RFC 3339 -00:00 state the clock in UTC; only the sender's local offset is unknown.
+        # (mail clock in UTC, boundary with an offset): UTC+8 midnight is 2025-12-31T16:00Z, UTC-5 is 2026-01-01T05:00Z
+        for boundary, after, on, before in (
+                ("2026-01-01T00:00:00+08:00", "31 Dec 2025 16:00:01", "31 Dec 2025 16:00:00", "31 Dec 2025 15:59:59"),
+                ("2026-01-01T00:00:00-05:00", "1 Jan 2026 05:00:01", "1 Jan 2026 05:00:00", "1 Jan 2026 04:59:59")):
+            for clock, expected in ((after, True), (on, False), (before, False)):
+                iso = datetime.strptime(clock, "%d %b %Y %H:%M:%S").isoformat()
+                self.assertIs(self.after(iso + "Z", boundary), expected)     # the twin the values below must match
+                for value in (clock + " -0000", clock + " -00:00", clock + " GMT-0000", clock + " -0000 (UTC)",
+                              iso + "-00:00", iso + "-0000", iso + " -00:00"):
+                    with self.subTest(boundary=boundary, value=value):
+                        self.assertIs(self.after(value, boundary), expected)
+
+    def test_an_unknown_offset_is_still_not_an_instant_for_the_writer_or_the_boundary(self):
+        # #686 changes only the comparison: the writer keeps the Date as written, and a boundary with -00:00 is refused
+        for value in ("Tue, 30 Jun 2026 10:00:00 -0000", "2026-06-30T10:00:00-00:00"):
+            with self.subTest(value=value):
+                self.assertIsNone(self.dates["parse_archive_date"](value).tzinfo)
+                self.assertIsNone(self.dates["normalize_archive_timestamp"](value))
+                with self.assertRaises(ValueError):
+                    self.dates["watermark_instant"](value, self.utc8)
+
+    def test_the_sop_says_how_an_unknown_offset_mail_time_is_read(self):
+        step = sop_section("#### Step 4.1:")
+        self.assertIn("`-0000`／`-00:00` 的信件時間當作 UTC 比較", step)
+
     def test_config_scalars_with_quotes_or_a_comment_are_accepted(self):
         for text in ('"2026-01-01"', "'2026-01-01'", "2026-01-01 # note", ' "2026-01-01T00:00:00+08:00" # x'):
             with self.subTest(text=text):
@@ -1410,6 +1747,11 @@ class ArchiveWatermarkTests(unittest.TestCase):
             with self.subTest(text=text):
                 with self.assertRaises(ValueError):
                     self.dates["watermark_instant"](text, None)
+
+    def test_the_unknown_offset_docstring_agrees_that_the_clock_is_utc(self):
+        doc = " ".join(self.dates["_is_unknown_offset"].__doc__.split())
+        self.assertIn("the clock is UTC and only the sender's local offset is unknown", doc)
+        self.assertNotIn("not UTC", doc)
 
     def test_unreadable_boundary_raises_and_unreadable_mail_is_kept(self):
         with self.assertRaises(ValueError):
@@ -1441,20 +1783,16 @@ class ArchiveWatermarkTests(unittest.TestCase):
         self.assertIn("界線時刻已在 **Step 1.6** 算好", document)
 
     def test_the_changelog_says_where_the_refusal_lives_and_that_it_is_a_behaviour_change(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "[#600]" in line and line.startswith("- `/archive-mail` Step 4.1"))
+        entry = changelog_entry(600, "`/archive-mail` Step 4.1 compares instants, not strings")
         self.assertIn("checked in Step 1.6, before Step 3 searches", entry)
         self.assertIn("**Behaviour change**", entry)
-        self.assertNotIn("validated in Step 1 ", unreleased)
-        self.assertNotIn("validated in Step 1)", unreleased)
+        self.assertNotIn("validated in Step 1 ", entry)
+        self.assertNotIn("validated in Step 1)", entry)
 
     def test_the_older_changelog_entry_no_longer_describes_the_string_comparison(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        self.assertNotIn("compares `last_archived` as a string", unreleased)
-        self.assertNotIn("timestamped on or before the value", unreleased)
-        entry = next(line for line in unreleased.split("\n") if "[#545]" in line)
+        entry = changelog_entry(545, LAST_ARCHIVED_AUDIT)
+        self.assertNotIn("compares `last_archived` as a string", entry)
+        self.assertNotIn("timestamped on or before the value", entry)
         self.assertIn("dated before 00:00 local on that day is skipped", entry)
 
     def test_sop_reads_date_received_and_no_longer_compares_strings(self):
@@ -1698,9 +2036,7 @@ class ArchiveScanSopTests(unittest.TestCase):
         self.assertIn("audits every index entry instead", recipe_text)
 
     def test_the_changelog_says_which_branch_uses_the_scan_audit(self):
-        changelog = (DOCUMENT.parents[1] / "CHANGELOG.md").read_text()
-        unreleased = changelog[changelog.index("## [Unreleased]"):changelog.index("\n## [4.0.0]")]  # entries since 4.0.0 (#761)
-        entry = next(line for line in unreleased.split("\n") if "`archive-mail-scan-recipe`" in line)
+        entry = changelog_entry(604, "`/archive-mail` Step 8.5 now has one fixed directory-scan recipe")
         self.assertIn("the `index` / `both` branch keeps auditing every index entry", entry)
         self.assertNotIn("lists and the date audit.", entry)
 
@@ -2753,15 +3089,25 @@ class ArchiveArgsStructureTests(unittest.TestCase):
     def setUpClass(cls):
         cls.document = DOCUMENT.read_text()
 
-    def test_the_only_argument_placeholder_is_the_ARGS_RAW_line(self):
+    def assert_only_the_args_raw_line(self, document):
         # Claude Code replaces every unescaped placeholder with the typed text before the agent reads
         # the file, so each extra one re-creates the failure this fixes: the flag showing up as a positional.
         # Escaped means exactly one backslash (#651): `\\$ARGUMENTS` is still replaced, so it counts.
-        hits = [h for h in re.finditer(r"\$ARGUMENTS", self.document)
-                if backslashes_before(self.document, h.start()) != 1]
-        self.assertEqual(len(hits), 1, [self.document.count("\n", 0, h.start()) + 1 for h in hits])
-        start = self.document.rfind("\n", 0, hits[0].start()) + 1
-        self.assertEqual(self.document[start:self.document.find("\n", start)], "ARGS_RAW: $ARGUMENTS")
+        hits = unescaped_arguments(document)
+        self.assertEqual(len(hits), 1, [document.count("\n", 0, hit) + 1 for hit in hits])
+        start = document.rfind("\n", 0, hits[0]) + 1
+        self.assertEqual(document[start:document.find("\n", start)], "ARGS_RAW: $ARGUMENTS")
+
+    def test_the_only_argument_placeholder_is_the_ARGS_RAW_line(self):
+        self.assert_only_the_args_raw_line(self.document)
+
+    def test_the_guard_itself_goes_red_on_a_doubled_or_tripled_backslash(self):
+        # #703: the guard, not only its counting function, is run on a planted line. The old lookbehind misses
+        # both, and an odd/even rule misses the three-backslash one.
+        for planted in ("\\\\$ARGUMENTS", "\\\\\\$ARGUMENTS", "$ARGUMENTS"):
+            with self.subTest(planted=planted), self.assertRaises(AssertionError):
+                self.assert_only_the_args_raw_line(self.document + f"\nsee {planted}\n")
+        self.assert_only_the_args_raw_line(self.document + "\nsee \\$ARGUMENTS\n")   # one backslash does escape
 
     def test_no_indexed_argument_placeholder_survives_even_escaped(self):
         self.assertEqual(re.findall(r"\\?\$ARGUMENTS\[", self.document), [])
@@ -2874,6 +3220,22 @@ class ArchiveNoConfirmAuthorityTests(unittest.TestCase):
                 self.assertIn("Provenance", text)
 
 
+class ConfirmationTierTests(unittest.TestCase):
+    """The skill's trigger table and the rule file name the same tools as must-confirm for sending (#675)."""
+
+    def test_the_two_compose_lists_name_the_same_tools(self):
+        def tools(text):
+            return set(re.findall(r"(?<![\w:])([a-z]+_(?:email|draft))(?!\w)", text))
+
+        rules = (PLUGIN / "rules/confirmation-triggers.md").read_text()
+        rule = tools(between(rules, "## 必須 confirm(🔴)", "## 建議 confirm(🟡)").split("### Compose / Send", 1)[1].split("###", 1)[0])
+        skill = (PLUGIN / "skills/confirmation-protocol/SKILL.md").read_text()
+        row = next(line for line in skill.split("\n") if line.startswith("| **Compose 寄出** |"))
+        self.assertIn("🔴 必 confirm", row)
+        self.assertIn("redirect_email", rule)
+        self.assertEqual(tools(row), rule)
+
+
 class ArchiveNoConfirmDocsTests(unittest.TestCase):
     """#540: the rule, README and changelog say what the command now does."""
 
@@ -2893,13 +3255,20 @@ class ArchiveNoConfirmDocsTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\$ARGUMENTS", readme), [])
         self.assertIn("命令列第二個位置參數", readme)
 
-    def test_changelog_records_the_fix_and_both_behaviour_changes_under_unreleased(self):
-        changelog = (PLUGIN / "CHANGELOG.md").read_text()
-        unreleased = between(changelog, "## [Unreleased]", "\n## [2.")
-        changed, fixed = between(unreleased, "### Changed", "### Fixed"), unreleased.split("### Fixed", 1)[1]
+    def test_changelog_records_the_fix_and_both_behaviour_changes(self):
+        # Each entry is found by its issue and opening inside the release that ships it, so neither a heading nor an
+        # entry in another release can move the window (#850).
+        release = between(CHANGELOG.read_text(), "\n## [3.0.0]", "\n## [")
+        fixed = changelog_entry(540, "`/archive-mail --no-confirm` was never parsed", release)
         self.assertRegex(fixed, r"--no-confirm.*Step 1.*#540")
-        self.assertRegex(changed, r"--no-confirm.*Phase 1.{0,6}3.*#540")
-        self.assertRegex(changed, r"未知.*--.*#540|unknown.*--.*#540")
+        skips = changelog_entry(540, "`/archive-mail --no-confirm` now skips", release)
+        self.assertRegex(skips, r"--no-confirm.*Phase 1.{0,6}3.*#540")
+        stops = changelog_entry(540, "`/archive-mail` now stops with a named error", release)
+        self.assertRegex(stops, r"unknown.*--.*#540")
+        changed = between(release, "\n### Changed", "\n### Fixed")
+        self.assertIn(skips, changed)
+        self.assertIn(stops, changed)
+        self.assertIn(fixed, release.split("\n### Fixed", 1)[1])   # it is under Security, which follows Fixed
 
 
 class ArchiveLastArchivedGateTests(unittest.TestCase):
@@ -3093,8 +3462,7 @@ class ArchiveLastArchivedGateTests(unittest.TestCase):
 
     def test_the_changelog_no_longer_promises_a_plain_switch_back(self):
         # B2 (finding 12): with an old index in place, switching back is not safe until the file is moved aside.
-        changelog = (PLUGIN / "CHANGELOG.md").read_text()
-        entry = next(line for line in changelog.split("\n") if "issues/545" in line)
+        entry = changelog_entry(545, LAST_ARCHIVED_AUDIT)
         self.assertNotIn("still works", entry)
         self.assertIn("moved aside", entry)
         self.assertIn("unregistered", entry)

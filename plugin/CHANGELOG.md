@@ -21,6 +21,10 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-26
+
+- `binary_version` 6.2.0 → 6.3.0, so the plugin ships the server that does nothing while idle, that speaks MCP 2026-07-28, and whose `create_draft` opens Mail when it is not running ([#891](https://github.com/PsychQuant/che-apple-mail-mcp/issues/891), [#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). The full list is the server CHANGELOG's [6.3.0].
+
 ## [6.2.0] - 2026-12-23
 
 - `binary_version` 6.1.0 → 6.2.0, so the plugin ships the binary that uses its own permissions when that adds one and loses none ([#772](https://github.com/PsychQuant/che-apple-mail-mcp/issues/772)), and that has reply drafts and attachments on the opt-in direct write. The full list is the server CHANGELOG's [6.2.0].

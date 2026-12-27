@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.3.0] - 2026-12-26
+
+### Changed
+
+- The server uses swift-sdk 1.x, through `che-mcp-kit-swift`, and the Swift 6
+  language mode. It speaks MCP 2026-07-28 and the older versions. While idle it
+  no longer wakes every 10 ms. When its input ends, it first answers the calls it
+  has read, for 30 seconds at most. A tool result without an error no longer
+  carries `isError: false`, which is the default in MCP. A string that parses as a
+  `data:` URL now arrives as it was sent, so `forward_email` takes it as a `body`;
+  the older SDK turned it into binary data, and the call was refused (#674).
+- `create_draft` opens Mail when it is not running
+  ([#887](https://github.com/PsychQuant/che-apple-mail-mcp/issues/887)). It used
+  to refuse and ask you to open Mail. Now it opens Mail in the background, waits
+  up to 20 seconds (on the GUI path then up to about 10 more, for its old
+  windows to come back) and goes on, with and without the opt-in direct write; the
+  result says that Mail was opened. The checks that come before the first
+  question to Mail still run first, so a call refused there does not open it,
+  and a Mail that does not start ends the call. Only `create_draft` does this: every other tool
+  still refuses when Mail is closed, and `CHE_MAIL_APP_ACCESS=never` still never
+  opens it.
+
 ## [6.2.0] - 2026-12-23
 
 ### Added
@@ -220,8 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `create_draft` description says so.
 - Timing CSV codes of the direct write: `ccOrBcc` is now `bcc` and `displayName`
   is now `displayNameControlCharacter` (#476).
-- The direct write's recipient read-back now runs as the last statement before
-  `COMMIT`, after every other write of the transaction; it fails the write when a
+- The direct write's recipient read-back now runs after every other write of the
+  transaction, as the last step before `COMMIT`; it fails the write when a
   `type` or `position` is not an integer (`NULL` included), or when the address
   row a recipient points at no longer holds the requested address and name
   (#831). `DraftStoreWriter.Draft` orders its recipients To first, then Cc,
@@ -859,8 +881,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   upload, the direct-write path looks at the draft's local read flag; a read that
   failed and a draft row that was gone both came back as "cannot tell", and the
   cause of the failure was dropped. A failed read now writes
-  `DraftStoreWriter: messages.read read failed (<cause>)` to stderr, up to 12
-  lines for one draft (4 looks, then 8 after the re-assert); a row that is gone
+  `DraftStoreWriter: messages.read read failed (<cause>)` to stderr, up to 11
+  lines for one draft (3 looks before one that finds it unread, then 8 after the
+  re-assert; 4 when no look can read the flag); a row that is gone
   still writes nothing. The result is unchanged: either case still counts as not
   able to read the flag.
 - **A failed direct write no longer leaves empty directories behind**
@@ -886,7 +909,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   found a directory this write created and has not yet written into it, the
   cleanup can remove it first. Two related gaps are tracked in
   [#666](https://github.com/PsychQuant/che-apple-mail-mcp/issues/666).
-- **A signed or fullwidth digit pair is no longer decoded as a hex escape**
+- **A signed digit pair is no longer decoded as a hex escape**
   ([#641](https://github.com/PsychQuant/che-apple-mail-mcp/issues/641)). The
   quoted-printable decoders and the percent decoder read the two characters after
   `=` or `%` with `UInt8(_, radix: 16)`, which accepts a leading sign, so `=+5`
