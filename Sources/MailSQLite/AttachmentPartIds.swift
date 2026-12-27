@@ -21,10 +21,10 @@ public struct AttachmentPartIds: Sendable {
     public init(rows: [[String: Any]]) {
         var ids = [String: [String]]()
         for row in rows {
-            // A row without a part id says nothing about the directory.
-            if let name = row["name"] as? String,
-               let id = row["attachment_id"] as? String, !id.isEmpty {
-                ids[name, default: []].append(id)
+            // A row without a part id keeps its place, as an empty id: the first row with a
+            // name decides, and a later one may belong to another part.
+            if let name = row["name"] as? String {
+                ids[name, default: []].append(row["attachment_id"] as? String ?? "")
             }
         }
         state = .rows(ids)
@@ -48,16 +48,17 @@ public struct AttachmentPartIds: Sendable {
     }
 
     /// The directory to look into for this name (#183): the one of the first row, as
-    /// the first part with a name is the one that is saved.
+    /// the first part with a name is the one that is saved. Nil when that row has no part id.
     func directory(for name: String) -> String? {
         guard case .rows(let ids) = state else { return nil }
-        return ids[name]?.first
+        guard let first = ids[name]?.first, !first.isEmpty else { return nil }
+        return first
     }
 
     /// Whether nothing in the index speaks against this MIME part number for this name
     /// (#773). An index that could not be read has not agreed.
     func allows(number: String, for name: String) -> Bool {
         guard case .rows(let ids) = state else { return false }
-        return ids[name]?.allSatisfy { $0 == number } ?? true
+        return ids[name]?.allSatisfy { $0.isEmpty || $0 == number } ?? true
     }
 }

@@ -351,6 +351,7 @@ final class AttachmentDegradedNameTests: XCTestCase {
             ([(docName, "3"), (docName, "2")], undamagedAt3, "THREE"),
             ([(docName, "3"), (docName, "2")], ["2/\(docOnDisk)": "TWO"], nil),
             ([(docName, nil)], ["2/\(docOnDisk)": "TWO"], "TWO"),
+            ([(docName, nil), (docName, "3")], ["3/其他.docx": "THREE"], nil),
             ([("another.pdf", "3")], ["2/\(docOnDisk)": "TWO"], "TWO"),
             ([(docName, "3")], ["7/\(docName)": "SEVEN"], "SEVEN"),
             (nil, ["2/\(docOnDisk)": "TWO"], nil),
