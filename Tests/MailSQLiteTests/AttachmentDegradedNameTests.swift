@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import MailSQLite
 
@@ -16,6 +17,7 @@ final class AttachmentDegradedNameTests: XCTestCase {
         tempRoot.appendingPathComponent(
             "Library/Mail/V10/\(accountUUID)/INBOX.mbox/00000000-0000-4000-8000-0000000000AA/Data/2/6/2")
     }
+    private var messageFile: URL { hashDir.appendingPathComponent("Messages/\(rowId).partial.emlx") }
     private var mailboxURL: String { "imap://\(accountUUID)/INBOX" }
 
     private let docName = "活動報名表說明_1150507.docx"
@@ -58,7 +60,7 @@ final class AttachmentDegradedNameTests: XCTestCase {
         let messages = hashDir.appendingPathComponent("Messages")
         try FileManager.default.createDirectory(at: messages, withIntermediateDirectories: true)
         try (Data("\(message.count)\n".utf8) + message)
-            .write(to: messages.appendingPathComponent("\(rowId).partial.emlx"))
+            .write(to: messageFile)
         for (path, content) in files {
             let file = cache(path)
             try FileManager.default.createDirectory(
@@ -76,14 +78,16 @@ final class AttachmentDegradedNameTests: XCTestCase {
     private func assertFound(
         _ name: String, _ content: String, file: StaticString = #filePath, line: UInt = #line
     ) throws {
-        let detail = try EmlxParser.attachmentSavabilityDetail(rowId: rowId, mailboxURL: mailboxURL)
+        let detail = try EmlxParser.attachmentSavabilityDetail(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(detail[name]?.savable, true, "list_attachments", file: file, line: line)
         XCTAssertNil(detail[name]?.reason, file: file, line: line)
-        let batch = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        let batch = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(batch[name], true, "list_attachments_batch", file: file, line: line)
         do {
             let data = try EmlxParser.attachmentData(
-                rowId: rowId, mailboxURL: mailboxURL, attachmentName: name)
+                rowId: rowId, mailboxURL: mailboxURL, attachmentName: name, partIds: indexIds())
             XCTAssertEqual(String(decoding: data, as: UTF8.self), content, file: file, line: line)
         } catch {
             XCTFail("save_attachment: \(error)", file: file, line: line)
@@ -92,18 +96,17 @@ final class AttachmentDegradedNameTests: XCTestCase {
 
     /// The answer without the lookup: listed as not downloaded, and no bytes.
     private func assertRefused(
-        _ name: String, partId: String? = nil, file: StaticString = #filePath, line: UInt = #line
+        _ name: String, _ partIds: AttachmentPartIds = indexIds(), file: StaticString = #filePath, line: UInt = #line
     ) throws {
         let detail = try EmlxParser.attachmentSavabilityDetail(
-            rowId: rowId, mailboxURL: mailboxURL, partIds: partId.map { [name: $0] } ?? [:])
+            rowId: rowId, mailboxURL: mailboxURL, partIds: partIds)
         XCTAssertEqual(detail[name]?.savable, false, file: file, line: line)
         XCTAssertEqual(detail[name]?.reason, .notDownloaded, file: file, line: line)
-        if partId == nil {
-            let batch = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
-            XCTAssertEqual(batch[name], false, file: file, line: line)
-        }
+        let batch = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: partIds)
+        XCTAssertEqual(batch[name], false, file: file, line: line)
         XCTAssertThrowsError(try EmlxParser.attachmentData(
-            rowId: rowId, mailboxURL: mailboxURL, attachmentName: name, partId: partId),
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: name, partIds: partIds),
             file: file, line: line) { error in
             guard case MailSQLiteError.attachmentNotDownloaded = error else {
                 return XCTFail("unexpected error \(error)", file: file, line: line)
@@ -138,7 +141,8 @@ final class AttachmentDegradedNameTests: XCTestCase {
     func testAnIndexRowThatNamesTheSameDirectoryAgrees() throws {
         try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
         let data = try EmlxParser.attachmentData(
-            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName, partId: "2")
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName,
+            partIds: indexIds([docName: "2"]))
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "DOC")
     }
 
@@ -185,6 +189,12 @@ final class AttachmentDegradedNameTests: XCTestCase {
         try assertRefused(docName)
     }
 
+    /// Nothing is damaged here, so this lookup has no reason to answer.
+    func testANameThatOnlyDiffersInSpacesIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["2/活動報名表 說明_1150507.docx": "OTHER"])
+        try assertRefused(docName)
+    }
+
     func testASecondDirectoryWithAFittingFileIsRefused() throws {
         try install([textPart, stripped(docName)],
                     files: ["2/\(docOnDisk)": "DOC", "5/活動?????_1150507.docx": "OTHER"])
@@ -205,7 +215,48 @@ final class AttachmentDegradedNameTests: XCTestCase {
 
     func testAnIndexRowThatNamesAnotherDirectoryIsRefused() throws {
         try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
-        try assertRefused(docName, partId: "3")
+        try assertRefused(docName, indexIds([docName: "3"]))
+        // One of two rows is enough, whichever comes first.
+        try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
+        try assertRefused(docName, indexIds([docName: "3", docName: "2"]))
+    }
+
+    /// No answer is not agreement: the row that would speak against `2` may be there.
+    func testAnIndexThatCouldNotBeReadIsRefused() throws {
+        try install([textPart, stripped(docName)], files: ["2/\(docOnDisk)": "DOC"])
+        try assertRefused(docName, .unreadable)
+    }
+
+    /// Part 3 has exactly the name of the file under the number of part 2.
+    func testAFileWithTheNameOfAnotherPartIsRefused() throws {
+        try install([textPart, stripped("???.pdf"), stripped("報告書.pdf")],
+                    files: ["2/報告書.pdf": "THREE"])
+        try assertRefused("???.pdf")
+    }
+
+    func testAFileWithTheNameOfAnotherPartButForSpacesIsRefused() throws {
+        try install([textPart, stripped("???.pdf"), stripped("報告 書.pdf")],
+                    files: ["2/報告書.pdf": "THREE"])
+        try assertRefused("???.pdf")
+    }
+
+    /// The other directory holds the second name that the part declares, undamaged.
+    func testASecondDirectoryWithTheOtherNameOfThePartIsRefused() throws {
+        let part = "Content-Type: application/octet-stream; name=\"課程表.pdf\"\r\n"
+            + "Content-Disposition: attachment; filename=\"活動表.pdf\"\r\n"
+            + "X-Apple-Content-Length: 1234\r\n\r\n\r\n"
+        try install([textPart, part], files: ["2/活??.pdf": "ONE", "5/課程表.pdf": "OTHER"])
+        try assertRefused("活動表.pdf")
+    }
+
+    /// The sender chooses how many parts there are; beyond the limit nothing is compared.
+    func testMoreNamesThanTheLimitAreRefused() throws {
+        let limit = EmlxParser.DegradedNameLookup.maxCount
+        let others = (0..<limit).map { stripped("n\($0).pdf") }
+        try install([textPart, stripped(docName)] + others.dropLast(), files: ["2/\(docOnDisk)": "DOC"])
+        try assertFound(docName, "DOC")
+        try install([textPart, stripped(docName)] + others, files: [:])
+        try assertRefused(docName)
     }
 
     func testAnEmptyFileIsRefused() throws {
@@ -237,9 +288,10 @@ final class AttachmentDegradedNameTests: XCTestCase {
             + "X-Apple-Content-Length: 1234\r\n\r\n\r\n"
         try install([textPart, part], files: ["2/\(docOnDisk)": "DOC"])
         XCTAssertEqual(
-            try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)[docName], false)
+            try EmlxParser.attachmentSavability(
+                rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())[docName], false)
         XCTAssertThrowsError(try EmlxParser.attachmentData(
-            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName))
+            rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName, partIds: indexIds()))
         try assertFound("other.docx", "DOC")
     }
 
@@ -261,5 +313,87 @@ final class AttachmentDegradedNameTests: XCTestCase {
         try installMessage("--BB\r\nno header block\r\n" + multipart("BB", [textPart, stripped(docName)]),
                            files: ["3/\(docOnDisk)": "DOC"])
         try assertRefused(docName)
+    }
+
+    /// Every name against all others is unavoidable here, and each comparison must stay
+    /// linear: with a table of all pairs of characters these need 20,000,000 steps.
+    func testTheWorkForAWholeMessageIsBounded() throws {
+        let count = 40, length = 80
+        let ends = (0..<count).map { "\(UnicodeScalar(0x5000 + $0)!)\(UnicodeScalar(0x6000 + $0)!)" }
+        let start = String(repeating: "活", count: length / 2)
+        let names = ends.map { start + start + $0 }
+        try install([textPart] + names.map(stripped), files: Dictionary(uniqueKeysWithValues: ends.enumerated().map {
+            ("\($0.offset + 2)/" + String(repeating: "?", count: length / 2) + start + $0.element, "FILE \($0.offset)")
+        }))
+        let message = try EmlxFormat.extractMessageData(from: Data(contentsOf: messageFile))
+        let split = try XCTUnwrap(RFC822Parser.headerBodySplitOffset(in: message))
+        let lookup = EmlxParser.DegradedNameLookup(
+            emlxPath: messageFile.path, rowId: rowId, body: Data(message[split...]),
+            headers: RFC822Parser.parseHeaders(from: message))
+        for name in names { XCTAssertNotNil(lookup.url(attachmentName: name, partIds: indexIds())) }
+        XCTAssertGreaterThan(lookup.matcher.steps, 0)
+        XCTAssertLessThan(lookup.matcher.steps, 2 * count * count * 8 * length)
+        try assertFound(names[count - 1], "FILE \(count - 1)")
+    }
+
+    // MARK: One answer for list, batch list, save and export
+
+    /// `list_attachments` and its batch build the ids from the rows they show,
+    /// `save_attachment` and the export read them for the message. The four must agree.
+    func testEveryEntryPointGivesTheSameAnswer() throws {
+        let undamagedAt3 = ["2/\(docOnDisk)": "TWO", "3/其他.docx": "THREE"]
+        let layouts: [(rows: [(String, String?)]?, files: [String: String], expected: String?)] = [
+            ([], ["2/\(docOnDisk)": "TWO"], "TWO"),
+            ([(docName, "2")], ["2/\(docOnDisk)": "TWO"], "TWO"),
+            ([(docName, "3")], ["2/\(docOnDisk)": "TWO"], nil),
+            ([(docName, "3")], undamagedAt3, "THREE"),
+            ([(docName, "2"), (docName, "3")], undamagedAt3, "TWO"),
+            ([(docName, "3"), (docName, "2")], undamagedAt3, "THREE"),
+            ([(docName, "3"), (docName, "2")], ["2/\(docOnDisk)": "TWO"], nil),
+            ([(docName, nil)], ["2/\(docOnDisk)": "TWO"], "TWO"),
+            ([("another.pdf", "3")], ["2/\(docOnDisk)": "TWO"], "TWO"),
+            ([(docName, "3")], ["7/\(docName)": "SEVEN"], "SEVEN"),
+            (nil, ["2/\(docOnDisk)": "TWO"], nil),
+            (nil, ["2/\(docName)": "TWO"], "TWO"),
+        ]
+        for (number, layout) in layouts.enumerated() {
+            try? FileManager.default.removeItem(at: hashDir)
+            try install([textPart, stripped(docName)], files: layout.files)
+            let reader = try indexReader(rows: layout.rows, number: number)
+            var failures = 0
+            let read = AttachmentPartIds.read(from: reader, messageId: rowId) { _ in failures += 1 }
+            XCTAssertEqual(failures, layout.rows == nil ? 1 : 0, "layout \(number)")
+            // Without the table there are no rows to list, and the list stops there.
+            let listed = layout.rows == nil
+                ? read : AttachmentPartIds(rows: try reader.listAttachments(messageId: rowId))
+
+            let detail = try EmlxParser.attachmentSavabilityDetail(
+                rowId: rowId, mailboxURL: mailboxURL, partIds: listed)
+            let batch = try EmlxParser.attachmentSavability(
+                rowId: rowId, mailboxURL: mailboxURL, partIds: listed)
+            let saved = try? EmlxParser.attachmentData(
+                rowId: rowId, mailboxURL: mailboxURL, attachmentName: docName, partIds: read)
+            XCTAssertEqual(saved.map { String(decoding: $0, as: UTF8.self) }, layout.expected, "layout \(number)")
+            XCTAssertEqual(detail[docName]?.savable, layout.expected != nil, "list, layout \(number)")
+            XCTAssertEqual(batch[docName], layout.expected != nil, "batch, layout \(number)")
+        }
+    }
+
+    /// `rows` nil: an index whose `attachments` table cannot be read.
+    private func indexReader(rows: [(String, String?)]?, number: Int) throws -> EnvelopeIndexReader {
+        let path = tempRoot.appendingPathComponent("index-\(number)").path
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        defer { sqlite3_close(db) }
+        var sql = "CREATE TABLE messages (ROWID INTEGER PRIMARY KEY);"
+            + "CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);"
+        if let rows {
+            sql += "CREATE TABLE attachments (message INTEGER, name TEXT, attachment_id TEXT);"
+            for (name, id) in rows {
+                sql += "INSERT INTO attachments VALUES (\(rowId), '\(name)', \(id.map { "'\($0)'" } ?? "NULL"));"
+            }
+        }
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+        return try EnvelopeIndexReader(databasePath: path, accountMapping: [:])
     }
 }

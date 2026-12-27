@@ -1886,17 +1886,10 @@ final class CheAppleMailMCPServer: Sendable {
                         // name-free part-dir probe can rescue degraded-disk-name
                         // false negatives; #238: a negative verdict carries a
                         // reason (not_downloaded vs not_extractable).
-                        var partIds = [String: String]()
-                        for entry in sqliteAttachments {
-                            if let n = entry["name"] as? String,
-                               let pid = entry["attachment_id"] as? String {
-                                partIds[n] = pid
-                            }
-                        }
                         let detail = try EmlxParser.attachmentSavabilityDetail(
                             rowId: rowId,
                             mailboxURL: mailboxUrl,
-                            partIds: partIds
+                            partIds: AttachmentPartIds(rows: sqliteAttachments)
                         )
                         let validated = crossValidateAttachments(
                             sqliteAttachments: sqliteAttachments,
@@ -1972,14 +1965,9 @@ final class CheAppleMailMCPServer: Sendable {
                     if let mailboxUrl = try reader.mailboxURL(forMessageId: rowId) {
                         // #183: thread the Envelope Index attachment_id so the
                         // name-free part-dir probe can rescue a degraded disk
-                        // filename (best-effort lookup; nil keeps prior behavior).
-                        // A failed lookup is logged and only loses the rescue hint (#549).
-                        let partId: String?
-                        do {
-                            partId = try reader.listAttachments(messageId: rowId)
-                                .first { ($0["name"] as? String) == attachmentName }?["attachment_id"] as? String
-                        } catch {
-                            partId = nil
+                        // filename. A failed lookup is logged (#549); then only the
+                        // exact file name finds a cached file (#773).
+                        let partIds = AttachmentPartIds.read(from: reader, messageId: rowId) { error in
                             Diagnostics.emit(
                                 "save_attachment: Envelope Index attachment lookup failed for rowId=\(rowId): "
                                 + "\(error.localizedDescription); continuing without the part id\n")
@@ -1988,7 +1976,7 @@ final class CheAppleMailMCPServer: Sendable {
                             rowId: rowId,
                             mailboxURL: mailboxUrl,
                             attachmentName: attachmentName,
-                            partId: partId
+                            partIds: partIds
                         )
                     }
                 } catch MailSQLiteError.attachmentEmpty(let name) where allowEmpty {
@@ -2629,7 +2617,15 @@ final class CheAppleMailMCPServer: Sendable {
                     }
                     // #200: extract bytes only — ExportEmailsMarkdown owns the
                     // race-free write via RaceFreeFileWriter.
-                    return try EmlxParser.attachmentData(rowId: rowId, mailboxURL: mailboxUrl, attachmentName: name)
+                    // #773: the same index lookup as save_attachment, so both
+                    // use the same cached file.
+                    let partIds = AttachmentPartIds.read(from: exportReader, messageId: rowId) { error in
+                        Diagnostics.emit(
+                            "export_emails_markdown: Envelope Index attachment lookup failed for rowId=\(rowId): "
+                            + "\(error.localizedDescription); continuing without the part id\n")
+                    }
+                    return try EmlxParser.attachmentData(
+                        rowId: rowId, mailboxURL: mailboxUrl, attachmentName: name, partIds: partIds)
                 },
                 skipMessageIds: skipMessageIds,
                 skipPartial: skipPartial,
@@ -2736,7 +2732,8 @@ final class CheAppleMailMCPServer: Sendable {
                                 // (savability.keys) + the per-row `savable` field.
                                 let savability = try EmlxParser.attachmentSavability(
                                     rowId: rowId,
-                                    mailboxURL: mailboxUrl
+                                    mailboxURL: mailboxUrl,
+                                    partIds: AttachmentPartIds(rows: sqliteAttachments)
                                 )
                                 attachments = crossValidateAttachments(
                                     sqliteAttachments: sqliteAttachments,

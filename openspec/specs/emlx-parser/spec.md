@@ -1696,11 +1696,12 @@ Mail can store an attachment name it failed to decode with `?` or U+FFFD in plac
 The file SHALL be used only when all of the following hold:
 
 1. The part numbers are certain: every occurrence of a boundary is a whole delimiter line, every multipart is closed, and every child has a header block and is within the nesting limit of the parser.
-2. Exactly one part has the requested name, and an Envelope Index row with that name, if there is one with a part id, gives the same number.
+2. Exactly one part has the requested name. The `attachments` rows of the message could be read from the Envelope Index, and every row with that name that has a part id gives the same number. A read that failed SHALL NOT count as the absence of such a row.
 3. `Attachments/<rowId>/` and `Attachments/<rowId>/<number>/` are directories and not symlinks, and the latter holds exactly one entry that is not hidden, a regular file that is not empty and not a symlink.
-4. The file name is a damaged rendition of a name of this part, no name of another part is equal to it or fits it, and no other directory of the message holds a file whose name is equal to or fits a name of this part. A damaged rendition is equal to the name after white space is removed, except that a run of damage marks on either side stands for one or more non-ASCII characters; at least one of the two names SHALL contain a mark.
+4. The file name is a damaged rendition of a name of this part, no name of another part is equal to it (white space aside) or fits it, and no other directory of the message holds a file whose name is equal to (white space aside) or fits a name of this part. A damaged rendition is equal to the name after white space is removed, except that a run of damage marks on either side stands for one or more non-ASCII characters; at least one of the two names SHALL contain a mark.
+5. The message has at most 500 named parts, 500 cached directories and 500 cached files, and each name to compare has at most 1,024 characters without white space. The sender chooses these numbers, so comparing two names SHALL take a number of steps that grows with their length and not with its square.
 
-When a condition does not hold, the answer SHALL be the one given without this lookup. `list_attachments`, `list_attachments_batch`, `save_attachment` and the attachment export SHALL use the same lookup, so that an attachment listed as savable for this reason can be saved under the listed name.
+When a condition does not hold, the answer SHALL be the one given without this lookup. `list_attachments`, `list_attachments_batch`, `save_attachment` and the attachment export SHALL choose the cached file in the same way and from the same Envelope Index rows: by the exact name, then by the part id of the first row with that name that has one, then by this lookup. An attachment listed as savable for this reason can therefore be saved under the listed name.
 
 #### Scenario: A damaged file name is found by the part number
 
@@ -1712,6 +1713,11 @@ When a condition does not hold, the answer SHALL be the one given without this l
 - **WHEN** the directory with the number of the requested part holds a file whose name does not fit that part's name, or fits the name of another part too
 - **THEN** no bytes are returned and the attachment is reported as it was without the lookup
 
+#### Scenario: The index speaks against the number or cannot be read
+
+- **WHEN** `Attachments/<rowId>/2/` holds a fitting file for the second part, and the index row with its name has the part id `3`, or the `attachments` rows cannot be read
+- **THEN** the file is not used by the list, the batch list, `save_attachment` or the export
+
 #### Scenario: Uncertain part numbers are not used
 
 - **WHEN** the message has a child without a header block, or a multipart without its closing boundary
@@ -1722,7 +1728,10 @@ source: 2026-12-27-idd-773-damaged-attachment-names
 updated: 2026-12-27
 code:
   - Sources/MailSQLite/AttachmentExtractor.swift
+  - Sources/MailSQLite/AttachmentPartIds.swift
+  - Sources/MailSQLite/DamagedNameMatcher.swift
   - Sources/MailSQLite/MIMEParser.swift
+  - Sources/CheAppleMailMCP/Server.swift
 tests:
   - Tests/MailSQLiteTests/AttachmentDegradedNameTests.swift
   - Tests/MailSQLiteTests/AttachmentPartNumberTests.swift

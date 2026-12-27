@@ -1,7 +1,7 @@
 import XCTest
 @testable import MailSQLite
 
-/// #773 — the two pure checks behind the lookup of a damaged attachment name.
+/// #773 — the pure checks behind the lookup of a damaged attachment name.
 final class AttachmentPartNumberTests: XCTestCase {
 
     private func numbers(_ body: String, contentType: String = "multipart/mixed; boundary=BB") -> [String]? {
@@ -48,6 +48,13 @@ final class AttachmentPartNumberTests: XCTestCase {
 
     // MARK: Damaged names
 
+    /// Two names that can be one name, at least one of them damaged.
+    private func isRendition(_ a: String, _ b: String) -> Bool {
+        var matcher = DamagedNameMatcher()
+        guard let x = matcher.name(a), let y = matcher.name(b) else { return false }
+        return (x.isDamaged || y.isDamaged) && matcher.fits(x, y)
+    }
+
     func testRenditions() {
         let full = "活動報名表(補充說明)1150507(請老師填寫115夏天課表).pdf"
         for damaged in [
@@ -57,10 +64,10 @@ final class AttachmentPartNumberTests: XCTestCase {
             "??(補充說明)1150507(?115夏天課表).pdf",             // fewer marks than characters
             "????????????????(補充說明)1150507(請老師填寫115夏天課表).pdf",  // more
         ] {
-            XCTAssertTrue(EmlxParser.isRendition(damaged, full), damaged)
-            XCTAssertTrue(EmlxParser.isRendition(full, damaged), damaged)
+            XCTAssertTrue(isRendition(damaged, full), damaged)
+            XCTAssertTrue(isRendition(full, damaged), damaged)
         }
-        XCTAssertTrue(EmlxParser.isRendition("活??.pdf", "?動報.pdf"))
+        XCTAssertTrue(isRendition("活??.pdf", "?動報.pdf"))
     }
 
     func testNotRenditions() {
@@ -76,8 +83,78 @@ final class AttachmentPartNumberTests: XCTestCase {
             ("?", ""), ("", ""), ("   ", "?"),
             (String(repeating: "?", count: 1025), String(repeating: "活", count: 1025)),
         ] {
-            XCTAssertFalse(EmlxParser.isRendition(a, b), "\(a) / \(b)")
-            XCTAssertFalse(EmlxParser.isRendition(b, a), "\(b) / \(a)")
+            XCTAssertFalse(isRendition(a, b), "\(a) / \(b)")
+            XCTAssertFalse(isRendition(b, a), "\(b) / \(a)")
+        }
+    }
+
+    /// The definition, written out as the table of all pairings: a pair is the same
+    /// character twice, or a mark and a non-ASCII character or a mark. The next pair
+    /// moves on in both names, or in one of them between two pairs that rest on a mark.
+    private func isRenditionByDefinition(_ a: [Character], _ b: [Character]) -> Bool {
+        guard !a.isEmpty, !b.isEmpty, a.contains("?") || b.contains("?") else { return false }
+        func marked(_ x: Character, _ y: Character) -> Bool {
+            (x == "?" && (y == "?" || !y.isASCII)) || (y == "?" && !x.isASCII)
+        }
+        var table = [[Bool]](repeating: [Bool](repeating: false, count: b.count), count: a.count)
+        for i in a.indices {
+            for j in b.indices where a[i] == b[j] || marked(a[i], b[j]) {
+                table[i][j] = i == 0 && j == 0
+                    || (i > 0 && j > 0 && table[i - 1][j - 1])
+                    || (marked(a[i], b[j]) && i > 0 && table[i - 1][j] && marked(a[i - 1], b[j]))
+                    || (marked(a[i], b[j]) && j > 0 && table[i][j - 1] && marked(a[i], b[j - 1]))
+            }
+        }
+        return table[a.count - 1][b.count - 1]
+    }
+
+    func testTheMatcherFollowsTheDefinition() {
+        func words(_ alphabet: [Character], upTo length: Int) -> [[Character]] {
+            var all: [[Character]] = [[]], last = all
+            for _ in 0..<length {
+                last = last.flatMap { word in alphabet.map { word + [$0] } }
+                all += last
+            }
+            return all
+        }
+        var fitting = 0
+        for (left, right) in [
+            (words(["?", "活", "a"], upTo: 4), words(["?", "活", "a"], upTo: 4)),
+            (words(["?", "活", "動"], upTo: 4), words(["?", "活", "動"], upTo: 4)),
+            // Marks on one side: characters between two runs have to be searched for.
+            (words(["?", "活", "動"], upTo: 5).filter { $0.first == "?" && $0.last == "?" },
+             words(["活", "動"], upTo: 6)),
+        ] {
+            var matcher = DamagedNameMatcher()
+            let a = left.map { ($0, matcher.name(String($0))!) }, b = right.map { ($0, matcher.name(String($0))!) }
+            for (x, preparedX) in a {
+                for (y, preparedY) in b {
+                    let expected = isRenditionByDefinition(x, y)
+                    let found = (preparedX.isDamaged || preparedY.isDamaged) && matcher.fits(preparedX, preparedY)
+                    if found != expected { XCTFail("\(String(x)) / \(String(y)): \(found)") }
+                    if expected { fitting += 1 }
+                }
+            }
+        }
+        XCTAssertGreaterThan(fitting, 500)
+    }
+
+    /// Names that keep a comparison busy until the end. The table above needs a step for
+    /// every pair of characters: 1,000,000 for these.
+    func testAComparisonGrowsWithTheLengthNotItsSquare() {
+        let half = String(repeating: "活", count: 500)
+        for (a, b, fits) in [
+            ("?" + half + "動?", half + half, false),       // searched for at every place
+            (String(repeating: "?", count: 1000), half + half, true),
+            (String(repeating: "?活", count: 500), half + half, true),
+            (String(repeating: "?a", count: 500), String(repeating: "活a", count: 499) + "活b", false),
+            (half + "?" + half, half + "??" + half, true),
+        ] {
+            var matcher = DamagedNameMatcher()
+            let x = matcher.name(a)!, y = matcher.name(b)!
+            XCTAssertEqual(matcher.fits(x, y), fits, "\(a.prefix(4))")
+            XCTAssertEqual(matcher.fits(y, x), fits, "\(a.prefix(4))")
+            XCTAssertLessThan(matcher.steps, 2 * 4 * (a.count + b.count), "\(a.prefix(4))")
         }
     }
 }

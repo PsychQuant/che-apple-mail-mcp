@@ -1,6 +1,11 @@
 import XCTest
 @testable import MailSQLite
 
+/// What an Envelope Index with these rows (name, `attachment_id`) says about a message.
+func indexIds(_ rows: KeyValuePairs<String, String> = [:]) -> AttachmentPartIds {
+    AttachmentPartIds(rows: rows.map { ["name": $0.key, "attachment_id": $0.value] })
+}
+
 /// #183 + #238 — part-id-directory probing and the not-downloaded signal.
 ///
 /// #183 (live-proven on message 274368): Mail writes the external attachment
@@ -96,7 +101,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
     func testSavabilityDetail_degradedDiskName_partIdProbeReportsSavable() throws {
         let mailboxURL = try install(placeholder: true, externalPartId: "2")
         let detail = try EmlxParser.attachmentSavabilityDetail(
-            rowId: rowId, mailboxURL: mailboxURL, partIds: [mimeName: "2"])
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds([mimeName: "2"]))
         let entry = try XCTUnwrap(detail[mimeName])
         XCTAssertTrue(entry.savable,
                       "part-id probe must rescue the name-mismatch false negative (#183)")
@@ -106,7 +111,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
     func testSavabilityDetail_withoutPartIds_nameMismatchStaysFalse_reasonNotDownloaded() throws {
         let mailboxURL = try install(placeholder: true, externalPartId: nil)
         let detail = try EmlxParser.attachmentSavabilityDetail(
-            rowId: rowId, mailboxURL: mailboxURL, partIds: [:])
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         let entry = try XCTUnwrap(detail[mimeName])
         XCTAssertFalse(entry.savable)
         XCTAssertEqual(entry.reason, .notDownloaded,
@@ -116,7 +121,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
     func testSavabilityDetail_noPlaceholder_reasonNotExtractable() throws {
         let mailboxURL = try install(placeholder: false, externalPartId: nil)
         let detail = try EmlxParser.attachmentSavabilityDetail(
-            rowId: rowId, mailboxURL: mailboxURL, partIds: [:])
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         let entry = try XCTUnwrap(detail[mimeName])
         XCTAssertFalse(entry.savable)
         XCTAssertEqual(entry.reason, .notExtractable)
@@ -125,7 +130,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
     func testLegacySavability_shapeUnchanged() throws {
         let mailboxURL = try install(placeholder: true, externalPartId: nil)
         let savability = try EmlxParser.attachmentSavability(
-            rowId: rowId, mailboxURL: mailboxURL)
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(savability[mimeName], false)
     }
 
@@ -135,7 +140,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
         let mailboxURL = try install(placeholder: true, externalPartId: "2")
         let data = try EmlxParser.attachmentData(
             rowId: rowId, mailboxURL: mailboxURL,
-            attachmentName: mimeName, partId: "2")
+            attachmentName: mimeName, partIds: indexIds([mimeName: "2"]))
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "PDFBYTES-ground-truth",
                        "the single file in Attachments/<rowId>/<partId>/ is the attachment (#183)")
     }
@@ -146,7 +151,7 @@ final class AttachmentPartIdProbeTests: XCTestCase {
         let mailboxURL = try install(placeholder: true, externalPartId: nil)
         XCTAssertThrowsError(try EmlxParser.attachmentData(
             rowId: rowId, mailboxURL: mailboxURL,
-            attachmentName: mimeName, partId: "2")) { error in
+            attachmentName: mimeName, partIds: indexIds([mimeName: "2"]))) { error in
             let msg = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             XCTAssertTrue(msg.contains("not downloaded") || msg.contains("Download attachments"),
                           "must be the distinct not-downloaded guidance, not 'not found': \(msg)")
@@ -167,7 +172,7 @@ extension AttachmentPartIdProbeTests {
         try Data("junk".utf8).write(to: partDir.appendingPathComponent(".DS_Store"))
         let data = try EmlxParser.attachmentData(
             rowId: rowId, mailboxURL: mailboxURL,
-            attachmentName: mimeName, partId: "2")
+            attachmentName: mimeName, partIds: indexIds([mimeName: "2"]))
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "PDFBYTES-ground-truth")
     }
 
@@ -181,7 +186,7 @@ extension AttachmentPartIdProbeTests {
         try Data("junk".utf8).write(to: partDir.appendingPathComponent(".DS_Store"))
         XCTAssertThrowsError(try EmlxParser.attachmentData(
             rowId: rowId, mailboxURL: mailboxURL,
-            attachmentName: mimeName, partId: "2"))
+            attachmentName: mimeName, partIds: indexIds([mimeName: "2"])))
     }
 
     func testPartIdProbe_symlinkEntry_rejected() throws {
@@ -195,7 +200,7 @@ extension AttachmentPartIdProbeTests {
             at: partDir.appendingPathComponent("link.pdf"), withDestinationURL: target)
         XCTAssertThrowsError(try EmlxParser.attachmentData(
             rowId: rowId, mailboxURL: mailboxURL,
-            attachmentName: mimeName, partId: "2"),
+            attachmentName: mimeName, partIds: indexIds([mimeName: "2"])),
             "a symlink lone entry must be rejected, never followed")
     }
 }
