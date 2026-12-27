@@ -2238,7 +2238,7 @@ The system SHALL reject invalid combinations with a parameter error: an unrecogn
 
 #### Scenario: summary projection returns triage fields only
 
-- **WHEN** `search_emails` is called with `projection: "summary"`
+- **WHEN** `search_emails` is called with `projection: "summary"` and without `include_message_id`
 - **THEN** the response is an envelope `{ results, returned, limit, truncated }` whose `results` elements each contain exactly `id`, `date`, `sender`, `subject`, `mailbox`, and `is_draft`
 - **AND** no `to`/`cc` recipient lists or duplicate account fields are present
 - **AND** no per-row recipient subquery is performed to build the result
