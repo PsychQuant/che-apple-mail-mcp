@@ -116,6 +116,34 @@ def looks_like_install(line, depth=0):
     return any(re.search(r'(?<![\w-])/?plugin\s+(?:install|marketplace\s+add)\b', word) for word in words)
 
 
+def code_spans(line):
+    """The inline code spans of a Markdown line, and the line with each replaced by `;`, which ends a command.
+    A span runs from a run of backticks to the next run of the same length, as in Markdown."""
+    runs = [(match.start(), match.end()) for match in re.finditer(r'`+', line)]
+    following, closes = {}, [None] * len(runs)
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][1] - runs[index][0]
+        closes[index] = following.get(length)
+        following[length] = index
+    spans, rest, position, index = [], [], 0, 0
+    while index < len(runs):
+        if closes[index] is None:
+            index += 1
+            continue
+        start, end = runs[index], runs[closes[index]]
+        spans.append(line[start[1]:end[0]])
+        rest += [line[position:start[0]], ' ; ']
+        position, index = end[1], closes[index] + 1
+    return spans, ''.join(rest) + line[position:]
+
+
+def line_has_install(line):
+    """Whether a line outside a code fence holds an installation command: in one of its code spans, which are shell and
+    keep their quotes, or in the text around them."""
+    spans, rest = code_spans(line)
+    return any(looks_like_install(span) for span in spans) or prose_has_install(rest)
+
+
 def prose_has_install(line):
     """Whether a line outside a code fence holds an installation command (#827).
 
@@ -201,7 +229,7 @@ def commands(readme):
     pending, continued, inspect = '', False, looks_like_install
     for line, prose in zip(lines, outside):
         if not continued:
-            inspect = prose_has_install if prose else looks_like_install
+            inspect = line_has_install if prose else looks_like_install
         pending += line
         if len(pending.encode('utf-8')) > MAX_LINE_BYTES:
             raise Invalid('README continued line exceeds 64 KiB inspection limit')
@@ -228,7 +256,7 @@ def commands(readme):
                 fence = None
             continue
         if fence is None:
-            if prose_has_install(line):
+            if line_has_install(line):
                 raise Invalid(f'README:{number}: installation instruction outside a supported fence')
             continue
         line = re.sub(r'^\s*\$\s+', '', line).strip()

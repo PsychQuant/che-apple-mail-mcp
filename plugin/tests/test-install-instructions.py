@@ -324,6 +324,9 @@ class InstallInstructionsTests(unittest.TestCase):
         texts = [before + line for line in prose for before in ("> ", ">", "> > ", "<td>", "Step 1 -> ")]
         for dollar in ("'$'", '"$"'):
             texts.append(f"The {dollar} prompt marker is not part of the plugin install step.")
+        texts += ['Try `claude -p "Write a plugin that is easy to install"` to preview the output.',
+                  "The `claude --help` output's plugin section shows how to install extensions in your team's workspace.",
+                  "Use ``claude `x` `` first; a plugin you install later is found too."]
         for text in texts:
             with self.subTest(text=text):
                 self.assertEqual(self.resolve(README + "\n" + text + "\n"), ['mail@external via other/aggregator'])
@@ -361,10 +364,10 @@ class InstallInstructionsTests(unittest.TestCase):
 
     def test_the_prose_scan_is_linear(self):
         import time
-        for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000]:
+        for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000, "`" * 60000, "` `` " * 12000]:
             with self.subTest(text=text[:12]):
                 started = time.monotonic()
-                check.prose_has_install(text)
+                check.line_has_install(text)
                 self.assertLess(time.monotonic() - started, 2)
 
     def test_shell_operator_wrappers_do_not_hide_in_valid_subset(self):
