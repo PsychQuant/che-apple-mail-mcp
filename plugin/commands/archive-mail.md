@@ -1256,7 +1256,7 @@ Refinement executes after fetch and before dedup,對應 spec `openspec/specs/arc
 
 | 列的來源 | `to` | `cc` | 收件人軸 |
 |---|---|---|---|
-| `search_emails` 預設的 `full`（SQLite） | 有，只含 To 收件人 | 沒有 | 比對 `to` |
+| `search_emails` 預設的 `full`（SQLite） | 有，只含 To 收件人 | 有（較舊的 binary 沒有，#771） | 只比對 `to` |
 | `projection: "summary"` | 沒有 | 沒有 | 這一筆不判斷 |
 | AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |
 
@@ -3090,5 +3090,5 @@ subject_includes:                     # whitelist: 只保留 bare subject 含這
 - **Case-insensitive substring match**:sender / recipient 比對 bare email(strip display name);subject 比對 bare subject(strip 前綴 `Re:` / `RE:` / `Fwd:` / `FW:` / `转发:` / `轉寄:`)
 - **同軸 includes + excludes 同設**:excludes win(blacklist 優先 — `sender_includes` 命中但 `sender_excludes` 也命中 → drop)
 - **Per-thread coherence**:thread 內任一 message 命中 → 整 thread keep / drop。Trap:thread 中某 message 的 To 不小心含到被 exclude 的地址會拖整個 thread 下水。
-- **收件人軸只比對 To**(#663):搜尋列沒有 Cc／Bcc,只列在 Cc 的地址不會命中;沒有 `to` 的列(summary、AppleScript fallback)不會讓 thread 被丟,報告會列出數量。
+- **收件人軸只比對 To**(#663):搜尋列的 `cc`(#771)不拿來比對,Bcc 則不在搜尋列裡,所以只列在 Cc 的地址不會命中;沒有 `to` 的列(summary、AppleScript fallback)不會讓 thread 被丟,報告會列出數量。
 - **Refinement 在 dedup 之前**:被排除的 thread Message-ID 不會進 `email_index.json`,後續 run 仍會 drop 同一批 thread,不會 re-surface 為 new。

@@ -197,7 +197,7 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 | `distributed_archives` | 歸檔目錄字串清單；空清單 | Step 2.1 讀取已分派歸檔的 Message-ID，併入 capture 層去重集合。 |
 | `sender_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的寄件人符合此軸條件。 |
 | `sender_excludes` | 字串清單；空清單不排除 | Step 4.0：任一寄件人符合即排除整個 thread。 |
-| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To 符合此軸條件（搜尋列沒有 Cc）。thread 裡有搜尋列沒帶 `to` 時不丟，報告列出數量（#663）。 |
+| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To 符合此軸條件（不看 Cc，搜尋列有 `cc` 也一樣）。thread 裡有搜尋列沒帶 `to` 時不丟，報告列出數量（#663）。 |
 | `recipient_excludes` | 字串清單；空清單不排除 | Step 4.0：任一 To 符合即排除整個 thread；只在 Cc 的地址不會命中（#663）。 |
 | `subject_includes` | 字串清單；空清單不限制 | Step 4.0：thread 的 bare subject 符合此軸條件。 |
 | `subject_excludes` | 字串清單；空清單不排除 | Step 4.0：bare subject 符合即排除整個 thread。 |
