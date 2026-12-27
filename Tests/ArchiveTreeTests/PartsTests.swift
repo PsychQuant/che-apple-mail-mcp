@@ -25,7 +25,7 @@ struct PartsTests {
     @Test func `Values that a program wrote are read`() throws {
         #expect(try JSONParser.parse([0xEF, 0xBB, 0xBF] + Array("[true,false,null]".utf8)) == [.bool(true), .bool(false), nil])
         #expect(throws: JSONParser.Problem.self) { try JSONParser.parse([0x22, 0xFF, 0x22]) }
-        #expect(try JSONParser.parse(Array(#"{"<a\ud800>":1,"b":1,"b":2}"#.utf8), lenient: true) == ["<a\u{FFFD}>": 1, "b": 2])
+        #expect(try JSONParser.parse(Array(#"{"<a\ud800>":1,"b":1,"b":2}"#.utf8), lenient: true) == ["b": 2])
         _ = try JSONParser.parse(Array((String(repeating: "[", count: 200) + String(repeating: "]", count: 200)).utf8))
     }
 

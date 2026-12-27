@@ -76,7 +76,7 @@ A message that no target matches, because the refinement of every target that fo
 
 A run over the tree SHALL call `--archive-registry` with `--skip-unreadable`; a run with a filter SHALL NOT, so that any unreadable target stops it.
 
-With `--skip-unreadable`, `--archive-registry` SHALL leave out a target other than the root whose index or registered folders cannot be read, or whose index has an entry that is not valid, SHALL name it in `skipped_targets`, and SHALL keep the other targets. A skipped target SHALL NOT be searched or written to. The reason SHALL be a fixed code and the name of the field, without text of the index and without a path. An index or a configuration that is not a regular file SHALL count as unreadable and SHALL NOT be opened.
+With `--skip-unreadable`, `--archive-registry` SHALL leave out a target other than the root whose index or registered folders cannot be read, or whose index has an entry that is not valid, SHALL name it in `skipped_targets`, and SHALL keep the other targets. A skipped target SHALL NOT be searched or written to. The reason SHALL be a fixed code and the name of the field, without text of the index and without a path. An index or a configuration that is not a regular file SHALL count as unreadable and SHALL NOT be opened. An index folder that cannot be listed SHALL count as an unreadable index. A key that no text can hold SHALL NOT count as a Message-ID.
 
 A new message SHALL be planned as `withheld`, and SHALL NOT be written to any target, when a skipped target matches it, when the index of a skipped target can still be parsed and lists its Message-ID, with or without the angle brackets, or when its destination is a skipped target. A Message-ID found in the Markdown files of a skipped target SHALL count as matched by that target.
 
@@ -130,6 +130,11 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 - **WHEN** a run over the tree needs the known participants of target B and the `threads.json` of B is damaged
 - **THEN** the run stops and names B, while a damaged `threads.json` of a skipped target does not stop it
 
+#### Scenario: A target that is repaired during the search
+
+- **WHEN** the snapshot skipped A, A is repaired while the other targets are searched, and the plan no longer skips A
+- **THEN** the run starts again with a new snapshot, because A was not searched
+
 ---
 ### Requirement: The executor refuses a plan whose skipped targets changed
 
@@ -163,7 +168,7 @@ Without the flag, any unreadable target SHALL fail the command before anything i
 ---
 ### Requirement: One confirmation and one report cover the tree
 
-A run over the tree SHALL show at most one preview, with the thresholds of a single-target run applied to all candidates together. `confirmation: skip` SHALL skip that preview only when the user has adopted it for every target that would be written to, the root included. `--no-confirm` SHALL skip it only when the user gave the flag to `/archive-mail`; given to `/archive-mail-tree` it SHALL NOT count. The report SHALL say when the flag skipped the preview. The preview and the report SHALL list the number of messages for each target, the messages that stay in an intake with the reason, and each skipped target with its reason and the number of withheld messages.
+A run over the tree SHALL show at most one preview, with the thresholds of a single-target run applied to all candidates together. `confirmation: skip` SHALL skip that preview only when the user has adopted it for every target that would be written to, the root included. `--no-confirm` SHALL skip it only when the user gave the flag to `/archive-mail`; `/archive-mail-tree` SHALL NOT take the flag. The report SHALL say when the flag skipped the preview. The preview and the report SHALL list the number of messages for each target, the messages that stay in an intake with the reason, and each skipped target with its reason and the number of withheld messages. A run that stops before the plan was made SHALL say that this number was not determined.
 
 Once the snapshot has succeeded, the run SHALL give the report however it ends: with mail written, with nothing to write, after the user cancels, or after a later step stops it. When the target the user stands in is skipped, the preview and the report SHALL say so first, with the reason and the place that describes the repair. A report that names a skipped target SHALL say that the number of withheld messages is a lower bound, that mail which belongs to that target only through thread expansion can go to another target, and that mail already archived there can be archived again elsewhere when neither its index nor its Markdown can be read.
 
@@ -190,12 +195,12 @@ Once the snapshot has succeeded, the run SHALL give the report however it ends: 
 #### Scenario: The flag that skips the preview
 
 - **WHEN** `/archive-mail --no-confirm` runs in a registered target and finds seven new messages
-- **THEN** no preview is shown and the report names the flag, while `/archive-mail-tree <target-id> --no-confirm` shows the preview
+- **THEN** no preview is shown and the report names the flag, while `/archive-mail-tree <target-id> --no-confirm` stops and says that the command has no flags
 
 ---
 ### Requirement: A run with a filter keeps its own routing and authorisation
 
-In a run with a filter, a target SHALL count as matched only when a confirmed classification rule selects the message, and a message without one SHALL stay in the intake of the root. A filter hit or a shared display name SHALL NOT decide the destination by itself. The run SHALL obtain authorisation for the mail and its destinations before it writes, and an approval for one workspace SHALL NOT extend to another. It SHALL ask about every destination outside the current target, whatever the number of messages, and neither `--no-confirm` nor another condition that skips a confirmation SHALL cover such a destination.
+In a run with a filter, a target SHALL count as matched only when a confirmed classification rule selects the message, and a message without one SHALL stay in the intake of the root. A filter hit or a shared display name SHALL NOT decide the destination by itself. The run SHALL obtain authorisation for the mail and its destinations before it writes, and an approval for one workspace SHALL NOT extend to another. It SHALL ask about every destination outside the current target, whatever the number of messages, and neither `--no-confirm` nor another condition that skips a confirmation SHALL cover such a destination. The intake of the root, which every message passes through on its way, SHALL NOT count as a destination; the preview SHALL name it.
 
 #### Scenario: Destinations of a run with a filter
 
@@ -220,7 +225,7 @@ In a run over the tree, a message SHALL NOT be a candidate, whichever target fou
 ---
 ### Requirement: One unreadable target does not hide the others
 
-`--archive-registry match` SHALL answer for a registered folder whatever the other targets of the registry look like, and the answer SHALL include the `config_file` of the target. When no target matches and the `output_dir` of some target could not be compared with the folder, it SHALL fail and name that target, and SHALL NOT answer that the folder is unregistered. When every `output_dir` could be compared, it SHALL answer that the folder is unregistered, also when the index folder of another target cannot be inspected.
+`--archive-registry match` SHALL answer for a registered folder whatever the other targets of the registry look like, and the answer SHALL include the `config_file` of the target. When no target matches and the `output_dir` of some target could not be compared with the folder, it SHALL fail and name that target, and SHALL NOT answer that the folder is unregistered. When every `output_dir` could be compared, it SHALL answer that the folder is unregistered, also when the index folder of another target cannot be inspected. It SHALL answer that there is no registry only when nothing has the name of the registry file.
 
 `--archive-registry list` SHALL show every target and SHALL mark a target whose registered paths cannot be read with the path that is the reason. `validate` fails on any such target, so a run over the tree SHALL NOT use it as a gate.
 
@@ -239,9 +244,14 @@ In a run over the tree, a message SHALL NOT be a candidate, whichever target fou
 - **WHEN** the index folder of target A cannot be read, its `output_dir` can, and `/archive-mail` runs in a folder that is not registered
 - **THEN** `match` answers that the folder is unregistered
 
+#### Scenario: A registry behind a link that leads nowhere
+
+- **WHEN** `archives.json` is a link to a file on a volume that is not there, and `/archive-mail` runs in a registered folder
+- **THEN** `match` fails, and the folder is not taken for an unregistered one
+
 #### Scenario: The list with an unreadable target
 
-- **WHEN** the index folder or the `output_dir` of target A cannot be read
+- **WHEN** the configuration, the index, the index folder or the `output_dir` of target A cannot be read
 - **THEN** `list` succeeds with every target, and only A has an error, which names the field
 
 ---

@@ -9,6 +9,7 @@ struct Preparation {
     private(set) var job: Job
 
     private var files: [Job.File] = []
+    /// The files by the key of their path.
     private var positions: [Text: Int] = [:]
     /// File names that an index still uses, also those of mail that has left.
     private var reserved: Set<Text> = []
@@ -189,8 +190,10 @@ struct Preparation {
 
     /// One key for the names that a volume that ignores case and the form of accents takes for one file.
     private static func key(_ path: Text) -> Text {
-        let upper = path.string.decomposedStringWithCanonicalMapping.unicodeScalars.map(\.properties.uppercaseMapping).joined()
-        return Text(upper.unicodeScalars.map(\.properties.lowercaseMapping).joined())
+        func mapped(_ text: String, _ mapping: (Unicode.Scalar.Properties) -> String) -> String { text.unicodeScalars.map { mapping($0.properties) }.joined() }
+        // Lower case first: the capital of ß has no other capital, and the capital of ß itself is SS.
+        let lower = mapped(path.string.decomposedStringWithCanonicalMapping, \.lowercaseMapping)
+        return Text(mapped(mapped(lower, \.uppercaseMapping), \.lowercaseMapping))
     }
 
     private mutating func addFile(_ target: Target, _ anchor: Text, _ path: Text, _ blob: Text, _ digest: Text, isIntake: Bool, isKept: Bool) throws {
@@ -201,13 +204,14 @@ struct Preparation {
         }
         guard !skippedFiles.contains(key), around?.isSkipped != true else { throw ArchiveError("bundle file would be written into a skipped target") }
         guard !reserved.contains(key) else { throw ArchiveError("filename reserved by historical index entry, including tombstones") }
-        if let position = positions[absolute] {
-            guard files[position].sha256 == digest else { throw ArchiveError("two bundle files conflict at the same destination") }
+        if let position = positions[key] {
+            let other = files[position]
+            guard other.sha256 == digest, Path.join(try registry.target(other.target).folder(other.anchor), other.path) == absolute else { throw ArchiveError("two bundle files conflict at the same destination") }
             files[position].isKept = files[position].isKept || isKept
             if isIntake { files[position].phase = .intakeFiles }
             return
         }
-        positions[absolute] = files.count
+        positions[key] = files.count
         files.append(.init(target: target.id, anchor: anchor, path: path, blob: blob, sha256: digest, phase: isIntake ? .intakeFiles : .destinationFiles,
                            isKept: isKept, temporary: Job.File.temporary(beside: path, job: job.id, String(files.count)), inode: nil))
     }

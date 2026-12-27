@@ -80,10 +80,16 @@ enum Path {
         }
     }
 
+    /// Whether there is anything under this name, also a symbolic link that leads nowhere.
+    static func isTaken(_ path: Text) -> Bool {
+        var info = stat()
+        return lstat(path.string, &info) == 0 || errno != ENOENT && errno != ENOTDIR
+    }
+
     /// The same for a file. A reader asks first, because opening a pipe waits for a writer.
     static func fileProblem(_ path: Text) -> Problem? {
         switch look(path) {
-        case .found(let info): info.st_mode & S_IFMT == S_IFREG ? nil : .missing
+        case .found(let info): info.st_mode & S_IFMT != S_IFREG ? .missing : access(path.string, R_OK) == 0 ? nil : .unreadable
         case .missing: .missing
         case .unknown: .unreadable
         }

@@ -114,7 +114,7 @@ struct Registry {
             problem.map { ["\(target.id).\(field): " + ($0 == .unreadable ? "cannot be read" : "missing or wrong path type")] } ?? []
         }
         return error("workspace", Path.folderProblem(target.workspace)) + error("config_file", Path.fileProblem(target.configFile))
-            + error("output_dir", Path.folderProblem(target.outputDirectory)) + error("index_file", Path.fileProblem(target.indexFile))
+            + error("output_dir", Path.folderProblem(target.outputDirectory)) + error("index_file", Path.fileProblem(target.indexFile) ?? Path.folderProblem(target.indexFolder))
             + target.attachmentRoots.flatMap { root in
                 Path.folderProblem(root).map { ["\(target.id).attachment_roots: " + ($0 == .unreadable ? "cannot read" : "missing") + " directory \(root)"] } ?? []
             }
@@ -159,9 +159,9 @@ extension JSON: ExpressibleByStringLiteral {
 }
 
 /// The parsed bytes, or an error that names the document.
-func json(_ bytes: [UInt8], _ name: String) throws -> JSON {
+func json(_ bytes: [UInt8], _ name: String, maxDepth: Int = JSONParser.maxDepth) throws -> JSON {
     do {
-        return try JSONParser.parse(bytes)
+        return try JSONParser.parse(bytes, maxDepth: maxDepth)
     } catch {
         switch error {
         case .malformed(let what): throw ArchiveError("cannot read valid JSON of \(name): \(what)")

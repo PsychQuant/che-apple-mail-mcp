@@ -435,14 +435,14 @@ struct DistributionTests {
 
     @Test(arguments: [
         "[another](./asset.csv)", "[another](asset.csv \"title\")", "[ref]: asset.csv", "  [ref]: <asset.csv> 'title'", "[another](\nasset.csv\n)", "[another](<asset.csv>)",
-        "[another](%61sset.csv)", "[another](asset.csv#part)", "[another](asset.csv?x)", "[another](../stage/asset.csv)",
+        "[ref]:\n  asset.csv", "[ref]:\n\n\tasset.csv", "[another](%61sset.csv)", "[another](asset.csv#part)", "[another](asset.csv?x)", "[another](../stage/asset.csv)",
     ])
     func `A second spelling of the link to an attachment is refused`(link: String) throws {
         try tree.write("stage/mail.md", Self.mail + "\n\(link)\n")
         try expectRefused("noncanonical attachment link")
     }
 
-    @Test(arguments: ["[x](https://example.invalid/asset.csv)", "[x](//example.invalid/asset.csv)", "[x](mailto:asset.csv)", "[x](#asset.csv)", "[x](other.csv)", "asset.csv", "[ref] asset.csv", "[x](asset.csv"])
+    @Test(arguments: ["[x](https://example.invalid/asset.csv)", "[x](//example.invalid/asset.csv)", "[x](mailto:asset.csv)", "[x](#asset.csv)", "[x](other.csv)", "asset.csv", "[ref] asset.csv", "[x](asset.csv", "[ref]:\n[x]: other.csv"])
     func `Other links stay as they are`(link: String) throws {
         try tree.write("stage/mail.md", Self.mail + "\n\(link)\n")
         try execute()
@@ -468,6 +468,31 @@ struct DistributionTests {
         try tree.remove("root/data")
         #expect(try resume(error!.job)["phase"] == "complete")
         try expectMoved()
+    }
+
+    @Test func `An open parenthesis in the mail does not hide the links after it`() throws {
+        try tree.write("stage/mail.md", Self.mail.replacing("verbatim body", with: "verbatim ](open ](asset.cs ]("))
+        try execute()
+        #expect(tree.text("child/mail/mail.md") == Self.mail.replacing("verbatim body", with: "verbatim ](open ](asset.cs ](").replacing("(asset.csv)", with: "(../assets/asset.csv)"))
+    }
+
+    @Test func `A deep index can be read back from the journal`() throws {
+        // As deep as an index may be; the journal holds it four levels further down.
+        let deep = String(repeating: "[", count: 199) + String(repeating: "]", count: 199)
+        try tree.write("root/index.json", "{\"version\":\"1.0\",\"emails\":{},\"extra\":\(deep)}")
+        var test = self
+        test.plan = try tree.plan([candidate("<m@example.invalid>", "child")])
+        #expect(try resume(test.stop(after: .intakeIndex))["phase"] == "complete")
+        try expectMoved()
+        try tree.write("root/index.json", "{\"version\":\"1.0\",\"emails\":{},\"extra\":[\(deep)]}")
+        #expect(throws: (any Error).self) { try tree.plan([]) }
+    }
+
+    @Test func `Two mails of one run do not get names that some volumes take for one`() throws {
+        var test = self
+        try test.addSecondMail()
+        test.manifest["messages"][1]["filename"] = "MAIL.md"
+        try test.expectRefused("conflict at the same destination")
     }
 
     @Test func `An attachment without a link is refused`() throws {
@@ -509,7 +534,7 @@ struct DistributionTests {
 
     // MARK: Places
 
-    @Test(arguments: [("MAIL.md", "mail.md"), ("STRASSE.md", "stra\u{DF}e.md"), ("caf\u{E9}.md", "cafe\u{301}.md")] as [(JSON, JSON)])
+    @Test(arguments: [("MAIL.md", "mail.md"), ("STRASSE.md", "stra\u{DF}e.md"), ("STRA\u{1E9E}E.md", "strasse.md"), ("caf\u{E9}.md", "cafe\u{301}.md")] as [(JSON, JSON)])
     func `A file name of mail that has left stays taken`(old: JSON, new: JSON) throws {
         try tree.index("root", ["<old@example.invalid>": ["file": old]])
         var test = self

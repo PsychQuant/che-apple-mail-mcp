@@ -143,7 +143,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
         scope = self.section(self.TREE, '## 1. ', '## 2. ')
         self.assert_sentences(scope, 'Step 2.1', [
             '樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告', '來源有兩種，深度都同 Step 2.1，這些信不是候選，報告列出它在哪裡：',
-            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄'])
+            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄；指到下一項排除的附件資料夾的不算'])
         self.assert_sentences(scope, '聯集', [
             'date-only 策略不能取代已知 ID 歷史：帶 filter 的執行仍可拿它作額外篩選；整棵樹的執行裡 `last_archived` 只限制該目標自己的搜尋，不拿來篩掉聯集裡的信',
             '整棵樹的執行把所有目標的額外去重來源合成一份，套用到所有目標搜尋結果的聯集，不論是哪個目標搜到、也不論本地的 `dedup_strategy`'])
@@ -198,6 +198,16 @@ class ArchiveMailTreeTests(unittest.TestCase):
         skip = self.section(self.ENTRY, '**Skip Phase 2+3**', '### Step 5:')
         self.assert_clauses(skip, ['上面的略過條件不涵蓋一種寫入：已登錄的目標帶 filter 時，寫進目前目標以外的目的地一律先問'])
 
+    def test_the_intake_of_the_root_is_no_destination(self):
+        # spectra-scenario: archive-mail-tree-scope / Destinations of a run with a filter
+        self.assert_sentences(self.section(self.TREE, '### 帶 filter 的執行', '### 整棵樹的執行'), '中轉', [
+            '根目標的中轉不算另一個目的地：信都先寫進根目標，分派之後清掉，只在它的 index 留下去重用的紀錄；預覽的 capture root 就是它'])
+
+    def test_a_target_that_changed_during_the_search_starts_the_run_again(self):
+        # spectra-scenario: archive-mail-tree-scope / A target that is repaired during the search
+        self.assert_sentences(self.section(self.TREE, '## 2. ', '### 帶 filter 的執行'), '重來', [
+            'plan 會重新讀取整棵樹：它的 `skipped_targets` 與第 1 節 snapshot 的不同時（搜尋期間有目標修好或壞了），從第 1 節重來，因為修好的那個目標沒有搜尋過'])
+
     def test_the_confirmation_rules_agree_with_the_two_scopes(self):
         # spectra-scenario: archive-mail-tree-scope / Destinations of a run with a filter
         # spectra-scenario: archive-mail-tree-scope / The flag that skips the preview
@@ -237,7 +247,9 @@ class ArchiveMailTreeTests(unittest.TestCase):
             '這份報告': ['整棵樹的執行，snapshot 成功之後不論怎麼結束都給這份報告：完成、沒有要寫入的信、使用者取消、中途停止都一樣'],
             '第一行': ['使用者所在的目標被略過時，報告與預覽的第一行先說：這個目標這次沒有收信、原因代碼的意思，修法在 `archive-mail-registry.md`〈讀不到的原因〉'],
             'no-confirm': ['`--no-confirm` 略過了預覽時，寫出 `確認略過的依據: --no-confirm(使用者叫用);略過: 整棵樹的預覽`'],
-            '幾封': ['逐一列出每個目標收了幾封（0 封也列）；沒有選信條件的目標註明', '被略過的目標：目標、原因、扣住幾封'],
+            '幾封': ['逐一列出每個目標收了幾封（0 封也列）；沒有選信條件的目標註明', '被略過的目標：目標、原因、扣住幾封',
+                    '目標與原因取 snapshot 或 plan 的 `skipped_targets`，各扣住幾封從 plan 的 `skipped_target_ids` 算；還沒有 plan 就停止時，寫「扣住的封數還沒有計算」'],
+            '還沒有 plan': ['目標與原因取 snapshot 或 plan 的 `skipped_targets`，各扣住幾封從 plan 的 `skipped_target_ids` 算；還沒有 plan 就停止時，寫「扣住的封數還沒有計算」'],
             '下限': ['有目標被略過時寫明限制：扣住的封數是下限，扣住的信裡可能有早已歸檔的；被略過的目標不搜尋，所以只因為 thread 擴展才屬於它的信認不出來，可能收進別的目標；'
                     '被略過目標的 index 解析不了、Markdown 也讀不到時，認不出它已有的信，別的目標認領的話可能再收一份'],
         }.items():

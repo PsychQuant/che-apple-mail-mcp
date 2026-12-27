@@ -116,7 +116,8 @@ struct Distribution {
     private func save(_ job: Job, _ folder: Text) throws { try disk.save(job.json, as: "state.json", below: folder) }
 
     private func load(_ folder: Text) throws -> Job {
-        try Job(json(disk.bytes("state.json", below: folder), "the journal of job \(Path.name(folder))"))
+        // A journal holds whole indexes a few levels down.
+        try Job(json(disk.bytes("state.json", below: folder), "the journal of job \(Path.name(folder))", maxDepth: JSONParser.maxDepth + 8))
     }
 
     /// Cleans up after jobs that ended before they wrote into an archive, and stops at one that did not finish.

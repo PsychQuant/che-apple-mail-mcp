@@ -6,13 +6,14 @@ struct JSONParser {
 
     private let bytes: [UInt8]
     private let isLenient: Bool
+    private let maxDepth: Int
     private var position = 0
 
-    /// `lenient` is for looking into a damaged index: the last of two equal keys counts, and half of a surrogate pair
-    /// in a key becomes U+FFFD.
-    static func parse(_ bytes: [UInt8], lenient: Bool = false) throws(Problem) -> JSON {
+    /// `lenient` is for looking into a damaged index: the last of two equal keys counts, and a key with half of a
+    /// surrogate pair is left out.
+    static func parse(_ bytes: [UInt8], lenient: Bool = false, maxDepth: Int = maxDepth) throws(Problem) -> JSON {
         guard String(validating: bytes, as: UTF8.self) != nil else { throw .malformed("not UTF-8") }
-        var parser = JSONParser(bytes: bytes, isLenient: lenient)
+        var parser = JSONParser(bytes: bytes, isLenient: lenient, maxDepth: maxDepth)
         if bytes.starts(with: [0xEF, 0xBB, 0xBF]) { parser.position = 3 }
         let value = try parser.value(depth: 0)
         parser.skipSpace()
@@ -20,7 +21,9 @@ struct JSONParser {
         return value
     }
 
-    private init(bytes: [UInt8], isLenient: Bool) { (self.bytes, self.isLenient) = (bytes, isLenient) }
+    private init(bytes: [UInt8], isLenient: Bool, maxDepth: Int) {
+        (self.bytes, self.isLenient, self.maxDepth) = (bytes, isLenient, maxDepth)
+    }
 
     private var next: UInt8? { position < bytes.count ? bytes[position] : nil }
 
@@ -35,7 +38,7 @@ struct JSONParser {
     }
 
     private mutating func value(depth: Int) throws(Problem) -> JSON {
-        guard depth < Self.maxDepth else { throw malformed("nested too deeply") }
+        guard depth < maxDepth else { throw malformed("nested too deeply") }
         skipSpace()
         switch next {
         case UInt8(ascii: "{"): return .object(try object(depth: depth))
@@ -67,7 +70,8 @@ struct JSONParser {
             guard object[key] == nil || isLenient else { throw malformed("duplicate JSON key") }
             skipSpace()
             guard take(":") else { throw malformed("no colon") }
-            object[key] = try value(depth: depth + 1)
+            let value = try value(depth: depth + 1)
+            if isWhole { object[key] = value }
             skipSpace()
         } while take(",")
         guard take("}") else { throw malformed("no end of an object") }

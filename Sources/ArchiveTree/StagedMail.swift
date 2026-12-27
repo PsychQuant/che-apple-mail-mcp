@@ -44,7 +44,7 @@ struct StagedMail {
 
     // MARK: Links
 
-    /// The bytes between `](` and the next `)`, everywhere.
+    /// The bytes between `](` and the next `)`.
     private var inlineLinks: [Range<Int>] {
         var links: [Range<Int>] = [], index = 0
         while index + 1 < bytes.count {
@@ -56,17 +56,30 @@ struct StagedMail {
         return links
     }
 
-    /// What stands after `[name]:` at the start of a line.
+    /// What stands after `[name]:` at the start of a line, up to the end of that line or of the next one with text.
     private var referenceLinks: [ArraySlice<UInt8>] {
-        bytes.split(separator: 0x0A).compactMap { line in
-            let line = line.drop { [0x20, 0x09, 0x0B, 0x0C, 0x0D].contains($0) }
-            guard line.first == UInt8(ascii: "["), let end = line.firstIndex(of: UInt8(ascii: "]")), end > line.startIndex + 1,
-                  line[end...].dropFirst().first == UInt8(ascii: ":") else { return nil }
-            return line[(end + 2)...]
+        func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || (0x09...0x0D).contains(byte) }
+        return bytes.split(separator: 0x0A).compactMap { line in
+            let name = line.drop(while: isSpace)
+            guard name.first == UInt8(ascii: "["), let end = name.firstIndex(of: UInt8(ascii: "]")), end > name.startIndex + 1,
+                  name[end...].dropFirst().first == UInt8(ascii: ":") else { return nil }
+            return bytes[(end + 2)...].drop(while: isSpace).prefix { $0 != 0x0A }
         }
     }
 
-    func links(to url: String) -> Bool { inlineLinks.contains { bytes[$0].elementsEqual(url.utf8) } }
+    /// Where the links to one of `urls` are, none of which holds a parenthesis. An open parenthesis before them in the
+    /// mail does not hide them.
+    private func exactLinks(to urls: Set<Text>) -> [Range<Int>] {
+        let longest = urls.map(\.string.utf8.count).max() ?? 0
+        return bytes.indices.dropLast().compactMap { index in
+            guard bytes[index] == UInt8(ascii: "]"), bytes[index + 1] == UInt8(ascii: "(") else { return nil }
+            let rest = bytes[(index + 2)...].prefix(longest + 1)
+            guard let end = rest.firstIndex(of: UInt8(ascii: ")")), urls.contains(Text(String(decoding: rest[..<end], as: UTF8.self))) else { return nil }
+            return rest.startIndex..<end
+        }
+    }
+
+    func links(to url: String) -> Bool { !exactLinks(to: [Text(url)]).isEmpty }
 
     /// The staged attachment has to be linked in one spelling only, or a link would point nowhere after the move.
     func requireOneSpelling(of url: String, for attachment: Text, from markdown: Text, in stage: Text) throws {
@@ -100,9 +113,8 @@ struct StagedMail {
     /// The Markdown with every link to a key of `replacements` led to its value.
     func replacing(_ replacements: [Text: String]) -> [UInt8] {
         var out: [UInt8] = [], done = 0
-        for link in inlineLinks {
-            guard let new = replacements[Text(String(decoding: bytes[link], as: UTF8.self))] else { continue }
-            out += bytes[done..<link.lowerBound] + new.utf8
+        for link in exactLinks(to: Set(replacements.keys)) {
+            out += bytes[done..<link.lowerBound] + replacements[Text(String(decoding: bytes[link], as: UTF8.self))]!.utf8
             done = link.upperBound
         }
         return out + bytes[done...]

@@ -172,6 +172,7 @@ struct RegistryTests {
         try tree.command("match", "--workspace", tree.path(id).string, "--output-dir", tree.path(output ?? "\(id)/output").string)
     }
 
+    // spectra-scenario: archive-mail-tree-scope / A registry behind a link that leads nowhere
     @Test func `A folder is matched to its target`() throws {
         #expect(try match("leaf").output == ["registered": .bool(true), "target_id": "leaf", "root_id": "root", "config_file": .string(tree.path("leaf/config.yaml"))])
         try tree.link("link", to: tree.path("leaf/output").string)
@@ -182,6 +183,8 @@ struct RegistryTests {
         #expect(try match("root").status == 2)
         try tree.remove("archives.json")
         #expect(try match("root").output == ["registered": .bool(false), "reason": "registry_absent"])
+        try tree.link("archives.json", to: "/on a volume that is not there")
+        #expect(try match("root").error.hasPrefix("cannot read"))   // there is a registry, and it cannot be read
     }
 
     @Test(.enabled(if: permissionsBind)) func `Two paths of one folder are the same folder`() throws {
@@ -233,11 +236,11 @@ struct RegistryTests {
         try tree.set(Text(id), "output_dir", path: "\(id)/comm/mail")
     }
 
-    private func lockIndexFolder(_ id: String) throws {
+    private func lockIndexFolder(_ id: String, _ mode: mode_t = 0) throws {
         try tree.folder("\(id)/state")
         try tree.move("\(id)/index.json", "\(id)/state/index.json")
         try tree.set(Text(id), "index_file", path: "\(id)/state/index.json")
-        tree.lock("\(id)/state")
+        tree.lock("\(id)/state", mode)
     }
 
     private func lockEntryFolder(_ id: String) throws {
@@ -329,7 +332,7 @@ struct RegistryTests {
     // spectra-scenario: archive-mail-tree-scope / An unreadable target in a run with a filter
     // spectra-scenario: archive-mail-tree-scope / The list with an unreadable target
     @Test(.enabled(if: permissionsBind), arguments: [
-        ("index file", "index-unreadable: index_file", "a.index_file"), ("index folder", "index-unreadable: index_file", "a.index_file"),
+        ("index file", "index-unreadable: index_file", "a.index_file"), ("index folder that can be entered", "index-unreadable: index_file", "a.index_file"), ("index folder", "index-unreadable: index_file", "a.index_file"),
         ("output folder", "folder-unreadable: output_dir", "a.output_dir"), ("folder above the output", "folder-unreadable: output_dir", "a.output_dir"),
         ("output folder that can be entered", "folder-unreadable: output_dir", "a.output_dir"),
         ("output folder that can be listed", "folder-unreadable: output_dir", "a.output_dir"),
@@ -342,6 +345,7 @@ struct RegistryTests {
         switch damage {
         case "index file": tree.lock("a/index.json")
         case "index folder": try lockIndexFolder("a")
+        case "index folder that can be entered": try lockIndexFolder("a", 0o300)
         case "output folder": tree.lock("a/output")
         case "output folder that can be entered": tree.lock("a/output", 0o300)
         case "output folder that can be listed": tree.lock("a/output", 0o600)
@@ -358,17 +362,17 @@ struct RegistryTests {
 
         try tree.write("candidates.json", [candidate("<one@example.invalid>", "a")])
         for arguments in [["snapshot", "--target", "leaf"], ["plan", "--target", "leaf", "--candidates", tree.path("candidates.json").string], ["validate"]]
-        where !["index file", "folder inside the output"].contains(damage) || arguments != ["validate"] {   // it looks at the registered paths
+        where damage != "folder inside the output" || arguments != ["validate"] {   // it looks at the registered paths
             let answer = try tree.command(arguments)
             #expect(answer.status == 2 && answer.output == .null)
-            #expect(answer.error.contains(damage == "index file" ? "a: index-unreadable" : field), "\(answer.error)")
+            #expect(answer.error.contains(field), "\(answer.error)")
         }
 
         let list = try tree.command("list")
         #expect(list.status == 0, "\(list.error)")
         let rows = list.output["targets"].array!
         #expect(rows.map { $0["id"] } == ["a", "b", "leaf", "other", "root"])
-        let hasError = !["index file", "folder inside the output"].contains(damage)
+        let hasError = damage != "folder inside the output"
         #expect(rows.filter { $0["errors"] != [] }.map { $0["id"] } == (hasError ? ["a"] : []))
         #expect(!hasError || rows[0]["errors"].array!.contains { $0.string.hasPrefix(field) })
     }
@@ -395,8 +399,10 @@ struct RegistryTests {
         let answer = try tree.command("snapshot", "--target", "leaf", "--skip-unreadable")
         #expect(answer.status == 2)
         #expect(answer.error.contains(damage.hasPrefix("root") ? "root" : "a.config_file"), "\(answer.error)")
-        if ["configuration missing", "configuration is a folder", "configuration is a pipe"].contains(damage) {
-            #expect(try tree.command("validate").error == "a.config_file: missing or wrong path type")
+        if damage.hasPrefix("configuration"), damage != "configuration not UTF-8" {
+            let problem = damage == "configuration locked" ? "cannot be read" : "missing or wrong path type"
+            #expect(try tree.command("validate").error == "a.config_file: \(problem)")
+            #expect(try tree.command("snapshot", "--target", "leaf").status == 2)
         }
     }
 
@@ -430,6 +436,12 @@ struct RegistryTests {
         }
         #expect(items[5]["destination_target_id"] == "leaf")
         #expect(plan["skipped_targets"] == [["target_id": "a", "reason": "index-path-outside: index_file"]])
+    }
+
+    @Test func `A key that no text can hold is no Message-ID`() throws {
+        try tree.write("a/index.json", #"{"version":"1.0","emails":{"<a\ud800@b>":{"file":"x.md"},"<c@d>":{"file":"y.md"}}}"#)
+        #expect(try tree.command("snapshot", "--target", "root", "--skip-unreadable").output["skipped_history"] == ["<c@d>": ["a"]])
+        #expect(try tree.plan(skipping: true, [candidate("<a\u{FFFD}@b>", "b")])["items"][0]["action"] == "capture")
     }
 
     // spectra-scenario: archive-mail-tree-scope / Mail that every finder excludes

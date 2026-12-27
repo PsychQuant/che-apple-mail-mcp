@@ -41,7 +41,7 @@ helper 是伺服器執行檔的兩個工具，一律經過 `mail-tool.sh` 呼叫
 | 代碼 | 意思 | 修法 |
 |---|---|---|
 | `index-missing` | index 檔不在 | 從備份還原。不可補一個空檔：已歸檔的信會再收一次 |
-| `index-unreadable` | index 檔或它的資料夾沒有讀取權限、不是一般檔案（例如資料夾），或連結打不開 | 修正權限或連結 |
+| `index-unreadable` | index 檔沒有讀取權限、它的資料夾不能列出或進入、不是一般檔案（例如資料夾），或連結打不開 | 修正權限或連結 |
 | `index-not-json` | 不是 UTF-8 的 JSON、有重複的鍵，或巢狀太深 | 改正語法，或從備份還原 |
 | `index-wrong-shape` | 沒有 `"version": "1.0"`，或 `emails` 不是對照表 | 從備份還原 |
 | `index-bad-entry` | 有紀錄的 Message-ID 或 `file` 不合格式、檔名過長，或含無法編碼的字元 | 找出 `emails` 裡鍵不是 `<…@…>`、`file` 不是非空字串、或檔名過長的紀錄，改正它 |

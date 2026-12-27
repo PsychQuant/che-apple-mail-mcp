@@ -114,7 +114,8 @@ extension Registry {
             if let problem = Path.folderProblem(folder) { throw unreadable(problem == .missing ? .folderMissing : .folderUnreadable, field) }
         }
         if case .missing = Path.look(target.indexFile) { throw unreadable(.indexMissing) }
-        guard Path.fileProblem(target.indexFile) == nil, let bytes = try? Path.read(target.indexFile) else { throw unreadable(.indexUnreadable) }
+        guard Path.fileProblem(target.indexFile) == nil, Path.folderProblem(target.indexFolder) == nil,
+              let bytes = try? Path.read(target.indexFile) else { throw unreadable(.indexUnreadable) }
         let index: JSON
         do {
             index = try JSONParser.parse(bytes)

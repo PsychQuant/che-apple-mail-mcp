@@ -47,7 +47,7 @@ public enum ArchiveCommands {
         run(arguments, registryUsage, [
             "list": [], "validate": [], "match": ["--workspace", "--output-dir"], "snapshot": ["--target"], "plan": ["--target", "--candidates"],
         ], flags: ["snapshot": ["--skip-unreadable"], "plan": ["--skip-unreadable"]]) { call in
-            if call.command == "match", case .missing = Path.look(call.registry) {
+            if call.command == "match", !Path.isTaken(call.registry) {
                 return .object(["registered": .bool(false), "reason": "registry_absent"])
             }
             let skips = call.flags.contains("--skip-unreadable")
