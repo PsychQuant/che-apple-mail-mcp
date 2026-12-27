@@ -12,7 +12,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "ReleaseTools"),
-        .executableTarget(name: "ReleaseTool", dependencies: ["ReleaseTools"]),
-        .testTarget(name: "ReleaseToolsTests", dependencies: ["ReleaseTools", "ReleaseTool"])
+        .target(name: "InstallCheck", dependencies: ["ReleaseTools"]),
+        .executableTarget(name: "ReleaseTool", dependencies: ["ReleaseTools", "InstallCheck"]),
+        .testTarget(name: "ReleaseToolsTests", dependencies: ["ReleaseTools", "InstallCheck", "ReleaseTool"])
     ]
 )

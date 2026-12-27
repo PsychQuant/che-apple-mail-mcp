@@ -84,8 +84,7 @@ struct PackagedVersionTests {
     private func read(_ script: String, manifest: String = #"{"version": "3.1.0"}"#, seconds: Double = 5) throws -> Result<String, PackagedVersion.Failure> {
         try withFolder { folder in
             let binary = folder.appendingPathComponent("Server")
-            try Data("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\n\(script)\n".utf8).write(to: binary)
-            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
+            try writeProgram("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\n\(script)\n", to: binary)
             let manifest = try JSON(parsing: manifest.utf8)
             return Result { () throws(PackagedVersion.Failure) in
                 try PackagedVersion.read(binary: binary, manifest: manifest, seconds: seconds)
