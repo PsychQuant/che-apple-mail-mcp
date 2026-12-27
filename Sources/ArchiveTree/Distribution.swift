@@ -33,7 +33,7 @@ struct Distribution {
                 throw ArchiveError("registry changed before capture")
             }
             let cleanup = try closeEarlierJobs(journals)
-            _ = try registry.currentSnapshot(for: plan)   // a stale plan is refused before anything is written
+            let before = try registry.currentSnapshot(for: plan)   // a stale plan is refused before anything is written
             let id = Text(uniqueName()), folder = Path.join(journals, id)
             var job = Job(id: id, root: root, phase: .preparing)
             try save(job, folder)
@@ -41,6 +41,11 @@ struct Distribution {
             preparation.copied = copied
             do {
                 let work = try preparation.run(plan: plan, manifest: manifest)
+                // Copying can take minutes. Nothing is in an archive yet, and the journal does not say "prepared".
+                let now = try Registry(file: registryFile, deferringUnreadable: mayDefer)
+                guard now.targets == registry.targets, try now.currentSnapshot(for: plan).skippedHistory == before.skippedHistory else {
+                    throw ArchiveError.stalePlan
+                }
                 job = preparation.job
                 job.work = work
                 job.work!.earlierCleanup = cleanup
@@ -52,15 +57,6 @@ struct Distribution {
             }
             try save(job, folder)
             try checkpoint(.prepared, id)
-            do {
-                // Copying can take minutes, and nothing is in an archive yet.
-                let registry = try Registry(file: registryFile, deferringUnreadable: mayDefer)
-                _ = try Preparation.actions(plan, registry.currentSnapshot(for: plan))
-            } catch {
-                job.work = nil
-                try abort(&job, folder)
-                throw error
-            }
             return try finish(job, registry, folder)
         }
     }

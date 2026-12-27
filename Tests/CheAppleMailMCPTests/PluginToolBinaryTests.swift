@@ -60,6 +60,12 @@ final class PluginToolBinaryTests: XCTestCase {
         try FileManager.default.moveItem(atPath: registry, toPath: own.appending(path: "archives.json").path)
         XCTAssertTrue(try run("--archive-registry", "match", "--workspace", home.path, "--output-dir", home.path).output.contains("target_unregistered"))
         XCTAssertEqual(try run("--archive-registry", "lists").status, 64)
+        let closed = Process()
+        (closed.executableURL, closed.arguments) = (URL(filePath: "/bin/sh"), ["-c", "\"$0\" --archive-registry list 2>&- >/dev/null", home.appending(path: "bin/CheAppleMailMCP").path])
+        closed.environment = ["HOME": home.path]
+        try closed.run()
+        closed.waitUntilExit()
+        XCTAssertEqual(closed.terminationStatus, 0, "nothing had to be written to the closed standard error")
         let resumed = try run("--archive-distribution", "resume", "--job-id", String(repeating: "0", count: 32))
         XCTAssertEqual(resumed.status, 2)
         XCTAssertTrue(resumed.output.isEmpty && resumed.error.contains("job missing or ambiguous"), resumed.error)

@@ -28,4 +28,6 @@ struct Text: Hashable, Comparable, ExpressibleByStringLiteral, CustomStringConve
 struct ArchiveError: Error, Equatable, CustomStringConvertible {
     let description: String
     init(_ description: String) { self.description = description }
+
+    static let stalePlan = ArchiveError("stale plan; re-plan before capture")
 }

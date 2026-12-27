@@ -187,6 +187,9 @@ struct RegistryTests {
         #expect(try match("root").error.hasPrefix("cannot read"))   // there is a registry, and it cannot be read
         let below = ArchiveCommands.registry(["--registry", tree.path("a/config.yaml/archives.json").string, "match", "--workspace", "/x", "--output-dir", "/x"])
         #expect(below.status == 2)
+        try tree.remove("archives.json")
+        mkfifo(tree.registryFile.string, 0o600)   // reading it would wait for a writer
+        #expect(try tree.command("list").error.hasPrefix("cannot read"))
     }
 
     @Test(.enabled(if: permissionsBind)) func `Two paths of one folder are the same folder`() throws {

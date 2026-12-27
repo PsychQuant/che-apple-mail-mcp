@@ -16,7 +16,7 @@ public enum ArchiveCommands {
         /// Writes both and ends the program.
         public func finish() -> Never {
             let disk = Disk()
-            for (number, bytes) in [(STDOUT_FILENO, standardOutput), (STDERR_FILENO, standardError)] {
+            for (number, bytes) in [(STDOUT_FILENO, standardOutput), (STDERR_FILENO, standardError)] where !bytes.isEmpty {
                 guard let output = try? Descriptor(dup(number), "") else { exit(74) }
                 do { try disk.write(bytes[...], to: output) } catch { exit(74) }
             }

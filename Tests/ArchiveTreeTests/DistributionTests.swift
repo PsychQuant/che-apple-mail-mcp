@@ -424,7 +424,7 @@ struct DistributionTests {
         ("intake_path", "", "contained relative paths"), ("destination_path", "/outside.csv", "outside registered roots"), ("file", "none.csv", "No such file"),
         ("file", "link.csv", "cannot open"), ("file", "pipe.csv", "expected regular file"), ("intake_path", "mail/mail.md", "conflict at the same destination"),
         ("intake_path", "mail", "already in the place"), ("destination_path", "config.yaml", "already in the place"), ("intake_path", "mail/MAIL.md/x", "folder and a file"),
-        ("destination_path", "config.yaml/x", "no folder"), ("destination_path", "linked/x", "no folder"), ("destination_path", "threads.json", "reserved"),
+        ("destination_path", "config.yaml/x", "no folder"), ("destination_path", "linked/x", "no folder"), ("destination_path", "threads.json", "reserved"), ("destination_path", "Threads.json/x", "reserved"),
     ] as [(Text, JSON, String)])
     func `A wrong attachment is refused`(field: Text, value: JSON, reason: String) throws {
         try tree.link("stage/link.csv", to: tree.path("child/config.yaml").string)
@@ -671,26 +671,34 @@ struct DistributionTests {
     }
 
     // spectra-scenario: archive-mail-tree-scope / Skipped target repaired while mail is copied
-    @Test(arguments: ["while mail is copied", "after the journal"], [
-        ("the target is repaired", "stale plan; re-plan before capture"), ("the damaged index lists the mail", "invalid or stale capture item"),
-        ("another output folder is registered", "stale plan; re-plan before capture"),
+    @Test(arguments: [
+        "the target is repaired", "the damaged index lists the mail", "the damaged index no longer lists a mail", "another output folder is registered",
+        "a registered link leads elsewhere",
     ])
-    func `What changes before the first file makes the plan stale`(when: String, change: (what: String, reason: String)) throws {
+    func `What changes while mail is copied makes the plan stale`(change: String) throws {
         var test = try skipping()
-        try tree.index("broken", ["<old@example.invalid>": ["file": "../old.md"]])   // left out, and it still parses
-        test.plan = try tree.plan(skipping: true, [candidate("<m@example.invalid>", "child")])
-        try tree.folder("child/new")
+        let bad: (Text, JSON) = ("<old@example.invalid>", ["file": "../old.md"]), held: (Text, JSON) = ("<held@example.invalid>", ["file": "held.md"])
+        try tree.index("broken", [bad.0: bad.1, held.0: held.1])   // left out, and it still parses
+        for folder in ["mail2", "mail3"] { try tree.folder("child/\(folder)") }
+        try tree.link("child/linked", to: "mail2")
+        try tree.set("child", "output_dir", path: "child/linked")
+        test.plan = try tree.plan(skipping: true, [candidate("<m@example.invalid>", "child"), candidate("<held@example.invalid>", "child")])
         let tree = tree
-        func apply() {
-            switch change.what {
+        var distribution = Distribution(registryFile: tree.registryFile), isPrepared = false
+        distribution.copied = {
+            switch change {
             case "the target is repaired": try? tree.index("broken", ["<m@example.invalid>": ["file": "m.md"]])
-            case "another output folder is registered": try? tree.set("child", "output_dir", path: "child/new")
-            default: try? tree.index("broken", ["<old@example.invalid>": ["file": "../old.md"], "<m@example.invalid>": ["file": "m.md"]])
+            case "the damaged index lists the mail": try? tree.index("broken", [bad.0: bad.1, held.0: held.1, "<m@example.invalid>": ["file": "m.md"]])
+            case "the damaged index no longer lists a mail": try? tree.index("broken", [bad.0: bad.1])
+            case "another output folder is registered": try? tree.set("child", "output_dir", path: "child/mail3")
+            default:
+                try? tree.remove("child/linked")
+                try? tree.link("child/linked", to: "mail3")
             }
         }
-        var distribution = Distribution(registryFile: tree.registryFile)
-        if when == "while mail is copied" { distribution.copied = apply } else { distribution.checkpoint = { phase, _ in if phase == .prepared { apply() } } }
-        #expect(throws: ArchiveError(change.reason)) { try distribution.execute(plan: test.plan, manifest: test.manifest) }
+        distribution.checkpoint = { _, _ in isPrepared = true }
+        #expect(throws: ArchiveError("stale plan; re-plan before capture")) { try distribution.execute(plan: test.plan, manifest: test.manifest) }
+        #expect(!isPrepared)   // a stop at any time leaves a job that can be cleaned up
         try test.expectNothingWritten()
         let job = try #require(jobs().first)
         #expect(files(job) == ["state.json"])

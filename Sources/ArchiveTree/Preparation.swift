@@ -84,7 +84,7 @@ struct Preparation {
     }
 
     /// Where the plan sends each new message, checked against what the indexes say now.
-    static func actions(_ plan: JSON.Object, _ current: Snapshot) throws -> ([Text: Text], withheld: Set<Text>) {
+    private static func actions(_ plan: JSON.Object, _ current: Snapshot) throws -> ([Text: Text], withheld: Set<Text>) {
         guard let items = plan["items"]?.array else { throw ArchiveError("plan items must be an array") }
         let skipped = Set((current.skipped ?? []).map(\.target)), targets = Set(current.targets)
         var destinations: [Text: Text] = [:], withheld: Set<Text> = []
@@ -209,7 +209,8 @@ struct Preparation {
             (one.key.string.utf8.count, one.isSkipped ? 0 : 1) < (other.key.string.utf8.count, other.isSkipped ? 0 : 1)
         }
         guard !skippedFiles.contains(key), around?.isSkipped != true else { throw ArchiveError("bundle file would be written into a skipped target") }
-        guard !reserved.contains(key) else { throw ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index") }
+        let above = sequence(first: Path.parent(key)) { $0 == "/" ? nil : Path.parent($0) }
+        guard !reserved.contains(key), !above.contains(where: reserved.contains) else { throw ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index") }
         if let position = positions[key] {
             let other = files[position]
             guard other.sha256 == digest, Path.join(try registry.target(other.target).folder(other.anchor), other.path) == absolute else { throw ArchiveError("two bundle files conflict at the same destination") }
@@ -217,7 +218,6 @@ struct Preparation {
             if isIntake { files[position].phase = .intakeFiles }
             return
         }
-        let above = sequence(first: Path.parent(key)) { $0 == "/" ? nil : Path.parent($0) }
         guard !parents.contains(key), !above.contains(where: { positions[$0] != nil }) else {
             throw ArchiveError("one bundle path is both a folder and a file")
         }
@@ -278,7 +278,7 @@ extension Registry {
         }
         let current = try snapshot(of: root, skippingUnreadable: skipped != nil)
         guard plan["registry_sha256"] == .string(digest), plan["index_sha256"] == current.json.object!["index_sha256"],
-              skipped == current.skipped.map({ Set($0.map(\.target)) }) else { throw ArchiveError("stale plan; re-plan before capture") }
+              skipped == current.skipped.map({ Set($0.map(\.target)) }) else { throw ArchiveError.stalePlan }
         return current
     }
 }

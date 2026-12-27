@@ -111,6 +111,7 @@ enum Path {
     }
 
     static func read(_ path: Text) throws -> [UInt8] {
+        guard fileProblem(path) == nil else { throw ArchiveError("cannot read \(path.string.debugDescription)") }
         do {
             return Array(try Data(contentsOf: URL(filePath: path.string)))
         } catch {
