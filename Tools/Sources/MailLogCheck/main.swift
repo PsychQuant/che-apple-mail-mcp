@@ -83,11 +83,11 @@ struct Paged {
         arguments["since"] = since
         if offset > 0 { arguments["offset"] = offset }
         let answer = try events(arguments), page = answer.json
-        paged.events += page["results"].array
+        paged.events += try page.list("results")
         paged.capped += page["stopped_by"].string == "size_cap" ? 1 : 0
         paged.largest = max(paged.largest, answer.text.utf8.count)
-        guard page["truncated"].bool == true else { paged.isComplete = true; break }
-        let next = (page["next_start"].string ?? "", page["next_offset"].int ?? 0)
+        guard try page.flag("truncated") else { paged.isComplete = true; break }
+        let next = (try page.text("next_start"), try page.number("next_offset"))
         if next == (since, offset) { break }   // it stands still
         (since, offset) = next
     }
@@ -99,11 +99,16 @@ func isReceipt(_ event: JSON) -> Bool { event["kind"].string == "known" && event
 /// A known event and a withheld template do not repeat the template of the log.
 func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
     event["time"].string == raw.time && (event["kind"].string == "known"
-        || event["event"].string == "<template withheld>" || event["event"].string == raw.formatString)
+        || event["event"].string == "<template withheld>" || event["event"].string.map { sameBytes($0, raw.formatString ?? "") } ?? false)
+}
+
+/// The same event. Not the alias of its account: aliases are given out anew in every answer.
+func isSame(_ event: JSON, _ other: JSON) -> Bool {
+    ["time", "event", "args", "activity"].allSatisfy { event[$0] != .null && event[$0] == other[$0] }
 }
 
 @MainActor func checkTheTool() throws {
-    let tools = try server.request("tools/list")["tools"].array
+    let tools = try server.request("tools/list").list("tools")
     let tool = tools.first { $0["name"].string == "get_mail_log_events" }
     check("tools/list contains get_mail_log_events", tool != nil, "\(tools.count) tools")
     let length = tool?["description"].string?.unicodeScalars.count ?? 0
@@ -113,23 +118,24 @@ func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
 
 @MainActor func checkTheDefaultCall() throws {
     let start = ContinuousClock.now
-    let answer = try server.call([:]), results = answer.json["results"].array, size = answer.text.utf8.count
+    let answer = try server.call([:]), results = try answer.json.list("results"), size = answer.text.utf8.count
     let seconds = String(format: "%.1f s", (ContinuousClock.now - start) / .seconds(1))
     check("default call: status ok or empty, within the 64 KiB cap",
           !answer.isError && ["ok", "no_events_in_window"].contains(answer.json["status"].string) && size <= 65_536,
           "returned=\(answer.json["returned"].int ?? -1) stopped_by=\(answer.json["stopped_by"].string ?? "null") \(seconds) bytes=\(size)")
-    check("brief: no email / UUID / Message-ID shape anywhere in the bytes sent", !MailLogRules.holdsIdentifier(answer.text))
+    let isClean = !MailLogRules.holdsIdentifier(answer.text)
+    check("brief: no email / UUID / Message-ID shape anywhere in the bytes sent", isClean)
     check("brief: every event has exactly the documented 8 fields", results.allSatisfy {
         $0.keys == ["time", "subsystem", "category", "event", "kind", "args", "activity", "account"]
     })
     check("brief: accounts are aliases", results.allSatisfy {
         $0["account"] == .null || $0["account"].string?.wholeMatch(of: /[A-Z]{1,3}/) != nil
     })
-    check("brief: args hold only integers or null", results.allSatisfy { $0["args"].array.allSatisfy { $0 == .null || $0.int != nil } })
-    print("     kinds: \(counts(results.compactMap { $0["kind"].string })) | categories: \(counts(results.compactMap { $0["category"].string }))")
+    check("brief: args hold only integers or null", try results.allSatisfy { try $0.list("args").allSatisfy { $0 == .null || $0.int != nil } })
+    if isClean { print("     kinds: \(counts(results.compactMap { $0["kind"].string })) | categories: \(counts(results.compactMap { $0["category"].string }))") }
     let since = answer.json["window"]["start"].string ?? ""
     check("window and coverage reported with offsets",
-          since.contains(/(?:[+-][0-9]{2}:[0-9]{2}|Z)$/) && answer.json["coverage"]["source"].string == "log show --style ndjson", since)
+          since.contains(/(?:[+-][0-9]{2}:[0-9]{2}|Z)$/) && answer.json["coverage"]["source"].string == "log show --style ndjson", isClean ? since : "")
 }
 
 @MainActor func checkTheBusiestMoment(_ perMillisecond: [String: Int]) throws {
@@ -146,21 +152,21 @@ func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
     let reference = try pageThrough(slice, ["limit": 1_000], most: 2_000)
     check("paging reference (limit 1000) equals raw log show: times, templates, activity ids, order",
           reference.isComplete && reference.events.count == raw.count && zip(reference.events, raw).allSatisfy {
-              agrees($0, $1) && $0["activity"].int == Int($1.activityIdentifier ?? 0)
+              agrees($0, $1) && $0["activity"] == .number("\($1.activityIdentifier ?? 0)")
           }, "pages=\(reference.pages) events=\(reference.events.count)/\(raw.count) (raw log show)")
     // Every page runs `log show` for seconds, so one event a page is asked only for the busiest millisecond and the 10
     // around it on each side; the larger pages go through the whole slice.
-    let near = Window(oneMillisecond(burst.addingTimeInterval(-0.010)).since, oneMillisecond(burst.addingTimeInterval(0.010)).since)
+    let near = Window(oneMillisecond(burst.addingTimeInterval(-0.010)).since, min(oneMillisecond(burst.addingTimeInterval(0.010)).since, slice.until))
     for (limit, window) in [(1, near), (3, slice), (15, slice)] {
         let paged = try pageThrough(window, ["limit": limit], most: 2_000)
         let expected = reference.events.filter { window.since <= $0["time"].string ?? "" && $0["time"].string ?? "" <= window.until }
         check("paging limit=\(limit) through the burst: terminates, every event exactly once, identical to the reference (args included)",
-              paged.isComplete && paged.events == expected && expected.count >= count, "pages=\(paged.pages) events=\(paged.events.count)/\(expected.count)")
+              paged.isComplete && paged.events.count == expected.count && zip(paged.events, expected).allSatisfy(isSame) && expected.count >= count, "pages=\(paged.pages) events=\(paged.events.count)/\(expected.count)")
     }
 
     let (minutes, rawMinutes) = try Window.around(burst, 240)
-    let brief = try events(minutes.arguments.merging(["limit": 1_000]) { $1 }).json, shown = brief["results"].array
-    let isTruncated = brief["truncated"].bool == true
+    let brief = try events(minutes.arguments.merging(["limit": 1_000]) { $1 }).json, shown = try brief.list("results")
+    let isTruncated = try brief.flag("truncated")
     check("equivalence: brief events equal raw log show: ms timestamps, templates, order",
           !shown.isEmpty && zip(shown, rawMinutes).allSatisfy(agrees) && (isTruncated ? shown.count <= rawMinutes.count : shown.count == rawMinutes.count),
           "raw=\(rawMinutes.count) tool=\(shown.count) truncated=\(isTruncated)")
@@ -168,13 +174,13 @@ func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
     let (detailed, rawDetailed) = try Window.around(burst, 120)
     let paged = try pageThrough(detailed, ["detail": "detailed", "limit": 1_000], most: 1_000)
     let long = rawDetailed.filter { ($0.eventMessage ?? "").utf8.count > MailLogRules.longestMessage }.count
-    let isSame = paged.events.count == rawDetailed.count && zip(paged.events, rawDetailed).allSatisfy { event, raw in
+    let areShown = paged.events.count == rawDetailed.count && zip(paged.events, rawDetailed).allSatisfy { event, raw in
         let message = raw.eventMessage ?? ""
         return event["time"].string == raw.time && event["message"].string.map { sameBytes($0, MailLogRules.shown(message)) } ?? false
-            && (event["message_truncated"].bool ?? false) == (message.utf8.count > MailLogRules.longestMessage)
+            && (event["message_truncated"] == .bool(true)) == (message.utf8.count > MailLogRules.longestMessage)
     }
     check("size_cap paging in detailed mode: every event exactly once, messages follow the cut rule, no stall, every page within the cap",
-          paged.isComplete && isSame && paged.largest <= 65_536,
+          paged.isComplete && areShown && paged.largest <= 65_536,
           "raw=\(rawDetailed.count) paged=\(paged.events.count) pages=\(paged.pages) size_cap_pages=\(paged.capped) long_messages=\(long) max_bytes=\(paged.largest)")
 
     // `log show` itself returns nothing for --start T --end T.
@@ -205,7 +211,7 @@ func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
     for (stamp, lines) in Dictionary(grouping: lines, by: \.millisecond) {
         guard let moment = Log.millisecond.date(from: stamp) else { throw Stopped(description: "not a time: \(stamp)") }
         let answer = try events(oneMillisecond(moment).arguments.merging(["limit": 1_000]) { $1 }).json
-        wrong += answer["results"].array.filter(isReceipt).count == lines.filter(\.isReceipt).count ? 0 : 1
+        wrong += try answer.list("results").filter(isReceipt).count == lines.filter(\.isReceipt).count ? 0 : 1
     }
     let receipts = lines.filter(\.isReceipt).count
     check("receipt census: per millisecond, the tool reports exactly the receipt-shaped lines as receipts (no miss, no false receipt)",
@@ -214,13 +220,13 @@ func agrees(_ event: JSON, _ raw: LogEvent) -> Bool {
 
 @MainActor func checkDetailedAndRefusals() throws {
     let answer = try server.call(["detail": "detailed", "limit": 5, "redact_identifiers": true, "categories": ["IMAPSyncActivity"]]).json
-    let results = answer["results"].array
+    let results = try answer.list("results")
     check("detailed: flagged sensitive with the do-not-paste notice",
           answer["contains_sensitive"].bool == true && answer["notice"].string?.contains("public issues") == true)
     check("detailed+redact: raw message present, redaction declared best-effort",
           results.allSatisfy { $0.keys.isSuperset(of: ["message", "process"]) } && answer["redaction"]["note"].string?.contains("best-effort") == true)
     check("detailed+redact: no email-shaped string survives in the messages",
-          !MailLogRules.holdsEmail(results.compactMap { $0["message"].string }.joined(separator: " ")))
+          !MailLogRules.holdsEmail(try results.map { try $0.text("message") }.joined(separator: " ")))
     let naive = try server.call(["since": "2026-10-02 12:40:00"])
     check("naive timestamp refused naming the format", naive.isError && naive.text.contains("ISO 8601") && naive.text.contains("offset"))
     let brief = try server.call(["contains": "x"])

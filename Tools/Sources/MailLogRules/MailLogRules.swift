@@ -20,8 +20,10 @@ public enum MailLogRules {
         let scalars = Array(text.unicodeScalars), groups = [8, 4, 4, 4, 12]
         func isWord(_ index: Int) -> Bool {
             guard scalars.indices.contains(index) else { return false }
-            let properties = scalars[index].properties
-            return scalars[index] == "_" || properties.isAlphabetic || properties.numericType != nil
+            switch scalars[index].properties.generalCategory {
+            case .uppercaseLetter, .lowercaseLetter, .titlecaseLetter, .modifierLetter, .otherLetter: return true
+            default: return scalars[index] == "_" || scalars[index].properties.numericType != nil
+            }
         }
         return scalars.indices.contains { start in
             guard !isWord(start - 1) else { return false }
@@ -84,7 +86,7 @@ public enum MailLogRules {
             start = close.upperBound
         }
         let rest = String(decoding: text[(start + read.count)...], as: UTF8.self)
-        let receipt = /(?=[0-9.]{1,16} )[0-9]+(?:\.[0-9]+)* OK \[APPENDUID \(\s*[0-9]+\s*(?:,\s*[0-9]+\s*)+\)\]\s*/
+        let receipt = /(?=[0-9.]{1,16} )[0-9]+(?:\.[0-9]+)* OK \[APPENDUID \([\s\x1C-\x1F]*[0-9]+[\s\x1C-\x1F]*(?:,[\s\x1C-\x1F]*[0-9]+[\s\x1C-\x1F]*)+\)\][\s\x1C-\x1F]*/
         return rest.wholeMatch(of: receipt.matchingSemantics(.unicodeScalar)) != nil
     }
 }

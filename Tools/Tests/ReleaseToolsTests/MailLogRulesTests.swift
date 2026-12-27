@@ -16,7 +16,7 @@ struct MailLogRulesTests {
 
     @Test(arguments: [
         ("from user@example.test now", true), ("<abc@def>", true), ("id 0F8FAD5B-D9CB-469F-A165-70867728950E.", true),
-        ("x0F8FAD5B-D9CB-469F-A165-70867728950E", false), ("<%{public}@@%{public}@>", false), ("%@@%@.com", false),
+        ("x0F8FAD5B-D9CB-469F-A165-70867728950E", false), ("\u{345}0F8FAD5B-D9CB-469F-A165-70867728950E", true), ("<%{public}@@%{public}@>", false), ("%@@%@.com", false),
         ("%{mailbox}@: %lld of %.2f%%", false), ("a @ b", false), ("user@host", false), ("", false)
     ])
     func `Shapes of identifiers`(_ text: String, _ expected: Bool) {
@@ -38,7 +38,7 @@ struct MailLogRulesTests {
     }
 
     @Test(arguments: [
-        ("Read: 12.34 OK [APPENDUID (1,2)]", true), ("Read: 5 OK [APPENDUID ( 1 , 2, 3 )]\r\n", true),
+        ("Read: 12.34 OK [APPENDUID (1,2)]", true), ("Read: 5 OK [APPENDUID ( 1 , 2, 3 )]\r\n", true), ("Read: 1 OK [APPENDUID (1,\u{1C}2)]", true),
         ("[imap.example.test] <0x1:[Mailbox name=a]> Read: 1.2 OK [APPENDUID (1,2)]", true),
         ("Read: 1.2 OK [APPENDUID (1,2)] done", false), ("Read: * OK [APPENDUID (1,2)]", false), ("Read: 1..2 OK [APPENDUID (1,2)]", false),
         ("Read: 12345678901234567 OK [APPENDUID (1,2)]", false), ("Read: 1 OK [APPENDUID (1)]", false),

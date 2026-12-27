@@ -8,8 +8,19 @@ extension JSON {
     var string: String? { if case .string(let value) = self { value } else { nil } }
     var int: Int? { if case .number(let value) = self { Int(value) } else { nil } }
     var bool: Bool? { if case .bool(let value) = self { value } else { nil } }
-    var array: [JSON] { if case .array(let values) = self { values } else { [] } }
     var keys: Set<String> { if case .object(let members) = self { Set(members.map(\.key)) } else { [] } }
+
+    // A field that must be there. Without it, or with another type, the check stops: an empty list or a false in its
+    // place would let a broken answer pass.
+    func list(_ key: String) throws -> [JSON] { try need(key) { if case .array(let values) = $0 { values } else { nil } } }
+    func text(_ key: String) throws -> String { try need(key, \.string) }
+    func number(_ key: String) throws -> Int { try need(key, \.int) }
+    func flag(_ key: String) throws -> Bool { try need(key, \.bool) }
+
+    private func need<Value>(_ key: String, _ read: (JSON) -> Value?) throws -> Value {
+        guard let value = read(self[key]) else { throw Stopped(description: "the answer has no proper field \"\(key)\"") }
+        return value
+    }
 }
 
 /// A server binary that is driven over MCP on its standard input and output.
@@ -30,9 +41,14 @@ final class Server {
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
         try process.run()
-        _ = try request("initialize", ["protocolVersion": "2024-11-05", "capabilities": [String: Any](),
-                                       "clientInfo": ["name": "mail-log-check", "version": "1"]])
-        try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+        do {
+            _ = try request("initialize", ["protocolVersion": "2024-11-05", "capabilities": [String: Any](),
+                                           "clientInfo": ["name": "mail-log-check", "version": "1"]])
+            try send(["jsonrpc": "2.0", "method": "notifications/initialized"])
+        } catch {
+            stop()
+            throw error
+        }
     }
 
     /// The server ends with its input. It is killed when it does not.
@@ -64,7 +80,7 @@ final class Server {
 
     func call(_ arguments: [String: Any]) throws -> Answer {
         let result = try request("tools/call", ["name": "get_mail_log_events", "arguments": arguments])
-        let text = result["content"].array.compactMap { $0["text"].string }.joined()
-        return Answer(isError: result["isError"].bool ?? false, text: text, json: (try? JSON(parsing: text.utf8)) ?? .null)
+        let text = try result.list("content").compactMap { $0["text"].string }.joined()
+        return Answer(isError: try result.keys.contains("isError") && result.flag("isError"), text: text, json: (try? JSON(parsing: text.utf8)) ?? .null)
     }
 }
