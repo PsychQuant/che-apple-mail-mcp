@@ -16,7 +16,7 @@ test-plugin:
 
 # Read-only remote membership check; separate from offline test execution (#386).
 check-install:
-	python3 scripts/check-install-instructions.py
+	swift run --package-path Tools ReleaseTool check-install
 
 clean:
 	swift package clean

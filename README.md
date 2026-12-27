@@ -97,7 +97,7 @@ skipped. Unrelated entry metadata is ignored; an unreadable entry name prevents
 a definite absence claim when the requested target was not otherwise found.
 This checks remote marketplace membership; it does not execute or verify
 the Claude loader, download the plugin, or install anything. Offline regression
-fixtures run with `make test-plugin`. The resolver accepts fenced shell commands
+fixtures run with `swift test --package-path Tools`. The resolver accepts fenced shell commands
 using `owner/repo` or GitHub HTTPS repository sources and `plugin@marketplace`
 install targets; recognized installation-looking commands in unsupported forms
 (including wrappers or global options) fail explicitly, as do such commands in

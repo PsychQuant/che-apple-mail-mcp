@@ -1,7 +1,8 @@
 import Foundation
+import InstallCheck
 import ReleaseTools
 
-// The release checks that scripts/release.sh and scripts/package-mcpb.sh call (#900). From the repository root:
+// The checks that scripts/release.sh, scripts/package-mcpb.sh, the Makefile and GitHub Actions call (#900). From the repository root:
 //   swift run --package-path Tools ReleaseTool <command>
 let usage = """
     check-tag vX.Y.Z                      exit 0 when it is a tag the server's own version parser can read
@@ -11,6 +12,10 @@ let usage = """
     check-manifest VERSION [PATH]         exit 0 when mcpb/manifest.json names VERSION
     check-server-json VERSION [PATH]      exit 0 when every version in server.json is VERSION
     packaged-version BINARY MANIFEST      print the version both state, and write it next to BINARY
+    check-install [--readme PATH] [--checkout-repo OWNER/REPO [--checkout-manifest PATH]]
+                                          exit 0 when every plugin that the README installs is in the marketplace it
+                                          names; OWNER/REPO is read from this checkout, every other one from GitHub.
+                                          Exit 2 also when that could not be found out
     Exit 1: the check failed. Exit 2: wrong use, or a file that cannot be read.
     """
 
@@ -36,6 +41,40 @@ func changelog(at path: String?) -> (path: String, log: Changelog) {
     let path = path ?? "CHANGELOG.md"
     guard let log = Changelog(contents(of: path)) else { fail("could not read \(path): not UTF-8", code: 2) }
     return (path, log)
+}
+
+/// Never runs a command of the README, and says so.
+func checkInstall(_ options: [String]) -> Never {
+    var given: [String: String] = [:]
+    for index in stride(from: 0, to: options.count, by: 2) {
+        guard ["--readme", "--checkout-repo", "--checkout-manifest"].contains(options[index]), index + 1 < options.count,
+              given.updateValue(options[index + 1], forKey: options[index]) == nil else { fail(usage, code: 2) }
+    }
+    do {
+        guard given["--checkout-manifest"] == nil || given["--checkout-repo"] != nil else {
+            throw Refusal.invalid("--checkout-manifest requires --checkout-repo")
+        }
+        let checkout = try given["--checkout-repo"].map { try InstallCheck.repository($0) }
+        let document = try InstallCheck.document(at: given["--readme"] ?? "README.md", "README")
+        guard let readme = String(validating: document, as: UTF8.self) else { throw Refusal.uncertain("README is not UTF-8") }
+        let download = Download()
+        let resolved = try InstallCheck.resolve(readme: readme) { repository throws(Refusal) in
+            guard repository.lowercased() == checkout?.lowercased() else { return try download.manifest(of: repository) }
+            return try InstallCheck.document(at: given["--checkout-manifest"] ?? ".claude-plugin/marketplace.json",
+                                             "checkout marketplace manifest")
+        }
+        for line in resolved { print("MEMBERSHIP_RESOLVED: \(line)") }
+        print(checkout.map { "Scope: checkout membership for \($0); remote membership for other repositories." }
+              ?? "Scope: remote marketplace membership only.")
+        print("Claude loader/install not executed or verified.")
+        exit(0)
+    } catch Refusal.invalid(let reason) {
+        fail("INSTALL_RESOLUTION_INVALID: \(reason)")
+    } catch Refusal.uncertain(let reason) {
+        fail("INSTALL_RESOLUTION_UNCERTAIN: \(reason)", code: 2)
+    } catch {
+        fail("INSTALL_RESOLUTION_UNCERTAIN: \(error)", code: 2)
+    }
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -71,6 +110,8 @@ case ("packaged-version", 3):
     } catch {
         fail("error: \(error)")
     }
+case ("check-install", _):
+    checkInstall(Array(arguments.dropFirst()))
 default:
     fail(usage, code: 2)
 }
