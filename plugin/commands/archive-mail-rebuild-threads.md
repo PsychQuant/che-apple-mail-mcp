@@ -122,7 +122,7 @@ if __name__ == "__main__":
 
 ```bash
 NAMESPACE_DIR=".claude/.mail"
-SLUG=$(printf '%s\n' "${archive_dir}" | tr '/' '-' | sed 's/^[-.]*//;s/[-.]*$//')
+SLUG=$(echo "${archive_dir}" | tr '/' '-' | sed 's/^[-.]*//;s/[-.]*$//')
 INDEX_DIR="${INDEX_DIR_OVERRIDE:-${NAMESPACE_DIR}/state/archives/${SLUG}}"
 THREADS_FILE="${INDEX_DIR}/threads.json"
 

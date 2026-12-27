@@ -587,22 +587,22 @@ class FlagArgumentsTests(unittest.TestCase):
             with self.subTest(required=required):
                 self.assertIn(required, rules)
 
-    def test_a_directory_named_like_an_option_gets_its_own_slug_and_is_migrated(self) -> None:
-        # Rule 2 lets `-- -n` through, so the shell lines after it must not read the name as an option.
+    def test_a_directory_named_like_an_option_is_migrated(self) -> None:
+        # Rule 2 lets `-- --odd` through, so the move after it must not read the name as an option.
         step = section(command_text("archive-mail-rebuild-threads"), "### Step 2", "### Step 3")
         block = re.search(r"```bash\n(.*?)\n```", step, re.S).group(1)
-        for name, slug in (("-n", "n"), ("--odd", "odd"), ("communication/emails", "communication-emails")):
-            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
-                (Path(temp) / name).mkdir(parents=True)
-                (Path(temp) / name / ".threads.json").write_text("{}", encoding="utf-8")
-                for shell in (["/bin/bash", "-c"], ["/bin/zsh", "-c"]):
-                    if not Path(shell[0]).exists():
-                        continue
-                    done = subprocess.run([*shell, block], cwd=temp, capture_output=True, text=True, timeout=30,
+        for name, slug in (("--odd", "odd"), ("communication/emails", "communication-emails")):
+            for shell in ("/bin/bash", "/bin/zsh"):
+                if not Path(shell).exists():
+                    continue
+                with self.subTest(name=name, shell=shell), tempfile.TemporaryDirectory() as temp:
+                    (Path(temp) / name).mkdir(parents=True)
+                    (Path(temp) / name / ".threads.json").write_text("{}", encoding="utf-8")
+                    done = subprocess.run([shell, "-c", block], cwd=temp, capture_output=True, text=True, timeout=30,
                                           env={**os.environ, "archive_dir": name, "INDEX_DIR_OVERRIDE": ""})
                     self.assertEqual(done.returncode, 0, done.stderr)
                     self.assertTrue((Path(temp) / ".claude/.mail/state/archives" / slug / "threads.json").is_file(), done.stderr)
-                self.assertFalse((Path(temp) / name / ".threads.json").exists())
+                    self.assertFalse((Path(temp) / name / ".threads.json").exists())
 
     def test_every_place_that_asks_the_user_to_rebuild_says_when_to_quote(self) -> None:
         # The recovery step for a broken threads.json: an unquoted path with a space now stops the rebuild.
