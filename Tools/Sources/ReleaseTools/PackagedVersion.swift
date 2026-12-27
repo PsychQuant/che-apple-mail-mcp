@@ -9,8 +9,8 @@ public enum PackagedVersion {
     }
 
     /// The version that both the binary and the manifest state.
-    public static func read(binary: URL, manifest: Data?, seconds: Double = 5) throws(Failure) -> String {
-        guard let manifest, let json = try? JSON(parsing: manifest), json.values("version").count == 1 else {
+    public static func read(binary: URL, manifest: Data, seconds: Double = 5) throws(Failure) -> String {
+        guard let json = try? JSON(parsing: manifest), json.values("version").count == 1 else {
             throw Failure(description: "cannot read packaged manifest version")
         }
         guard case .string(let stated) = json.values("version")[0], ReleaseVersion.isCanonical(stated) else {
@@ -50,7 +50,8 @@ public enum PackagedVersion {
         }
         let answer = Start(of: output.fileHandleForReading, ended), complaint = Start(of: errors.fileHandleForReading, ended)
         guard ended.wait(timeout: .now() + seconds) == .success else {
-            kill(process.processIdentifier, SIGKILL)
+            // It may have ended, and only a process it left behind holds the pipe: then its number can be another's.
+            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             throw Failure(description: "packaged binary --version timed out after \(Int(seconds)) seconds")
         }
         guard process.terminationReason == .exit, process.terminationStatus == 0 else {
@@ -66,14 +67,14 @@ public enum PackagedVersion {
         var bytes: [UInt8] { kept.withLock { $0 } }
 
         init(of pipe: FileHandle, _ ended: DispatchGroup) {
-            let descriptor = pipe.fileDescriptor
             ended.enter()
-            // A thread of its own: a pipe that stays open would block a shared one.
+            // A thread of its own: a pipe that stays open would block a shared one. It holds the handle, so that the
+            // descriptor is not closed and given to another pipe under it.
             Thread.detachNewThread { [self] in
                 defer { ended.leave() }
                 var buffer = [UInt8](repeating: 0, count: 65_536)
                 while true {
-                    let count = readDescriptor(descriptor, &buffer, buffer.count)
+                    let count = readDescriptor(pipe.fileDescriptor, &buffer, buffer.count)
                     if count < 0 && errno == EINTR { continue }
                     guard count > 0 else { return }
                     kept.withLock { $0.append(contentsOf: buffer[..<min(count, 1_000 - $0.count)]) }

@@ -18,7 +18,7 @@ struct Run {
     let errors: String
 }
 
-/// Runs a program to its end. The output goes to files, so that a full pipe cannot stop it.
+/// Runs a program to its end, or for a minute. The output goes to files, so that a full pipe cannot stop it.
 func run(_ program: URL, _ arguments: [String], in folder: URL, environment: [String: String] = [:]) throws -> Run {
     let output = folder.appendingPathComponent(UUID().uuidString), errors = folder.appendingPathComponent(UUID().uuidString)
     for file in [output, errors] { try Data().write(to: file) }
@@ -32,7 +32,10 @@ func run(_ program: URL, _ arguments: [String], in folder: URL, environment: [St
     process.standardOutput = try FileHandle(forWritingTo: output)
     process.standardError = try FileHandle(forWritingTo: errors)
     try process.run()
+    let limit = DispatchWorkItem { process.terminate() }
+    DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
     process.waitUntilExit()
+    limit.cancel()
     return Run(status: process.terminationStatus, output: String(decoding: try Data(contentsOf: output), as: UTF8.self),
                errors: String(decoding: try Data(contentsOf: errors), as: UTF8.self))
 }

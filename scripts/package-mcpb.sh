@@ -79,6 +79,8 @@ if [[ -z "${RELEASE_TOOL:-}" ]]; then
     RELEASE_TOOL="$(swift build --package-path Tools --show-bin-path)/ReleaseTool"
 fi
 VERSION=$("$RELEASE_TOOL" packaged-version "$PACKAGE_BINARY" "$STAGE/manifest.json")
+[[ -n "$VERSION" && "$(cat "$STAGE/server/.CheAppleMailMCP.version")" == "$VERSION" ]] || {
+    echo "error: $RELEASE_TOOL did not state a version" >&2; exit 1; }
 
 # ---- Package ----------------------------------------------------------------
 OUTPUT="${2:-mcpb/che-apple-mail-mcp-${VERSION}.mcpb}"

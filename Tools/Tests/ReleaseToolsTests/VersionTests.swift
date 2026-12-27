@@ -57,7 +57,7 @@ struct VersionChecksTests {
 
     @Test(arguments: [address("9.8.7", "Server"), address("9.8.7", "server-9.8.7.mcpb"), address("9.8.7", "伺服器"),
                       address("9.8.7", "Server#說明 v9.8.6"), address("9.8.7", "Server?label=測試"),
-                      "https://[2001:db8::1]/o/r/releases/download/v9.8.7/Server"])
+                      "https://example.org:8443/o/r/releases/download/v9.8.7/Server"])
     func `An entry that agrees passes`(_ address: String) throws {
         #expect(try Self.problems(Self.entry(address: address)) == [])
     }
@@ -91,6 +91,7 @@ struct VersionChecksTests {
     @Test(arguments: [
         "https://example.org/Server", "https://example.org/o/r/releases/latest/download/Server#/releases/download/v9.8.7/Server",
         "https://example.org/Server?from=/releases/download/v9.8.7/Server", "https://[broken/o/r/releases/download/v9.8.7/x",
+        "https://[broken]/o/r/releases/download/v9.8.7/x", "https://example.org\u{FF0F}x/o/r/releases/download/v9.8.7/x",
         address("9.8.7", "../v9.8.6/Server"), address("9.8.7", ""), address("9.8.7", "a b"), address("9.8.7\\n", "Server"), "http://example.org/o/r/releases/download/v9.8.7/Server",
         "https:///o/r/releases/download/v9.8.7/Server", "/o/r/releases/download/v9.8.7/Server"
     ])

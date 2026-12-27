@@ -51,6 +51,10 @@ final class PluginTestRunnerTests: XCTestCase {
         process.standardError = output
         process.standardInput = FileHandle.nullDevice
         try process.run()
+        // A minute is far more than any of these runs needs: a run that hangs fails instead of holding the suite.
+        let limit = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
+        defer { limit.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))

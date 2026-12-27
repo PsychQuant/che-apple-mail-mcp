@@ -19,14 +19,16 @@ struct ReleaseToolTests {
             #expect(manifest.status == 0, "\(manifest.errors)")
             let entry = try tool("check-server-json", version, "\(root)/server.json")
             #expect(entry.status == 0, "\(entry.errors)")
-            #expect(try tool("check-server-json", "0.0.0", "\(root)/server.json").status == 1)
+            let other = try tool("check-server-json", "0.0.0", "\(root)/server.json")
+            #expect(other.status == 1)
+            #expect(other.errors.contains("server.json: packages[0].version is '\(version)', releasing '0.0.0'\n"), "\(other.errors)")
         }
     }
 
     @Test func `A file that cannot be read and a wrong use exit 2`() throws {
         try withFolder { folder in
             for arguments in [["check-server-json", "9.8.7"], ["check-manifest", "9.8.7"], ["changelog", "newest"], [], ["changelog"],
-                              ["check-tag"], ["changelog", "has"], ["check-tag", "v1.0.0", "x"]] {
+                              ["check-tag"], ["changelog", "has"], ["check-tag", "v1.0.0", "x"], ["packaged-version", "/bin/echo", "none.json"]] {
                 #expect(try run(Repository.tool, arguments, in: folder).status == 2, "\(arguments)")
             }
             try Data("{".utf8).write(to: folder.appendingPathComponent("server.json"))

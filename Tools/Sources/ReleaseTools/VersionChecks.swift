@@ -60,8 +60,8 @@ public enum VersionChecks {
         guard !rest.contains(where: { $0.properties.isWhitespace || $0.properties.generalCategory == .control }) else { return nil }
         let parts = rest.split(separator: "/", omittingEmptySubsequences: false).map { String(String.UnicodeScalarView($0)) }
         guard parts.count == 7, parts[3] == "releases", parts[4] == "download", parts[5].hasPrefix("v"),
-              parts[0].contains("[") == parts[0].contains("]"),
-              [0, 1, 2, 6].allSatisfy({ !parts[$0].isEmpty }) else { return nil }
+              parts[0].wholeMatch(of: /[A-Za-z0-9.\-]+(?::[0-9]+)?/.matchingSemantics(.unicodeScalar)) != nil,
+              [1, 2, 6].allSatisfy({ !parts[$0].isEmpty }) else { return nil }
         return (String(parts[5].dropFirst()), parts[6])
     }
 

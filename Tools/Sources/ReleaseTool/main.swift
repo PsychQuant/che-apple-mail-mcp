@@ -63,8 +63,9 @@ case ("check-server-json", 2...3):
     if !problems.isEmpty { fail(problems.map { "    \(path): \($0)" }.joined(separator: "\n")) }
 case ("packaged-version", 3):
     let binary = URL(fileURLWithPath: arguments[1])
+    let manifest = contents(of: arguments[2])
     do {
-        let version = try PackagedVersion.read(binary: binary, manifest: try? Data(contentsOf: URL(fileURLWithPath: arguments[2])))
+        let version = try PackagedVersion.read(binary: binary, manifest: manifest)
         try Data("\(version)\n".utf8).write(to: PackagedVersion.sidecar(of: binary))
         print(version)
     } catch {

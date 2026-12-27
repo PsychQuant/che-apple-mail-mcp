@@ -17,6 +17,10 @@ final class McpbSidecarTests: XCTestCase {
         process.standardOutput = output
         process.standardError = output
         try process.run()
+        // A minute is far more than any of these runs needs: a run that hangs fails instead of holding the suite.
+        let limit = DispatchWorkItem { process.terminate() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 60, execute: limit)
+        defer { limit.cancel() }
         let data = output.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
@@ -51,12 +55,13 @@ final class McpbSidecarTests: XCTestCase {
     }
 
     /// Packages a binary whose `--version` runs this script; to `archive` unless another place is named.
-    private func package(answering script: String, to output: [String]? = nil, allowUnsigned: String = "1") throws -> (Int32, String) {
+    private func package(answering script: String, to output: [String]? = nil, allowUnsigned: String = "1",
+                         tool: String? = nil) throws -> (Int32, String) {
         let binary = lab.appendingPathComponent("input")
         try Data("#!/bin/sh\n[ \"$1\" = --version ] || exit 99\n\(script)\n".utf8).write(to: binary)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: binary.path)
         return try run("/bin/bash", ["scripts/package-mcpb.sh", binary.path] + (output ?? [archive.path]), directory: lab,
-                       environment: ["MCPB_ALLOW_UNSIGNED": allowUnsigned, "RELEASE_TOOL": releaseTool])
+                       environment: ["MCPB_ALLOW_UNSIGNED": allowUnsigned, "RELEASE_TOOL": tool ?? releaseTool])
     }
 
     func testArchiveContainsTheVersionTheBinaryStates() throws {
@@ -94,6 +99,12 @@ final class McpbSidecarTests: XCTestCase {
             XCTAssertTrue(result.1.contains(reason), result.1)
             XCTAssertEqual(try Data(contentsOf: archive), previous)
         }
+    }
+
+    func testAToolThatStatesNoVersionPackagesNothing() throws {
+        try previous.write(to: archive)
+        XCTAssertNotEqual(try package(answering: "echo 2.99.0", tool: "/usr/bin/true").0, 0)
+        XCTAssertEqual(try Data(contentsOf: archive), previous)
     }
 
     func testTheManifestVersionIsNotNormalizedByTheShell() throws {
