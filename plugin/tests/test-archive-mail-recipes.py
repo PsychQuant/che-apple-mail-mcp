@@ -748,7 +748,7 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
     def test_a_thread_search_stops_at_its_own_lower_ceiling(self):
         search, calls = self.run_to_the_end(9999, axis="thread")
         self.assertEqual((search["limit"], calls), (500, 2))
-        self.assertIn("limit 500 仍被截斷，只留主旨相同的信", self.ns["incomplete_searches_report"]([search])[2])
+        self.assertIn("limit 500 仍被截斷，第 101 筆起只留主旨相同的信", self.ns["incomplete_searches_report"]([search])[2])
         self.assertEqual(self.run_to_the_end(500, axis="thread")[0]["response"]["truncated"], False)
 
     def test_only_the_cut_off_searches_are_rerun(self):
@@ -821,16 +821,21 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
     ROWS = [{"id": "1", "subject": "報告 Q"}, {"id": "2", "subject": " re: Fwd: 報告 q"}, {"id": "3", "subject": "年度報告 Q"},
             {"id": "4", "subject": "報告 Q2"}, {"id": "5", "subject": None}, "not a row", {"id": "6"}]
 
-    def test_a_thread_page_of_more_than_100_rows_keeps_only_the_same_subject(self):
-        # complete at the raised limit or still cut off there: more matches never let more unrelated mail in
+    FIRST = [{"id": f"f{n}", "subject": s} for n, s in enumerate(["AW: 報告 Q", None, "年度報告 Q"] + ["報告 Q3"] * 97)]
+
+    def test_a_thread_page_keeps_its_first_100_rows_and_only_the_same_subject_after_them(self):
+        # The first 100 are what a search got before the limit was raised, `AW:` replies included: raising it must not
+        # lose any of them. Complete at the raised limit or still cut off there: the rows it added are filtered.
         for matching in (101, 300, 500, 501, 9999):
             with self.subTest(matching=matching):
                 search = self.search(matching, 500, "thread", query="報告 Q")
                 self.assertTrue(self.ns["thread_narrowed"](search))
-                self.assertEqual([row["id"] for row in self.ns["thread_rows"](search, self.ROWS)], ["1", "2"])
+                kept = self.ns["thread_rows"](search, self.FIRST + self.ROWS)
+                self.assertEqual(kept[:100], self.FIRST)
+                self.assertEqual([row["id"] for row in kept[100:]], ["1", "2"])
 
-    def test_a_short_subject_does_not_bring_in_the_mail_that_only_contains_it(self):
-        for matching, kept in ((90, 90), (100, 100), (101, 0), (300, 0), (500, 0), (501, 0)):
+    def test_a_raised_limit_does_not_bring_in_more_mail_that_only_contains_the_subject(self):
+        for matching, kept in ((90, 90), (100, 100), (101, 100), (300, 100), (500, 100), (501, 100)):
             with self.subTest(matching=matching):
                 search = {**self.run_to_the_end(matching, axis="thread")[0], "query": self.ns["thread_query"]("Re: hi")}
                 rows = [{"subject": f"shipping notice {n}"} for n in range(search["response"]["returned"])]
@@ -867,7 +872,7 @@ class ArchiveSearchCompletenessTests(unittest.TestCase):
         cut_off = self.search(9999, 500, "thread", query=self.ns["thread_query"]("Re: Plan"))
         same = self.ns["_bare_subject"]("Re: Plan")
         rows = [{"subject": s} for s in ("Plan", "RE: re: plan ", "Fwd: PLAN", "Plan B", "Our plan", "")]
-        self.assertEqual(self.ns["thread_rows"](cut_off, rows),
+        self.assertEqual(self.ns["thread_rows"](cut_off, self.FIRST + rows)[100:],
                          [row for row in rows if self.ns["_bare_subject"](row["subject"]) == same])
 
 
@@ -885,7 +890,7 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
                      "`incomplete_searches_report(searches)`", "先判定完整再套 mailbox 後過濾",
                      "用新的一頁**取代**舊的一頁", "重跑時工具回錯誤、或沒有可讀的結果列：保留前一頁的列",
                      "3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完）",
-                     "`thread_rows(search, rows)` 只留下 bare subject 與查詢相同", "100 筆以內的一頁不過濾",
+                     "`thread_rows(search, rows)` 保留前 100 筆，第 101 筆起只留下 bare subject 與查詢相同", "100 筆以內的一頁不過濾",
                      "`archive-mail-tree.md` 第 2 節的預覽與第 5 節的報告"):
             with self.subTest(word=word):
                 self.assertIn(word, rule)
@@ -927,7 +932,7 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
         text = DOCUMENT.read_text()
         warning = text[text.index("`truncated: false` 時比對已歸檔的 count"):]
         warning = warning[:warning.index("\n")]
-        for word in ("`thread_narrowed(search)`", "`(3c 比對到超過 100 封，只留主旨相同的信；差額可能是主旨只是包含這段文字的信)`"):
+        for word in ("`thread_narrowed(search)`", "`(3c 比對到超過 100 封，第 101 筆起只留主旨相同的信；差額可能是主旨只是包含這段文字的信)`"):
             with self.subTest(word=word):
                 self.assertIn(word, warning)
 
@@ -941,7 +946,7 @@ class ArchiveSearchCompletenessSopTests(unittest.TestCase):
                 self.assertIn("`incomplete_searches_report(searches)`", section)
                 self.assertIn("#664", section)
         self.assertIn("沒有新信而在這裡結束時也要列", preview)
-        self.assertIn("有幾次 3c 搜尋只留主旨相同的信（`thread_narrowed(search)`）", preview)    # no Step 8b here to say so
+        self.assertIn("有幾次 3c 搜尋從第 101 筆起只留主旨相同的信（`thread_narrowed(search)`）", preview)    # no Step 8b here to say so
 
 
 class ArchiveDropSetSopTests(unittest.TestCase):

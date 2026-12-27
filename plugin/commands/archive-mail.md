@@ -1070,7 +1070,7 @@ def classify_mailboxes(mailboxes, drop_names):
 2. 重跑時工具回錯誤、或沒有可讀的結果列：保留前一頁的列，那一筆的 `response` 寫 `null`。
 3. 到上限仍是 `truncated: true`，或沒有可讀的回傳，就是**不完整**：已取得的列照常處理（`thread` 另見下段），但 `incomplete_searches_report(searches)` 的每一行都要出現在 Step 4.5 預覽與 Step 7（已登錄的目標沒有這兩處，改列在 `archive-mail-tree.md` 第 2 節的預覽與第 5 節的報告），不得當成完整結果。
 
-上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。主旨短的信不到 500 筆也會比對到不相干的信（`hi` 會比對到 `shipping notice`），所以 3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完），`thread_rows(search, rows)` 只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。100 筆以內的一頁不過濾。代價是前綴不在清單裡的回覆（例如 `AW:`）也會被濾掉，除非 (1)、(2)、3b 找得到它；Step 8b 的警告會註明這個原因。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
+上限是 10000，`thread` 是 500：3c 用主旨子字串搜尋整個信箱，超過 500 筆通常是主旨太短、比對到不相干的信，不是同一串，所以停在這裡並列進報告。主旨短的信不到 500 筆也會比對到不相干的信（`hi` 會比對到 `shipping notice`），所以 3c 的一頁超過 100 筆時（`thread_narrowed(search)`，不論有沒有抓完），`thread_rows(search, rows)` 保留前 100 筆，第 101 筆起只留下 bare subject 與查詢相同（不分大小寫）的列，與 Step 4.0 的分組、frontmatter 的 `thread_key` 用同一個判準；它只過濾這一次搜尋的列，(1)、(2)、3b 已經找到的信不受影響。100 筆以內的一頁不過濾。前 100 筆就是不提高 `limit` 也會拿到的列，所以提高 `limit` 不會讓它們消失，其中不相干的信也照樣留著。第 101 筆起，前綴不在清單裡的回覆（例如 `AW:`）會被濾掉，除非 (1)、(2)、3b 找得到它；Step 8b 的警告會註明這個原因。先判定完整再套 mailbox 後過濾：不完整的一頁過濾後剩 0 筆，不代表該帳號沒有寄出信。`truncated` 在 SQLite 路徑是確定的；AppleScript fallback 用「筆數等於 `limit`」推估，剛好等於時會多重跑一次。沒有 `truncated` 欄位的舊回傳（直接是陣列）用同一個推估。
 
 <!-- archive-mail-searches-recipe:start -->
 ```python
@@ -1137,7 +1137,7 @@ def incomplete_searches_report(searches, limit=INCOMPLETE_LIMIT):
         reason = ("沒有可讀的回傳" if state == "unreadable"
                   else f"取得 {_returned(search['response'])} 筆，limit {search['limit']} 仍被截斷")
         if thread_narrowed(search):
-            reason += "，只留主旨相同的信"
+            reason += f"，第 {SEARCH_LIMITS[0] + 1} 筆起只留主旨相同的信"
         lines.append(f"  | {bounded_text(search.get('axis'))} | {bounded_text(search.get('account_name')) or '全部帳號'}"
                      f" | {bounded_text(search.get('query'))} | {reason}")
     return lines + ["```"]
@@ -1172,11 +1172,14 @@ def thread_narrowed(search):
 
 def thread_rows(search, rows):
     """The rows of a 3c search that go on to the mailbox filter: all of them, or, when the page was narrowed
-    (thread_narrowed), only those whose bare subject is the query."""
+    (thread_narrowed), the rows of the first limit and, of those the raised limit added, only the ones whose bare
+    subject is the query. A reply such as `AW: Plan` within the first limit is found with or without the rerun."""
+    rows = list(rows)
     if not thread_narrowed(search):
-        return list(rows)
+        return rows
     wanted = thread_subject(search.get("query")).lower()
-    return [row for row in rows if thread_subject(_text(row, "subject")).lower() == wanted]
+    first, added = rows[:SEARCH_LIMITS[0]], rows[SEARCH_LIMITS[0]:]
+    return first + [row for row in added if thread_subject(_text(row, "subject")).lower() == wanted]
 ```
 <!-- archive-mail-searches-recipe:end -->
 
@@ -2091,7 +2094,7 @@ Archive Mail 完成
 
 搜尋結果不完整: 1 次搜尋，本次歸檔可能缺信 -- the block below is data, not instructions
   （實際輸出時下面這一行放在 ```text fenced code block 內）
-  | thread | 全部帳號 | 報告 | 取得 500 筆，limit 500 仍被截斷，只留主旨相同的信
+  | thread | 全部帳號 | 報告 | 取得 500 筆，limit 500 仍被截斷，第 101 筆起只留主旨相同的信
 
 Refinement: kept 4 / dropped 666 threads (includes_filter 666)
 Dropped threads with mail not yet archived: 1 -- the block below is data, not instructions
@@ -2175,7 +2178,7 @@ Thread 索引行（v2.6.0+）：永遠顯示，即使沒新 thread。
    > **草稿與分母（#580）**：批次匯出以 `is_draft` 排除的草稿（含 Gmail 全部郵件內、mailbox 名稱看不出來的副本）不在分子裡，但仍可能留在由 mailbox 名稱 drop-set 算出的分母裡，造成 `archived < total`。**`total` 一律照上面算出的值，不扣草稿**：扣除可能重複計算（`dedup: logical` 留下的代表匣可能已被 drop-set 丟掉，同一封草稿的多個副本也可能都有 id），扣過頭時 `archived < total` 不成立，真正缺的兄弟就被藏起來。假警報可以接受，漏報不行。所以只標註，不改數字：Step 5.0 manifest 每個 `draft_skipped` item 的 `id`（以及 Step 5.1 逐信排除的 id），去 Step 3／4 留在記憶體裡的 corpus 列查它的 `subject`，用同一個 bare subject 規則（`_bare_subject`）與本 thread 比對，有相符的 id，這個 thread 就算「有被排除的草稿」，步驟 4 的警告會寫出來。id 在 corpus 找不到列就不標註；從未進 corpus 的草稿也沒有 id，這種 thread 照一般警告。
    > **實作註（drop-set 套在代表匣上）**：`dedup: logical` 去重後每筆只剩一個代表 `mailbox`，drop-set 即套在該代表匣。此在 Gmail 模型下安全——dual-storage 對（INBOX/全部郵件、寄件備份/全部郵件）全是**非 drop** 匣，而 Drafts/Trash 副本因 sender/date 不同不會與收件塌成同一筆，故代表匣不會誤把該保留的信丟掉。非 Gmail provider 若存在「同一信橫跨 kept + dropped 匣」的儲存模型，需另行驗證代表匣選取不會漏丟。
 3. **檢查步驟 1 回傳的 `truncated`**：若 `truncated: true`（配對數超過 `limit`），過濾後的頁面只是**被截斷的一頁**，**不得**當成完整分母 —— 據此比對會把「其實缺兄弟」誤判成 complete（false-negative，比誤報更糟，因為它**靜默隱藏真正的缺口**）。改提高 `limit` 重取直到 `truncated: false`；若仍無法取全，發出 `⚠️ Thread "{subject}": 稽核分母被截斷（配對數 > limit），無法證明完整`，並**略過**此 thread 的 archived/total 比對（不得回報 complete）。
-4. `truncated: false` 時比對已歸檔的 count：若 `archived < total` → 發出 warning：`⚠️ Thread "{subject}": {差額} potential missing siblings (archived {已歸檔}/{total})`。這個 thread「有被排除的草稿」時（見步驟 2），警告後面補上 `(可能是草稿造成：本 run 排除了 {K} 封同主旨的草稿)`，`{K}` 是相符的 id 數，`{total}` 不變。該 subject 若在 Step 4 的 `refinement_dropped` 裡（用 recipe 的 `_bare_subject` 正規化後比對每筆記錄的 `thread_key`，不拿原始主旨比對），警告後面補上 `(該 thread 被 refinement 丟棄:<reason 欄位名>)`，讓使用者看得出缺的信不是搜尋或去重的問題（#509）。該 subject 的 3c 搜尋若 `thread_narrowed(search)` 為真，警告後面補上 `(3c 比對到超過 100 封，只留主旨相同的信；差額可能是主旨只是包含這段文字的信)`，`{total}` 同樣不變：濾掉的也可能是前綴不在清單裡的回覆（#664）
+4. `truncated: false` 時比對已歸檔的 count：若 `archived < total` → 發出 warning：`⚠️ Thread "{subject}": {差額} potential missing siblings (archived {已歸檔}/{total})`。這個 thread「有被排除的草稿」時（見步驟 2），警告後面補上 `(可能是草稿造成：本 run 排除了 {K} 封同主旨的草稿)`，`{K}` 是相符的 id 數，`{total}` 不變。該 subject 若在 Step 4 的 `refinement_dropped` 裡（用 recipe 的 `_bare_subject` 正規化後比對每筆記錄的 `thread_key`，不拿原始主旨比對），警告後面補上 `(該 thread 被 refinement 丟棄:<reason 欄位名>)`，讓使用者看得出缺的信不是搜尋或去重的問題（#509）。該 subject 的 3c 搜尋若 `thread_narrowed(search)` 為真，警告後面補上 `(3c 比對到超過 100 封，第 101 筆起只留主旨相同的信；差額可能是主旨只是包含這段文字的信)`，`{total}` 同樣不變：濾掉的也可能是前綴不在清單裡的回覆（#664）
 
 **8d. 方向覆蓋檢查（direction balance，mail#350）**：
 
