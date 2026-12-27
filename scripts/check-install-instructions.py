@@ -116,47 +116,72 @@ def looks_like_install(line, depth=0):
     return any(re.search(r'(?<![\w-])/?plugin\s+(?:install|marketplace\s+add)\b', word) for word in words)
 
 
-def code_spans(line):
-    """The inline code spans of a Markdown line that hold a command of their own, that is the CLI word and more, and the
-    line with each of them replaced by `;`, which ends a command. Any other span only marks words of the text.
-    A span runs from a run of backticks to the next run of the same length, as in Markdown."""
+def line_parts(line):
+    """A Markdown line as (text, is code span) parts. A span runs from a run of backticks to the next run of the same
+    length; a run without a partner is text."""
     runs = [(match.start(), match.end()) for match in re.finditer(r'`+', line)]
     following, closes = {}, [None] * len(runs)
     for index in range(len(runs) - 1, -1, -1):
         length = runs[index][1] - runs[index][0]
         closes[index] = following.get(length)
         following[length] = index
-    spans, rest, position, index = [], [], 0, 0
+    parts, position, index = [], 0, 0
     while index < len(runs):
         if closes[index] is None:
             index += 1
             continue
         start, end = runs[index], runs[closes[index]]
-        span = line[start[1]:end[0]]
-        words = re.sub(r'[\'"\\]', '', span).split()
-        own = len(words) > 1 and any(is_literal_cli(word) for word in words)
-        if own:
-            spans.append(span)
-        rest += [line[position:start[0]], ' ; ' if own else span]
+        parts += [(line[position:start[0]], False), (line[start[1]:end[0]], True)]
         position, index = end[1], closes[index] + 1
-    return spans, ''.join(rest) + line[position:]
+    return parts + [(line[position:], False)]
+
+
+def quoted_values_as_words(span):
+    """A code span with every quoted string that has more than a word in it written as one word. None when the quotes
+    do not pair within the span: one is left over, or a string would start with a space, as between the end of one
+    quoted value and the start of the next (`now" plugin -p "do`)."""
+    paired = True
+
+    def value(match):
+        nonlocal paired
+        inner = match[0][1:-1]
+        paired = paired and not (inner[:1].isspace() and inner.strip())
+        if not re.search(r'[\s();&|<>]', inner):
+            return inner
+        return '$value' if '$' in inner else 'value'
+    text = re.sub(r'\'[^\']*\'|"(?:\\.|[^"\\])*"', value, span)
+    return text if paired and not re.search(r'[\'"]', text) else None
+
+
+def command_words(text):
+    """The words of a piece of a line, with quote characters dropped and redirections and operators set apart."""
+    text = re.sub(r'[`\'"\\]', '', text).casefold()
+    # `<` and `>` may be a redirection, which stands with its target between any two words, or Markdown and
+    # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
+    # option covers both: the word after an option may be its value or a command word. A `{name}` before it is the
+    # file descriptor variable of bash and zsh.
+    text = re.sub(r'(?:(?<!\w)\d+|\{\w+\})?&?[<>]+&?', ' -r ', text)
+    return re.sub(r'([();&|]+)', r' \1 ', text).split()  # an operator ends a command
 
 
 def line_has_install(line):
-    """Whether a line outside a code fence holds an installation command: in one of its code spans, which are shell and
-    keep their quotes, or in the text around them."""
-    spans, rest = code_spans(line)
-    return any(looks_like_install(span) for span in spans) or prose_has_install(rest)
-
-
-def prose_has_install(line):
     """Whether a line outside a code fence holds an installation command (#827).
 
-    A line outside a fence is Markdown, not shell: an apostrophe in it is usually punctuation. Lexing it as
-    shell made the answer depend on how many apostrophes it had. Here quote characters and backticks are
-    dropped, never paired, and the command words must follow each other the way a command writes them:
-    the CLI word, `plugin`, then `install` or `marketplace add`, with only options and their values or
-    redirections between them. The same words spread over a sentence are prose.
+    Such a line is Markdown, not shell: an apostrophe in it is usually punctuation. Lexing it as shell made the
+    answer depend on how many apostrophes it had. The rule instead:
+
+    1. The command words must follow each other the way a command writes them: the CLI word, `plugin`, then `install`
+       or `marketplace add`, with only options and their values, expansions or redirections between them. The same
+       words spread over a sentence are prose.
+    2. The line is read as one sequence of words. Backticks do not end a command: `claude plugin` install x is one.
+    3. Quote characters in the text are dropped, never paired. In a code span they pair within the span, and a quoted
+       string is one word. A span whose quotes do not pair is read as text.
+    4. After an option, up to OPTION_VALUES words may be its value. Such a value may hold a command word
+       (`--plugin-dir plugin`), so there a command word adds to what may come next and takes nothing away. The end of
+       a code span ends that part: what follows may still be the value of an option in the span, but from there on
+       `plugin` and `install` must stand together, or `claude --help` before a sentence would make it a command.
+    5. A span behind a command word may be a command substitution, so the word behind it may go on with the command.
+    6. A span is also read as shell by itself, as in a fence.
     """
     text = re.sub(r'[`\'"\\]', '', line).casefold()
     # A dollar sign alone in quotes ('$', "$") names the prompt; any other `$'` or `$"` may open a shell string
@@ -165,42 +190,44 @@ def prose_has_install(line):
     if re.search(r"\$['\"]", quoted) and (re.search(r'claude|/plugin|plugin\s+(?:install|marketplace\s+add)', line)
                                          or any(is_literal_cli(word) for word in re.split(r'[\s();&|<>]+', text))):
         raise Invalid('Dollar-quoted installation-looking commands are unsupported')
-    # `<` and `>` may be a redirection, which stands with its target between any two words, or Markdown and
-    # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
-    # option covers both: the word after an option may be its value or a command word. A `{name}` before it is the
-    # file descriptor variable of bash and zsh.
-    text = re.sub(r'(?:(?<!\w)\d+|\{\w+\})?&?[<>]+&?', ' -r ', text)
-    words = re.sub(r'([();&|]+)', r' \1 ', text).split()  # an operator ends a command
-    # `expected` is what may come next once a CLI word was seen. After an option, up to OPTION_VALUES words may
-    # be its value: `--scope local`, or `-p "do it now"`, whose quotes are gone. Such a value may hold a command
-    # word (`--plugin-dir plugin`), so inside it a command word adds to what may come next and takes nothing away.
-    # An operator there costs no word, since it may have stood inside the quotes. A word with an expansion
-    # (`$FLAGS`, `$(...)`, `a$X`) may stand for options.
     after = {'plugin': ('install', 'marketplace'), 'marketplace': ('add',)}
-    expected, values = set(), 0
-    for written in words:
-        word = written.lstrip('$')
-        if is_literal_cli(word):
-            if not expected:
-                values = 0   # what stands before the command (a quote mark, a tag, `env -u X`) is not its option
-            following = after['plugin'] if word == '/plugin' else ('plugin',)
-        elif word in expected:
-            if word in ('install', 'add'):
-                return True
-            following = after[word]
-        else:
-            if '$' in written or re.fullmatch(r'--?\w\S*|--', word):
-                values = OPTION_VALUES
-            elif not values:
-                expected = set()
-            elif not re.fullmatch(r'[();&|]+', word):
-                values -= 1
-            continue
-        if values:
-            expected.update(following)
-            values -= 1
-        else:
-            expected = set(following)
+    # `expected` maps what may come next once a CLI word was seen to the number of other words that may still stand
+    # before it. `values` is what is left of the value of the last option (rule 4).
+    expected, values = {}, 0
+    for part, is_span in line_parts(line):
+        shell = quoted_values_as_words(part) if is_span else None
+        before = dict(expected)
+        if is_span and looks_like_install(part):
+            return True
+        for written in command_words(part if shell is None else shell):
+            word = written.lstrip('$')
+            if is_literal_cli(word):
+                if not expected:
+                    values = 0   # what stands before the command (a quote mark, a tag, `env -u X`) is not its option
+                following = after['plugin'] if word == '/plugin' else ('plugin',)
+            elif word in expected:
+                if word in ('install', 'add'):
+                    return True
+                following = after[word]
+            else:
+                if '$' in written or re.fullmatch(r'--?\w\S*|--', word):
+                    values = OPTION_VALUES
+                    expected = dict.fromkeys(expected, OPTION_VALUES)
+                elif re.fullmatch(r'[();&|]+', word):
+                    # It costs no word: it may have stood inside the quotes of a value.
+                    expected = {name: left for name, left in expected.items() if left}
+                else:
+                    values = max(values - 1, 0)
+                    expected = {name: left - 1 for name, left in expected.items() if left}
+                continue
+            values = max(values - 1, 0)
+            expected = {name: left - 1 for name, left in expected.items() if left}
+            for name in following:
+                expected[name] = max(expected.get(name, 0), values)
+        if shell is not None:
+            values = 0
+            for name, left in before.items():
+                expected[name] = max(expected.get(name, 0), left)
     return False
 
 

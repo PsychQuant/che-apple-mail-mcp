@@ -364,9 +364,52 @@ class InstallInstructionsTests(unittest.TestCase):
                 with self.subTest(text=text), self.assertRaises(check.Invalid):
                     self.resolve(README + '\n' + text + '\n')
 
+    def test_code_spans_do_not_hide_what_the_shell_reader_refuses(self):
+        # The rule for spans, compared with the reader that is used in fences and was used here before #827. Every way to
+        # put the words of a command into code spans, one span over neighbouring words or none.
+        import itertools
+
+        def refused(reader, line):
+            try:
+                return reader(line)
+            except check.Invalid:
+                return True
+        commands = [["claude", "plugin", "install", "removed@external"], ["/plugin", "marketplace", "add", "other/removed"],
+                    ["claude", "--scope", "local", "plugin", "install", "x@y"],
+                    ["claude", "plugin", "--debug", "marketplace", "add", "x/y"],
+                    ["claude", "$FLAGS", "plugin", "2>", "x", "install"],
+                    ["claude", "-p", "'do", "it'", "plugin", "install"],
+                    ["claude", "-p", '"a', '(b)"', "plugin", "-p", '"c', 'd"', "install"]]
+        for words in commands:
+            for marks in itertools.product(["text", "open", "same"], repeat=len(words)):
+                if marks[0] == "same" or any(a == "text" and b == "same" for a, b in zip(marks, marks[1:])):
+                    continue
+                groups = []
+                for word, mark in zip(words, marks):
+                    if mark == "same":
+                        groups[-1][1].append(word)
+                    else:
+                        groups.append((mark, [word]))
+                line = " ".join("`" + " ".join(group) + "`" if mark == "open" else group[0] for mark, group in groups)
+                if refused(check.looks_like_install, line) and not refused(check.line_has_install, line):
+                    self.fail(line)
+
+    def test_spans_and_quotes_that_were_read_apart(self):
+        for line in ["`claude plugin` install removed@external", "Run `claude` then... no: `claude plugin` `install x@y`.",
+                     "claude `cat flags` plugin install removed@external", "`claude --scope` local plugin install x@y",
+                     "claude -p 'do it `now' plugin -p 'do` it now' install removed@external"]:
+            with self.subTest(line=line), self.assertRaises(check.Invalid):
+                self.resolve(README + "\n" + line + "\n")
+        for line in ["`claude --help` lists the plugin commands, and the page on them says how to install one.",
+                     "`claude plugin list` shows it; you need not install it again.",
+                     "Claude's `plugin` folder isn't where you install it."]:
+            with self.subTest(line=line):
+                self.assertEqual(self.resolve(README + "\n" + line + "\n"), ['mail@external via other/aggregator'])
+
     def test_the_prose_scan_is_linear(self):
         import time
-        for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000, "`" * 60000, "` `` " * 12000]:
+        for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000, "`" * 60000, "` `` " * 12000,
+                     "`claude -p` " * 5000, "`claude 'a b'` plugin " * 2500]:
             with self.subTest(text=text[:12]):
                 started = time.monotonic()
                 check.line_has_install(text)
