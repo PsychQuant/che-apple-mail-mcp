@@ -2129,7 +2129,7 @@ Thread 索引: 2 new threads, 3 existing threads updated
 
 `確認略過的依據` 行（#540）只在 `NO_CONFIRM` 成立時才顯示，讓使用者看得到這個授權有沒有被用上；`略過:` 之後只列這次**真的**因它而略過的確認
 （`Phase 1`、`Phase 2+3`），一個都沒略過（例如明確 email 且待歸檔 < 5 封）就寫 `略過: 無`。
-`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示有符合條件的信沒有取回。被截斷時，SQLite 路徑由新到舊取，缺的是較舊的信；AppleScript fallback 逐帳號、逐信箱取到上限就停，缺的也可能是較新的信，或排在後面的整個帳號。要補齊 `sender`／`recipient`／`subject` 的列，用更具體的 filter 或關鍵字再跑一次。`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它；要補齊那一串，用同一串其他參與者的地址當 filter 再跑一次。
+`搜尋結果不完整` 區塊（#664）只在 `incomplete_searches_report` 有內容時顯示，不論待歸檔幾封、不論 `--no-confirm`，內容直接取自 Step 3 的 recipe。它表示可能有符合條件的信沒有取回（SQLite 路徑是確定的，AppleScript fallback 是推估）。被截斷時，SQLite 路徑由新到舊取，缺的是較舊的信；AppleScript fallback 逐帳號、逐信箱取到上限就停，缺的也可能是較新的信，或排在後面的整個帳號。要補齊 `sender`／`recipient`／`subject` 的列，用更具體的 filter 或關鍵字再跑一次。`thread` 的列不同：它的查詢取自信件主旨，換 filter 或關鍵字不會改變它；要補齊那一串，用同一串其他參與者的地址當 filter 再跑一次。
 若無附件：`附件: 0 個下載`(不顯示分類明細)。
 若無 inline images,省略該行(v2.15.0+ 新加,只在有 inline 時顯示)。
 `⚠ 附件目的地被拒` 行(#402)只在 `save_attachment` 回 `destination_rejected` 或 `destination_write_failed` 時顯示，列出被拒的路徑與錯誤代碼。這是目的地政策或寫入權限的問題，不是附件下載不到：處理方式是換一個允許的資料夾，或設定 `CHE_MAIL_EXPORT_ALLOWED_ROOTS`。
