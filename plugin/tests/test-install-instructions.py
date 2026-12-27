@@ -379,6 +379,7 @@ class InstallInstructionsTests(unittest.TestCase):
                     ["claude", "plugin", "--debug", "marketplace", "add", "x/y"],
                     ["claude", "$FLAGS", "plugin", "2>", "x", "install"],
                     ["claude", "-p", "'do", "it'", "plugin", "install"],
+                    ["claude", "'-p=a", "b'", "plugin", "install"],
                     ["claude", "-p", '"a', '(b)"', "plugin", "-p", '"c', 'd"', "install"]]
         for words in commands:
             for marks in itertools.product(["text", "open", "same"], repeat=len(words)):
@@ -397,6 +398,8 @@ class InstallInstructionsTests(unittest.TestCase):
     def test_spans_and_quotes_that_were_read_apart(self):
         for line in ["`claude plugin` install removed@external", "Run `claude` then... no: `claude plugin` `install x@y`.",
                      "claude `cat flags` plugin install removed@external", "`claude --scope` local plugin install x@y",
+                     "claude [--scope user] plugin install x@y", "claude plugin [-s user] install x@y",
+                     "<code>claude&nbsp;plugin&nbsp;install&nbsp;x@y</code>", "claude `echo \"it's\"` plugin install x@y",
                      "claude -p 'do it `now' plugin -p 'do` it now' install removed@external"]:
             with self.subTest(line=line), self.assertRaises(check.Invalid):
                 self.resolve(README + "\n" + line + "\n")
@@ -409,7 +412,8 @@ class InstallInstructionsTests(unittest.TestCase):
     def test_the_prose_scan_is_linear(self):
         import time
         for text in ["claude -a " * 6000, "claude plugin " * 4600, "<" * 60000, "(" * 60000, "1" * 60000, "' " * 30000, "`" * 60000, "` `` " * 12000,
-                     "`claude -p` " * 5000, "`claude 'a b'` plugin " * 2500]:
+                     "`claude -p` " * 5000, "`claude 'a b'` plugin " * 2500,
+                     "`" + chr(92) + '"' + (chr(92) + '"') * 30000 + "`"]:
             with self.subTest(text=text[:12]):
                 started = time.monotonic()
                 check.line_has_install(text)

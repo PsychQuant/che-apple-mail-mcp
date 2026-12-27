@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check documented GitHub marketplace membership; never run installation commands."""
 import argparse
+import html
 import json
 import os
 import stat
@@ -144,18 +145,22 @@ def quoted_values_as_words(span):
 
     def value(match):
         nonlocal paired
-        inner = match[0][1:-1]
-        paired = paired and not (inner[:1].isspace() and inner.strip())
+        inner = match[2] if match[1] else match[4]
+        if inner is None or inner[:1].isspace() and inner.strip():
+            paired = False
+            return ''
         if not re.search(r'[\s();&|<>]', inner):
-            return inner
-        return '$value' if '$' in inner else 'value'
-    text = re.sub(r'\'[^\']*\'|"(?:\\.|[^"\\])*"', value, span)
-    return text if paired and not re.search(r'[\'"]', text) else None
+            return re.sub(r'[\'"]', '', inner)
+        return '$value' if '$' in inner else '--value' if inner.startswith('-') else 'value'
+    # The last alternative takes a quote without a partner and all behind it at once, so the scan stays linear.
+    text = re.sub(r'(\')([^\']*)\'|(")((?:\\.|[^"\\])*)"|[\'"].*', value, span)
+    return text if paired else None
 
 
 def command_words(text):
     """The words of a piece of a line, with quote characters dropped and redirections and operators set apart."""
-    text = re.sub(r'[`\'"\\]', '', text).casefold()
+    text = re.sub(r'[`\'"\\]', '', html.unescape(text)).casefold()   # `claude&nbsp;plugin` is copied as a command
+    text = re.sub(r'\[(?=-)', ' ', text)                               # usage notation: claude [--scope user] plugin
     # `<` and `>` may be a redirection, which stands with its target between any two words, or Markdown and
     # HTML (a quote mark, a tag, an arrow), where the next word is the command itself. Reading them as an
     # option covers both: the word after an option may be its value or a command word. A `{name}` before it is the
@@ -176,12 +181,14 @@ def line_has_install(line):
     2. The line is read as one sequence of words. Backticks do not end a command: `claude plugin` install x is one.
     3. Quote characters in the text are dropped, never paired. In a code span they pair within the span, and a quoted
        string is one word. A span whose quotes do not pair is read as text.
+       Not covered: a span that starts inside one quoted value and ends inside another, with a quoted word between.
     4. After an option, up to OPTION_VALUES words may be its value. Such a value may hold a command word
        (`--plugin-dir plugin`), so there a command word adds to what may come next and takes nothing away. The end of
        a code span ends that part: what follows may still be the value of an option in the span, but from there on
        `plugin` and `install` must stand together, or `claude --help` before a sentence would make it a command.
     5. A span behind a command word may be a command substitution, so the word behind it may go on with the command.
-    6. A span is also read as shell by itself, as in a fence.
+       Not covered: a substitution inside a longer span.
+    6. A span is also read as shell by itself, as in a fence. In the text a `#` starts no comment.
     """
     text = re.sub(r'[`\'"\\]', '', line).casefold()
     # A dollar sign alone in quotes ('$', "$") names the prompt; any other `$'` or `$"` may open a shell string
