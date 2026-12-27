@@ -44,17 +44,12 @@ struct StagedMail {
 
     // MARK: Links
 
-    /// What stands after the last `](` before a `)`. An open one before it in the mail begins no link.
+    /// What stands after every `](` that a `)` follows somewhere. Only the start of each is looked at.
     private var inlineLinks: [ArraySlice<UInt8>] {
-        var links: [ArraySlice<UInt8>] = [], start: Int?
-        for index in bytes.indices.dropFirst() {
-            if bytes[index] == UInt8(ascii: "("), bytes[index - 1] == UInt8(ascii: "]") { start = index + 1 }
-            if bytes[index] == UInt8(ascii: ")"), let begin = start {
-                links.append(bytes[begin...])
-                start = nil
-            }
+        guard let last = bytes.lastIndex(of: UInt8(ascii: ")")) else { return [] }
+        return bytes[..<last].indices.dropFirst().compactMap { index in
+            bytes[index] == UInt8(ascii: "(") && bytes[index - 1] == UInt8(ascii: "]") ? bytes[(index + 1)...] : nil
         }
-        return links
     }
 
     /// What stands after `[name]:` at the start of a line, up to the end of that line or of the next one with text.

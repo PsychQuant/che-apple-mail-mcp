@@ -158,7 +158,7 @@ struct RegistryTests {
 
     @Test(arguments: [
         [], ["list", "extra"], ["snapshot"], ["snapshot", "--target"], ["snapshot", "--target", ""], ["snapshot", "--target", "a", "--target", "b"],
-        ["match", "--workspace", "/x"], ["list", "--skip-unreadable"], ["unknown"], ["--target", "a", "snapshot"],
+        ["match", "--workspace", "/x"], ["list", "--skip-unreadable"], ["unknown"], ["--target", "a", "snapshot"], ["snapshot", "--target", "--skip-unreadable"],
     ] as [[String]])
     func `Wrong arguments are named`(arguments: [String]) {
         let answer = ArchiveCommands.registry(arguments)
@@ -185,6 +185,8 @@ struct RegistryTests {
         #expect(try match("root").output == ["registered": .bool(false), "reason": "registry_absent"])
         try tree.link("archives.json", to: "/on a volume that is not there")
         #expect(try match("root").error.hasPrefix("cannot read"))   // there is a registry, and it cannot be read
+        let below = ArchiveCommands.registry(["--registry", tree.path("a/config.yaml/archives.json").string, "match", "--workspace", "/x", "--output-dir", "/x"])
+        #expect(below.status == 2)
     }
 
     @Test(.enabled(if: permissionsBind)) func `Two paths of one folder are the same folder`() throws {

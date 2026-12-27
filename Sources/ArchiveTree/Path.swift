@@ -85,7 +85,20 @@ enum Path {
     /// Whether there is anything under this name, also a symbolic link that leads nowhere.
     static func isTaken(_ path: Text) -> Bool {
         var info = stat()
-        return lstat(path.string, &info) == 0 || errno != ENOENT && errno != ENOTDIR
+        return lstat(path.string, &info) == 0 || errno != ENOENT
+    }
+
+    /// The first thing on the way from `folder` to a file below it that is no folder. Links count, because nothing is
+    /// written through them.
+    static func obstacle(on way: [Text], below folder: Text) -> Text? {
+        var path = folder
+        for name in way.dropLast() {
+            path = join(path, name)
+            var info = stat()
+            guard lstat(path.string, &info) == 0 else { return errno == ENOENT ? nil : path }
+            guard info.st_mode & S_IFMT == S_IFDIR else { return path }
+        }
+        return nil
     }
 
     /// The same for a file. A reader asks first, because opening a pipe waits for a writer.

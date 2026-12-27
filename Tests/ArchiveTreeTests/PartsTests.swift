@@ -16,7 +16,7 @@ struct PartsTests {
 
     @Test(arguments: [
         "", " ", "{", "[1,]", "[1 2]", "{\"a\":1,}", "{\"a\" 1}", "{a:1}", "01", "1.", ".5", "+1", "1e", "-", "NaN", "Infinity", "tru", "\"", "\"\\x\"", "\"\\u12g4\"", "\"\u{1}\"",
-        "[] []", "'a'", #"{"a":1,"\u0061":2}"#, String(repeating: "[", count: 201) + String(repeating: "]", count: 201),
+        "[] []", "'a'", #"{"a":1,"\u0061":2}"#, String(repeating: "[", count: JSONParser.maxDepth + 1) + String(repeating: "]", count: JSONParser.maxDepth + 1),
     ])
     func `Text that is not JSON is refused`(text: String) {
         #expect(throws: JSONParser.Problem.self) { try JSONParser.parse(Array(text.utf8)) }
@@ -26,7 +26,7 @@ struct PartsTests {
         #expect(try JSONParser.parse([0xEF, 0xBB, 0xBF] + Array("[true,false,null]".utf8)) == [.bool(true), .bool(false), nil])
         #expect(throws: JSONParser.Problem.self) { try JSONParser.parse([0x22, 0xFF, 0x22]) }
         #expect(try JSONParser.parse(Array(#"{"<a\ud800>":1,"b":1,"b":2}"#.utf8), lenient: true) == ["b": 2])
-        _ = try JSONParser.parse(Array((String(repeating: "[", count: 200) + String(repeating: "]", count: 200)).utf8))
+        _ = try JSONParser.parse(Array((String(repeating: "[", count: JSONParser.maxDepth) + String(repeating: "]", count: JSONParser.maxDepth)).utf8))
     }
 
     @Test(arguments: [("/a/b", "/a/b/c/d", "c/d"), ("/a/b", "/a/x", "../x"), ("/a/b/c", "/d", "../../../d"), ("/a", "/a", "."), ("/", "/a", "a"), ("/a/b", "/a", "..")])

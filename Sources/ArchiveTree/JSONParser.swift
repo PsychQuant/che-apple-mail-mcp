@@ -2,6 +2,7 @@
 struct JSONParser {
     enum Problem: Error { case malformed(String), unstorableKey }
 
+    /// An index has three levels of its own.
     static let maxDepth = 200
 
     private let bytes: [UInt8]

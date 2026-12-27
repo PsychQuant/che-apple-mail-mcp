@@ -13,7 +13,7 @@ struct Preparation {
     private var positions: [Text: Int] = [:]
     /// The keys of every folder above them.
     private var parents: Set<Text> = []
-    /// File names that an index still uses, also those of mail that has left.
+    /// File names that an index still uses, also those of mail that has left, and those of the thread indexes.
     private var reserved: Set<Text> = []
     /// The registered folders, with a slash at the end, and whether they belong to a skipped target.
     private var folders: [(key: Text, isSkipped: Bool)] = []
@@ -43,6 +43,7 @@ struct Preparation {
             let target = try registry.target(id), index = try json(disk.bytes(at: target.indexFile), "the index of \(id)")
             guard let index = index.object, let emails = index["emails"]?.object else { throw ArchiveError("\(id): index requires an emails mapping") }
             indexes[id] = index
+            reserved.insert(Self.key(Path.join(target.indexFolder, "threads.json")))   // written after the job
             for (_, entry) in emails.pairs {
                 if let file = entry.object?["file"]?.text { reserved.insert(Self.key(Path.join(target.outputDirectory, file))) }
             }
@@ -83,7 +84,7 @@ struct Preparation {
     }
 
     /// Where the plan sends each new message, checked against what the indexes say now.
-    private static func actions(_ plan: JSON.Object, _ current: Snapshot) throws -> ([Text: Text], withheld: Set<Text>) {
+    static func actions(_ plan: JSON.Object, _ current: Snapshot) throws -> ([Text: Text], withheld: Set<Text>) {
         guard let items = plan["items"]?.array else { throw ArchiveError("plan items must be an array") }
         let skipped = Set((current.skipped ?? []).map(\.target)), targets = Set(current.targets)
         var destinations: [Text: Text] = [:], withheld: Set<Text> = []
@@ -208,7 +209,7 @@ struct Preparation {
             (one.key.string.utf8.count, one.isSkipped ? 0 : 1) < (other.key.string.utf8.count, other.isSkipped ? 0 : 1)
         }
         guard !skippedFiles.contains(key), around?.isSkipped != true else { throw ArchiveError("bundle file would be written into a skipped target") }
-        guard !reserved.contains(key) else { throw ArchiveError("filename reserved by historical index entry, including tombstones") }
+        guard !reserved.contains(key) else { throw ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index") }
         if let position = positions[key] {
             let other = files[position]
             guard other.sha256 == digest, Path.join(try registry.target(other.target).folder(other.anchor), other.path) == absolute else { throw ArchiveError("two bundle files conflict at the same destination") }
@@ -219,6 +220,9 @@ struct Preparation {
         let above = sequence(first: Path.parent(key)) { $0 == "/" ? nil : Path.parent($0) }
         guard !parents.contains(key), !above.contains(where: { positions[$0] != nil }) else {
             throw ArchiveError("one bundle path is both a folder and a file")
+        }
+        if let obstacle = Path.obstacle(on: Path.components(path), below: try target.folder(anchor)) {
+            throw ArchiveError("no folder on the way to a bundle file: \(obstacle.string.debugDescription)")
         }
         guard !Path.isTaken(absolute) else { throw ArchiveError("something is already in the place of a bundle file: \(absolute.string.debugDescription)") }
         positions[key] = files.count

@@ -49,6 +49,7 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
 `matched_target_ids` 放所有認領這封信的目標。判準如下：
 
 - 用**每個**目標自己的 config，對各目標搜尋結果的聯集判定。目標 T 分兩步。先選信：T 的 `filters` 或 `subject_keywords` 依 `archive-mail.md` Step 3 的規則選中的信（含 `exclude_mailboxes` 與 thread 擴展）。再對選出的這批信跑一次 T 的 Step 4.0 refinement，不是對整個聯集跑，也不是一封一封跑：refinement 整串留或丟，給它的信不同，結果就不同。留下來的信由 T 認領。被 T 的 `subject_excludes` 擋下的信，T 不認領；另一個目標選中它就由那個目標認領。
+- 這個聯集是去重**之前**的，已歸檔的信也在裡面，順序同 `archive-mail.md` 的 Step 4.0 與 4.1：先 refinement，再依第 1 節第 4、5 項把已歸檔的信從候選拿掉。先拿掉，被排除的舊回信就擋不住同串的新信。
 - `last_archived` 只決定搜尋範圍，不是歸屬判準：比 T 的界線舊、由別的目標搜到的信，跟其他信一樣參加 T 的選信與 refinement。
 - 同名 collaborator 不算認領，只看 config 判準。
 - 使用者在預覽裡明確指定的目的地，取代這封信其他的認領：`matched_target_ids` 改成只放指定的那個目標，再重跑 plan。被略過的目標也認領這封信時，把它一起留在 `matched_target_ids`，信仍然扣住。
@@ -57,7 +58,7 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
 
 兩個互不為祖先的目標都認領時，planner 留在共同祖先 intake。
 
-使用者這次叫用的授權涵蓋整棵樹。整棵樹只預覽一次，門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次。`--no-confirm` 涵蓋這一次預覽，但只有從 `/archive-mail` 轉入時才算：只有它解析這個旗標，直接對本命令打的不算授權。`confirmation: skip` 只有在**每個**會被寫入的目標都由使用者採用時才算；新信都先收進根目標，所以根目標一定在內。只有其中幾個目標設了它，照常預覽。
+使用者這次叫用的授權涵蓋整棵樹。整棵樹只預覽一次（計畫過期而重做時，新計畫另外預覽，見第 4 節），門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次。`--no-confirm` 涵蓋這一次預覽，但只有從 `/archive-mail` 轉入時才算：只有它解析這個旗標，直接對本命令打的不算授權。`confirmation: skip` 只有在**每個**會被寫入的目標都由使用者採用時才算；新信都先收進根目標，所以根目標一定在內。只有其中幾個目標設了它，照常預覽。
 
 預覽另外列出每個目標各收幾封、留在 intake 的信、被略過的目標（附原因）與扣住的封數。
 
@@ -103,7 +104,7 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 
 依 registry command 的 execute 呼叫套用 plan + manifest。執行器會自行建立 intake 副本與 index，複製並驗證目的地本文／附件／index，寫入來源 distributed_to tombstone，再清除可證明為本輪建立且未修改的 intake 副本。未知或歧義項的目標是 intake，本來就不清除。
 
-同樹 busy 即等待既有工作。`stale plan`（含預覽後有目標修好或又壞了一個）與 `invalid or stale capture item`（例如預覽後，被略過目標的 index 多記了其中一封信）都要重新 snapshot／plan／預覽。已有未完成 journal 時只 resume 同一 job，不重跑 capture。若 scope index 被外部修改，保留現有副本與 journal，先核對變動；不可竄改指紋或刪掉 journal 來假裝新工作。不要並行舊版歸檔寫入。
+同樹 busy 即等待既有工作。`stale plan`（含預覽後有目標修好或又壞了一個）與 `invalid or stale capture item`（例如預覽後，被略過目標的 index 多記了其中一封信）都要重新 snapshot／plan／預覽：先說明計畫為什麼過期，再對新計畫預覽一次，前一次的確認不沿用。已有未完成 journal 時只 resume 同一 job，不重跑 capture。若 scope index 被外部修改，保留現有副本與 journal，先核對變動；不可竄改指紋或刪掉 journal 來假裝新工作。不要並行舊版歸檔寫入。
 
 ## 5. 最終 reconcile 與報告
 

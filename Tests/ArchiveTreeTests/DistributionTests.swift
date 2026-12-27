@@ -424,10 +424,12 @@ struct DistributionTests {
         ("intake_path", "", "contained relative paths"), ("destination_path", "/outside.csv", "outside registered roots"), ("file", "none.csv", "No such file"),
         ("file", "link.csv", "cannot open"), ("file", "pipe.csv", "expected regular file"), ("intake_path", "mail/mail.md", "conflict at the same destination"),
         ("intake_path", "mail", "already in the place"), ("destination_path", "config.yaml", "already in the place"), ("intake_path", "mail/MAIL.md/x", "folder and a file"),
+        ("destination_path", "config.yaml/x", "no folder"), ("destination_path", "linked/x", "no folder"), ("destination_path", "threads.json", "reserved"),
     ] as [(Text, JSON, String)])
     func `A wrong attachment is refused`(field: Text, value: JSON, reason: String) throws {
         try tree.link("stage/link.csv", to: tree.path("child/config.yaml").string)
         mkfifo(tree.path("stage/pipe.csv").string, 0o600)
+        try tree.link("child/linked", to: tree.path("stage").string)
         var test = self
         test.manifest["messages"][0]["attachments"][0][field] = value
         try test.expectRefused(reason)
@@ -437,7 +439,7 @@ struct DistributionTests {
     @Test(arguments: [
         "[another](./asset.csv)", "[another](asset.csv \"title\")", "[ref]: asset.csv", "  [ref]: <asset.csv> 'title'", "[another](\nasset.csv\n)", "[another](<asset.csv>)",
         "[ref]:\n  asset.csv", "[ref]:\n\n\tasset.csv", "[another](%61sset.csv)", "[another](asset.csv#part)", "[another](asset.csv?x)", "[another](../stage/asset.csv)",
-        "text ](open\n[another](./asset.csv)", "[another](./x(1)/../asset.csv)",
+        "text ](open\n[another](./asset.csv)", "[another](./x(1)/../asset.csv)", "[another](asset.csv \"see ](\")",
     ])
     func `A second spelling of the link to an attachment is refused`(link: String) throws {
         try tree.write("stage/mail.md", Self.mail + "\n\(link)\n")
@@ -463,12 +465,12 @@ struct DistributionTests {
 
     @Test func `A link in the place of a folder does not lead a file elsewhere`() throws {
         try tree.folder("elsewhere")
+        let job = stop(after: .prepared)
         try tree.link("root/data", to: tree.path("elsewhere").string)
-        let error = #expect(throws: DistributionError.self) { try execute() }
-        #expect(error?.phase == .prepared && error?.cause.contains("cannot open the folder \"data\"") == true)
+        expectStop(job, "cannot open the folder \"data\"")
         #expect(tree.names().filter { $0.hasPrefix("elsewhere/") } == [])
         try tree.remove("root/data")
-        #expect(try resume(error!.job)["phase"] == "complete")
+        #expect(try resume(job)["phase"] == "complete")
         try expectMoved()
     }
 
@@ -493,7 +495,7 @@ struct DistributionTests {
 
     @Test func `A deep index can be read back from the journal`() throws {
         // As deep as an index may be; the journal holds it four levels further down.
-        let deep = String(repeating: "[", count: 199) + String(repeating: "]", count: 199)
+        let deep = String(repeating: "[", count: JSONParser.maxDepth - 1) + String(repeating: "]", count: JSONParser.maxDepth - 1)
         try tree.write("root/index.json", "{\"version\":\"1.0\",\"emails\":{},\"extra\":\(deep)}")
         var test = self
         test.plan = try tree.plan([candidate("<m@example.invalid>", "child")])
@@ -578,7 +580,7 @@ struct DistributionTests {
         var test = self
         test.manifest["messages"][0]["filename"] = new
         test.plan = try tree.plan([candidate("<m@example.invalid>")])
-        #expect(throws: ArchiveError("filename reserved by historical index entry, including tombstones")) { try test.execute() }
+        #expect(throws: ArchiveError("filename reserved by historical index entry, including tombstones, or by a thread index")) { try test.execute() }
         #expect(!tree.exists("root/mail/mail.md"))
     }
 
@@ -669,13 +671,30 @@ struct DistributionTests {
     }
 
     // spectra-scenario: archive-mail-tree-scope / Skipped target repaired while mail is copied
-    @Test func `A target that is repaired while mail is copied makes the plan stale`() throws {
-        let test = try skipping(), tree = tree
+    @Test(arguments: ["while mail is copied", "after the journal"], [
+        ("the target is repaired", "stale plan; re-plan before capture"), ("the damaged index lists the mail", "invalid or stale capture item"),
+        ("another output folder is registered", "stale plan; re-plan before capture"),
+    ])
+    func `What changes before the first file makes the plan stale`(when: String, change: (what: String, reason: String)) throws {
+        var test = try skipping()
+        try tree.index("broken", ["<old@example.invalid>": ["file": "../old.md"]])   // left out, and it still parses
+        test.plan = try tree.plan(skipping: true, [candidate("<m@example.invalid>", "child")])
+        try tree.folder("child/new")
+        let tree = tree
+        func apply() {
+            switch change.what {
+            case "the target is repaired": try? tree.index("broken", ["<m@example.invalid>": ["file": "m.md"]])
+            case "another output folder is registered": try? tree.set("child", "output_dir", path: "child/new")
+            default: try? tree.index("broken", ["<old@example.invalid>": ["file": "../old.md"], "<m@example.invalid>": ["file": "m.md"]])
+            }
+        }
         var distribution = Distribution(registryFile: tree.registryFile)
-        distribution.copied = { try? tree.index("broken", ["<m@example.invalid>": ["file": "m.md"]]) }
-        #expect(throws: ArchiveError("stale plan; re-plan before capture")) { try distribution.execute(plan: test.plan, manifest: test.manifest) }
+        if when == "while mail is copied" { distribution.copied = apply } else { distribution.checkpoint = { phase, _ in if phase == .prepared { apply() } } }
+        #expect(throws: ArchiveError(change.reason)) { try distribution.execute(plan: test.plan, manifest: test.manifest) }
         try test.expectNothingWritten()
-        #expect(files(try #require(jobs().first)) == ["state.json"])
+        let job = try #require(jobs().first)
+        #expect(files(job) == ["state.json"])
+        #expect(try journal(job)["phase"] == "aborted_preparation")
     }
 
     // spectra-scenario: archive-mail-tree-scope / A child folder without permission

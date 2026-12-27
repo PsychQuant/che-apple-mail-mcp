@@ -104,7 +104,7 @@ public enum ArchiveCommands {
         var rest = arguments[...], command: String?, values: [String: String] = [:], given: Set<String> = []
         while let word = rest.popFirst() {
             if word == "--registry" || command.map({ commands[$0]!.contains(word) }) == true {
-                guard let value = rest.popFirst(), !value.isEmpty, values.updateValue(value, forKey: word) == nil else { return nil }
+                guard let value = rest.popFirst(), !value.isEmpty, !value.hasPrefix("--"), values.updateValue(value, forKey: word) == nil else { return nil }
             } else if let command, flags[command]?.contains(word) == true {
                 given.insert(word)
             } else if command == nil, commands[word] != nil {

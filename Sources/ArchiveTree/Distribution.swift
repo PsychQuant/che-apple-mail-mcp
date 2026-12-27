@@ -41,7 +41,6 @@ struct Distribution {
             preparation.copied = copied
             do {
                 let work = try preparation.run(plan: plan, manifest: manifest)
-                _ = try registry.currentSnapshot(for: plan)   // copying can take minutes
                 job = preparation.job
                 job.work = work
                 job.work!.earlierCleanup = cleanup
@@ -53,6 +52,15 @@ struct Distribution {
             }
             try save(job, folder)
             try checkpoint(.prepared, id)
+            do {
+                // Copying can take minutes, and nothing is in an archive yet.
+                let registry = try Registry(file: registryFile, deferringUnreadable: mayDefer)
+                _ = try Preparation.actions(plan, registry.currentSnapshot(for: plan))
+            } catch {
+                job.work = nil
+                try abort(&job, folder)
+                throw error
+            }
             return try finish(job, registry, folder)
         }
     }

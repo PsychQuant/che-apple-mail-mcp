@@ -165,6 +165,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
             'Step 3': ['先選信：T 的 `filters` 或 `subject_keywords` 依 `archive-mail.md` Step 3 的規則選中的信（含 `exclude_mailboxes` 與 thread 擴展）'],
             'refinement': [
                 '再對選出的這批信跑一次 T 的 Step 4.0 refinement，不是對整個聯集跑，也不是一封一封跑：refinement 整串留或丟，給它的信不同，結果就不同',
+                '這個聯集是去重**之前**的，已歸檔的信也在裡面，順序同 `archive-mail.md` 的 Step 4.0 與 4.1：先 refinement，再依第 1 節第 4、5 項把已歸檔的信從候選拿掉',
                 '`last_archived` 只決定搜尋範圍，不是歸屬判準：比 T 的界線舊、由別的目標搜到的信，跟其他信一樣參加 T 的選信與 refinement',
                 '搜到它的目標都用 refinement 排除它，又沒有別的目標認領：這封信**不是候選**，不寫進 candidates，只出現在 refinement 摘要行（各目標的 `refinement_lines`）'],
             'subject_excludes': ['被 T 的 `subject_excludes` 擋下的信，T 不認領；另一個目標選中它就由那個目標認領'],
@@ -184,6 +185,11 @@ class ArchiveMailTreeTests(unittest.TestCase):
         self.assert_sentences(self.section(self.REGISTRY, '候選 JSON 格式', '### 讀不到的原因'), '整棵樹', [
             '`matched_target_ids` 依 `archive-mail-tree.md` 第 2 節填：整棵樹的執行由每個目標自己的 config 決定，沒有目標認領的信不寫進這份 JSON；'
             '帶 filter 的執行只放已確認分類判準命中的目標，沒把握用空陣列，不猜一個下層'])
+
+    def test_refinement_sees_the_mail_that_is_archived_already(self):
+        # spectra-scenario: archive-mail-tree-scope / A thread that refinement drops as a whole
+        self.assert_sentences(self.whole(), '去重', [
+            '這個聯集是去重**之前**的，已歸檔的信也在裡面，順序同 `archive-mail.md` 的 Step 4.0 與 4.1：先 refinement，再依第 1 節第 4、5 項把已歸檔的信從候選拿掉'])
 
     def test_a_run_with_a_filter_keeps_its_own_rules(self):
         # spectra-scenario: archive-mail-tree-scope / Destinations of a run with a filter
@@ -230,7 +236,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
         # spectra-scenario: archive-mail-tree-scope / The flag that skips the preview
         self.assert_sentences(self.whole(), '預覽', [
             '使用者在預覽裡明確指定的目的地，取代這封信其他的認領：`matched_target_ids` 改成只放指定的那個目標，再重跑 plan',
-            '整棵樹只預覽一次，門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次',
+            '整棵樹只預覽一次（計畫過期而重做時，新計畫另外預覽，見第 4 節），門檻與略過條件同 `archive-mail.md` Step 4.5，以全部候選合計；不替每個目標各問一次',
             '`--no-confirm` 涵蓋這一次預覽，但只有從 `/archive-mail` 轉入時才算：只有它解析這個旗標，直接對本命令打的不算授權',
             '只有其中幾個目標設了它，照常預覽',
             '預覽另外列出每個目標各收幾封、留在 intake 的信、被略過的目標（附原因）與扣住的封數'])
@@ -257,7 +263,7 @@ class ArchiveMailTreeTests(unittest.TestCase):
         }.items():
             self.assert_sentences(report, word, expected)
         self.assert_sentences(self.section(self.TREE, '## 4. ', '## 5. '), 'stale', [
-            '`stale plan`（含預覽後有目標修好或又壞了一個）與 `invalid or stale capture item`（例如預覽後，被略過目標的 index 多記了其中一封信）都要重新 snapshot／plan／預覽'])
+            '`stale plan`（含預覽後有目標修好或又壞了一個）與 `invalid or stale capture item`（例如預覽後，被略過目標的 index 多記了其中一封信）都要重新 snapshot／plan／預覽：先說明計畫為什麼過期，再對新計畫預覽一次，前一次的確認不沿用'])
 
     def test_the_scope_rules_of_a_filter_stay_out_of_the_run_over_the_tree(self):
         for name in [self.ENTRY, self.TREE, self.REGISTRY, 'README.md', 'CLAUDE.md']:
