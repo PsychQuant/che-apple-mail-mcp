@@ -117,7 +117,8 @@ def looks_like_install(line, depth=0):
 
 
 def code_spans(line):
-    """The inline code spans of a Markdown line, and the line with each replaced by `;`, which ends a command.
+    """The inline code spans of a Markdown line that hold a command of their own, that is the CLI word and more, and the
+    line with each of them replaced by `;`, which ends a command. Any other span only marks words of the text.
     A span runs from a run of backticks to the next run of the same length, as in Markdown."""
     runs = [(match.start(), match.end()) for match in re.finditer(r'`+', line)]
     following, closes = {}, [None] * len(runs)
@@ -131,8 +132,12 @@ def code_spans(line):
             index += 1
             continue
         start, end = runs[index], runs[closes[index]]
-        spans.append(line[start[1]:end[0]])
-        rest += [line[position:start[0]], ' ; ']
+        span = line[start[1]:end[0]]
+        words = re.sub(r'[\'"\\]', '', span).split()
+        own = len(words) > 1 and any(is_literal_cli(word) for word in words)
+        if own:
+            spans.append(span)
+        rest += [line[position:start[0]], ' ; ' if own else span]
         position, index = end[1], closes[index] + 1
     return spans, ''.join(rest) + line[position:]
 

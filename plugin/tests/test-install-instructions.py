@@ -353,6 +353,8 @@ class InstallInstructionsTests(unittest.TestCase):
                     'claude "a$X" plugin install removed@external',
                     'claude {log}>x plugin install removed@external', 'claude plugin {log}> x install removed@external',
                     'env -u X claude plugin install removed@external',
+                    '`claude` plugin install removed@external', 'claude `plugin` `install` removed@external',
+                    'claude `plugin install` removed@external',
                     'clau"de" plugin $' + "'inst" + chr(92) + "x61ll' removed@external",
                     "claude plugin $'install' removed@external", 'claude $"plugin" install removed@external']
         for command in commands:
