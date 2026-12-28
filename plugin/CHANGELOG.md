@@ -21,6 +21,11 @@ manifest commit 的 committer timestamp，換算 Asia/Taipei；它不是可獨�
 
 ## [Unreleased]
 
+## [7.0.0] - 2026-12-28
+
+- Major version because of the **BREAKING** change under Changed: `/archive-mail` without arguments in a registered target writes to the other targets of the same tree too ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)).
+- `binary_version` 6.3.0 → 6.4.0, which has the helpers that used to be Python scripts of this plugin ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)). The full list is the server CHANGELOG's [6.4.0].
+
 ### Changed
 
 - **BREAKING** `/archive-mail` without arguments in a registered target now covers the whole registered tree ([#884](https://github.com/PsychQuant/che-apple-mail-mcp/issues/884)). Each target is searched with its own configuration and receives its own mail, after one preview for the whole tree and without a question about widening the scope. Before, only the current target was searched, so mail of a related folder was missed until someone ran the command there. `/archive-mail-tree <target-id>` without a filter works the same way. A run with a filter keeps its scope and its routing. Unregistered targets keep their workflow, and a run without arguments now says when a registry would help.
