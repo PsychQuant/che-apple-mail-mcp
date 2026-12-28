@@ -107,6 +107,17 @@ keep_newer() {
     [[ -z "$3" ]] || version_newer "$1" "$3"
 }
 
+# An update process of the wrapper is at work, and the server that runs may be the one that a wrapper started meanwhile,
+# for this session or another (#913). Stopping it would only start it again, after another wait. Once the update has
+# ended, the next session start stops it as before.
+update_running() {
+    local lock="$HOME/bin/.${BINARY_NAME}.update-lock"
+    [ -f "$lock" ] && [ ! -L "$lock" ] && [ -x /usr/bin/perl ] || return 1
+    # 35: EWOULDBLOCK, somebody holds it. Any other failure says nothing.
+    /usr/bin/perl -e 'open(my $f, "<", $ARGV[0]) or exit 0; exit(flock($f, 6) || $! != 35 ? 0 : 75)' "$lock" 2>/dev/null
+    [ $? -eq 75 ]
+}
+
 run_staleness_detection() {
     local RUNTIME_VERSION PLUGIN_VERSION DEGRADED_PIN MARKER_FILE MARKER_LIVE
     local MARKER_PIN MARKER_EPOCH MARKER_REASON NOW_EPOCH WHY PID PID_COMM _
@@ -217,6 +228,10 @@ run_staleness_detection() {
         *) return 0 ;;
     esac
 
+    update_running && return 0
+    # The pid belongs to the version that was read above, not to a server that has replaced it since.
+    [ "$(jq -r '.version_at_spawn // ""' "$RUNTIME_FILE" 2>/dev/null)" = "$RUNTIME_VERSION" ] || return 0
+
     echo "⚠ Killing stale ${BINARY_NAME} PID ${PID} (was v${RUNTIME_VERSION}, plugin now v${PLUGIN_VERSION}) — Claude Code will respawn with new binary." >&2
 
     # SIGTERM, give 5s for graceful shutdown (SQLite WAL flush, etc).
@@ -227,7 +242,7 @@ run_staleness_detection() {
     done
 
     # Still alive → SIGKILL.
-    if ps -p "$PID" -o pid= >/dev/null 2>&1; then
+    if ps -p "$PID" -o pid= >/dev/null 2>&1 && ! update_running; then
         echo "⚠ ${BINARY_NAME} PID ${PID} did not exit on SIGTERM, sending SIGKILL." >&2
         kill -KILL "$PID" 2>/dev/null || true
     fi
