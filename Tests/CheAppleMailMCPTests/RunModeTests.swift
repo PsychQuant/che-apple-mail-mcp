@@ -36,6 +36,16 @@ final class RunModeTests: XCTestCase {
         XCTAssertEqual(RunMode.parse(["bin", "--own-grants", "--setup"]), .setup)
     }
 
+    /// #900: the arguments after the flag are file names, whatever they look like.
+    func testDraftReviewKeepsEverythingAfterTheFlag() {
+        XCTAssertEqual(RunMode.parse(["bin", "--draft-review", "prepare", "--source", "--setup"]),
+                       .draftReview(["prepare", "--source", "--setup"]))
+        XCTAssertEqual(RunMode.parse(["bin", "--draft-review"]), .draftReview([]))
+        XCTAssertEqual(RunMode.parse(["bin", "--archive-registry", "match", "--workspace", "--version"]), .archiveRegistry(["match", "--workspace", "--version"]))
+        XCTAssertEqual(RunMode.parse(["bin", "--archive-distribution", "--check-fda"]), .archiveDistribution(["--check-fda"]))
+        XCTAssertEqual(RunMode.parse(["bin", "--version", "--draft-review"]), .version)
+    }
+
     // spec-example: permission-check / Flag wins over setup
     func testPrintTCCPathWinsOverSetup() {
         XCTAssertEqual(RunMode.parse(["bin", "--setup", "--print-tcc-path"]), .printTCCPath)

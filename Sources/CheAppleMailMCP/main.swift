@@ -1,5 +1,7 @@
 import Foundation
-import MCP
+import CheMCPKit
+import DraftReview
+import ArchiveTree
 
 // #320 — ignore SIGPIPE process-wide, before any transport starts.
 //
@@ -70,6 +72,15 @@ case .ownGrants:
     alarm(10)
     guard let reading = OwnGrants.Reading.live() else { exit(1) }
     print(reading.line)
+case .draftReview(let arguments):
+    let answer = DraftReviewCommand.run(arguments)
+    print(answer.output, terminator: "")
+    Diagnostics.emit(answer.error)
+    exit(answer.status)
+case .archiveRegistry(let arguments):
+    ArchiveCommands.registry(arguments).finish()
+case .archiveDistribution(let arguments):
+    ArchiveCommands.distribution(arguments).finish()
 case .usageError(let message):
     Diagnostics.emit(message + "\n")
     exit(64)

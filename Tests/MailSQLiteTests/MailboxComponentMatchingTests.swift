@@ -51,7 +51,7 @@ final class MailboxComponentMatchingTests: XCTestCase {
         let tmpDir = fm.temporaryDirectory.appendingPathComponent(
             "MailboxComponentMatchingTests-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: tmpDir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: tmpDir) }
 
         let dbPath = tmpDir.appendingPathComponent("Envelope Index").path
         var db: OpaquePointer?

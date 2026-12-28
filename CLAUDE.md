@@ -58,7 +58,11 @@ release was broken because the manual `gh release upload` step was forgotten
 
 Prerequisites:
 
-1. CHANGELOG.md has a new `## [X.Y.Z]` section with the release notes
+1. CHANGELOG.md has a new `## [X.Y.Z]` section with the release notes, and
+   `server.json` (the MCP registry entry) names the new version in `version`,
+   `packages[].version` and the tag of `packages[].identifier`
+   ([#796](https://github.com/PsychQuant/che-apple-mail-mcp/issues/796); check with
+   `swift run --package-path Tools ReleaseTool check-server-json X.Y.Z`)
 2. HEAD is on `main`, working tree is clean, and the commit is pushed to origin
 3. `gh` CLI is authenticated
 
@@ -73,12 +77,23 @@ Run:
 The script will:
 
 1. Sanity-check the working tree, tag absence, and CHANGELOG entry
-2. Extract release notes from CHANGELOG.md's `[X.Y.Z]` section
-3. Build a **universal** (arm64 + x86_64) binary into `.build/dist/`
-4. Confirm with you before any destructive / remote operation
-5. **Sign + notarize** the binary (Developer ID), unless `SKIP_CODESIGN=1` or no `DEVELOPER_ID` is set
-6. Create git tag `vX.Y.Z`, push to origin
-7. Create GitHub release and upload the signed binary + `.sha256`
+2. Check that `mcpb/manifest.json` matches the tag and the registered tools, and
+   run the repository guards (`NoTrackedBuildArtifactsTests`, `ManifestVersionTests`)
+3. **Check the live-check tracking issues** with `swift run LiveChecksTool open-issues`
+   ([#816](https://github.com/PsychQuant/che-apple-mail-mcp/issues/816)): every issue
+   named by a latest row of `docs/live-checks.csv` that is not `passed` must be open.
+   It needs the network and `gh`, and also stops when the CSV itself has problems.
+   If it stops the release, reopen the issue it names, or point that row at an open
+   issue and run `swift run LiveChecksTool page` to write `docs/live-checks.md` again;
+   commit and push, then run the script again. "Could not be read" means the lookup
+   failed: fix `gh` or the network first
+4. Check that `AppVersion.current` in `Version.swift` equals the tag
+5. Extract release notes from CHANGELOG.md's `[X.Y.Z]` section
+6. Build a **universal** (arm64 + x86_64) binary into `.build/dist/`
+7. Confirm with you before any destructive / remote operation
+8. **Sign + notarize** the binary (Developer ID), unless `SKIP_CODESIGN=1` or no `DEVELOPER_ID` is set
+9. Create git tag `vX.Y.Z`, push to origin
+10. Create GitHub release and upload the signed binary + `.sha256`
 
 For a signed release, export `DEVELOPER_ID` + `NOTARY_PROFILE` and prefer
 `make release-signed VERSION=vX.Y.Z` (sets `REQUIRE_CODESIGN=1` so it refuses to
@@ -95,7 +110,10 @@ After the script finishes, **write the shell release entry in
 the new `version` into `.claude-plugin/marketplace.json`'s plugin entry
 (`ManifestVersionTests` pins the two equal; the root manifest deliberately
 carries no `binary_version` — `plugin.json` is the single source for the binary
-pin). Then run `/plugin marketplace update che-apple-mail-mcp` and
+pin). In the same commit set `packages[0].fileSha256` in `server.json` to the
+hash the script prints at the end: the file it describes does not exist before the
+release, so until then the entry carries the previous hash and must not be
+published to the registry. Then run `/plugin marketplace update che-apple-mail-mcp` and
 `/plugin update che-apple-mail-mcp@che-apple-mail-mcp`.
 
 Fresh install (documented nowhere before #335 verify):

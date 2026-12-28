@@ -62,7 +62,7 @@
 - [x] 8.3 簡短模式的解析上限 40 KiB、佔位符上限 64、帳號括號須在前 1 KiB 內（finding 14／19）。驗證：`DetailedOutputTests.testBriefParsingIsBoundedInEveryDimension`。（已被 9.1／9.3 取代，保留為歷史紀錄。）
 - [x] 8.4 stderr 描述符由讀取執行緒在最後一次讀取後自己關閉（finding 11／15／21）；以讀碼為據，競態無可靠測試。
 - [x] 8.5 補 round 3 情境的服務層測試：整秒的一毫秒窗口、倒序且一筆未回傳時仍以前緣為游標（finding 8）。驗證：`ResultPagingTests.testSinceEqualToUntilOnAWholeSecondReturnsThatMillisecond`、`testAfterAnInversionWithNothingReturnedTheFrontierIsStillTheCursor`。
-- [x] 8.6 可重跑的 live 驗證：`scripts/mail-log-live-check.py`（含回條普查：log store 內每一筆回條以其毫秒查詢都須為 `known`）；spec 的 tag 措辭改為「以單一點分隔的數字」，並記下帶尾巴的回條是已知限制（finding 10／20）。
+- [x] 8.6 可重跑的 live 驗證：`scripts/mail-log-live-check.py`（#900 起為 `Tools` 的 `MailLogCheck`）（含回條普查：log store 內每一筆回條以其毫秒查詢都須為 `known`）；spec 的 tag 措辭改為「以單一點分隔的數字」，並記下帶尾巴的回條是已知限制（finding 10／20）。
 
 ## 9. Verify round 5 修正（分級見 #465 的 Round 5 報告）
 

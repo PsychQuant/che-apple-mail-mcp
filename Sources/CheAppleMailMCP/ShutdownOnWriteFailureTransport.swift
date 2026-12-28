@@ -1,6 +1,6 @@
 import Foundation
 import Logging
-import MCP
+import CheMCPKit
 
 /// #349-B — stop executing once nobody can hear the answers.
 ///
@@ -22,11 +22,10 @@ import MCP
 /// An in-flight call is not interrupted — cancelling mid-mutation would be a
 /// worse failure than the one being fixed. The guarantee is narrow and precise:
 /// no NEW work is started after the transport has proven unable to answer.
-actor ShutdownOnWriteFailureTransport: Transport {
+actor ShutdownOnWriteFailureTransport: TransportWrapper {
 
     nonisolated let logger: Logger
-    private let wrapped: any Transport
-    private var upstream: AsyncThrowingStream<Data, Swift.Error>?
+    nonisolated let wrapped: any Transport
     private var onWriteFailure: (@Sendable () async -> Void)?
     private var alreadyFailed = false
 
@@ -41,25 +40,9 @@ actor ShutdownOnWriteFailureTransport: Transport {
         self.onWriteFailure = handler
     }
 
-    func connect() async throws {
-        try await wrapped.connect()
-        // `receive()` is a synchronous protocol requirement, and `wrapped` is a
-        // separate actor — so the stream has to be obtained here, in async
-        // context, and handed out later.
-        upstream = await wrapped.receive()
-    }
-
-    func disconnect() async {
-        await wrapped.disconnect()
-    }
-
-    func receive() -> AsyncThrowingStream<Data, Swift.Error> {
-        upstream ?? AsyncThrowingStream { $0.finish() }
-    }
-
-    func send(_ data: Data) async throws {
+    func send(_ data: Data, options: TransportSendOptions) async throws {
         do {
-            try await wrapped.send(data)
+            try await wrapped.send(data, options: options)
         } catch {
             // Report once: a broken stdout usually breaks for every subsequent
             // write too, and a flood of identical lines would bury the first.

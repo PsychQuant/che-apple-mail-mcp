@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 import MailSQLite
 
 // add-smart-mailboxes (#763) tasks 3.2, 3.4, 3.5, 3.6: `create_smart_mailbox` and
@@ -30,7 +30,6 @@ enum SmartMailboxEditorArguments {
         case .double(let number):
             return number == number.rounded() && abs(number) <= 1e9 ? Int(number) as Any : number as Any
         case .string(let text): return text
-        case .data(_, let data): return data
         case .array(let elements): return elements.map(native)
         case .object(let members): return object(members)
         }

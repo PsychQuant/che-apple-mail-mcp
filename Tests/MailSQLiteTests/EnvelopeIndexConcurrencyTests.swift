@@ -43,7 +43,7 @@ final class EnvelopeIndexConcurrencyTests: XCTestCase {
         let dir = fm.temporaryDirectory.appendingPathComponent(
             "EnvelopeIndexConcurrencyTests-\(UUID().uuidString)", isDirectory: true)
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        addTeardownBlock { try? fm.removeItem(at: dir) }
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         return dir
     }
 

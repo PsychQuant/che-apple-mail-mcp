@@ -55,6 +55,13 @@ fi
 VERSION="$1"
 TITLE="${2:-$VERSION}"
 
+# The checks below that read a version are one Swift tool (#900). Built here, once: an `if !` around
+# `swift run` would report a tool that does not compile as a failed check.
+TOOLS_DIR="$(cd "$(dirname "$0")/../Tools" >/dev/null && pwd)"
+swift build --package-path "$TOOLS_DIR" --product ReleaseTool >&2 || die "could not build Tools/ReleaseTool"
+RELEASE_TOOL="$(swift build --package-path "$TOOLS_DIR" --show-bin-path)/ReleaseTool"
+export RELEASE_TOOL
+
 # Validate the tag against the rules the RUNTIME parser actually applies
 # (#303 verify round 8, cross-model). The byte-exact probes further down only
 # guarantee "manifest == Version.swift == tag"; they say nothing about whether
@@ -69,14 +76,14 @@ TITLE="${2:-$VERSION}"
 #   3. the components were unbounded, so `v9223372036854775808.0.0` passed and
 #      then overflowed Swift's `Int` inside `SemVer()`.
 # Same lesson as rounds 1-3 and 6-7 in a third costume: validate with the thing
-# that will actually consume the value. Python's `[0-9]` is ASCII by definition
-# and case-sensitivity is not a global toggle.
+# that will actually consume the value. The check is Swift, as `SemVer()` is, and
+# compares ASCII digits (ReleaseVersion.isTag in Tools, #900).
 #
 # The digit bound is `{1,19}`, not `{1,18}` (#303 verify round 9): `Int64`'s
 # ceiling 9223372036854775807 is 19 digits, so an 18-digit cap REJECTED values
 # `SemVer()` parses happily — e.g. `v1000000000000000000.0.0` — blocking a
-# release the old check allowed. The regex now admits every 19-digit component
-# and the `2**63 - 1` test does the real bounding; that test is load-bearing,
+# release the old check allowed. The digit count now admits every 19-digit
+# component and the Int64 test does the real bounding; that test is load-bearing,
 # not decoration, since 19 digits reach past Int64.
 #
 # How this compares to `SemVer()` — measured against the real parser, not
@@ -95,15 +102,7 @@ TITLE="${2:-$VERSION}"
 # the way out is fine provided it never blocks a sane release — precisely what
 # round 9's finding was about. (No exhaustive claim here: rounds 10 and 11 each
 # falsified a "these are the only differences" sentence in this very comment.)
-if ! LC_ALL=C python3 - "$VERSION" <<'PY'
-import re, sys
-m = re.fullmatch(r'v([0-9]{1,19})\.([0-9]{1,19})\.([0-9]{1,19})', sys.argv[1])
-if not m:
-    sys.exit(1)
-if any(int(g) > 2**63 - 1 for g in m.groups()):   # 19 digits can exceed Int64
-    sys.exit(1)
-PY
-then
+if ! "$RELEASE_TOOL" check-tag "$VERSION"; then
     die "version must match vMAJOR.MINOR.PATCH — ASCII decimal components, each within Swift's Int,
   so the value round-trips through the same SemVer() the server parses at runtime (got: $VERSION)"
 fi
@@ -145,11 +144,11 @@ fi
 
 # CHANGELOG must have an entry for this version.
 #
-# Via scripts/changelog.py — the repo's single definition of a released header
+# Via the Changelog type in Tools — the repo's single definition of a released header
 # (#349). The bare grep this replaced accepted a `## [x.y.z]` line inside a
 # fenced code block, and it was one of three parsers in the repo that could
 # disagree with each other about what "a release" is.
-if ! python3 scripts/changelog.py has "$VERSION_NO_V" CHANGELOG.md; then
+if ! "$RELEASE_TOOL" changelog has "$VERSION_NO_V" CHANGELOG.md; then
     die "CHANGELOG.md has no released entry for [$VERSION_NO_V] (a header inside a
   fenced code block does not count). add one before releasing."
 fi
@@ -158,8 +157,8 @@ fi
 # the release pipeline and froze at 2.7.2 for ~18 releases — masked because
 # Server.swift's then-hardcoded handshake version had rotted to the same value.
 # Fail-closed check (not auto-edit: this script requires a clean tree, so
-# editing mid-release would contradict its own precondition). Parse with
-# python3 json, not grep — the file is JSON, so read it as JSON.
+# editing mid-release would contradict its own precondition). Parse the file,
+# do not grep it — it is JSON, so read it as JSON.
 #
 # COMPARE THE BYTES WHERE THEY LIVE — never in a bash variable (#303 verify
 # rounds 6-7, cross-model). Two rounds attacked this comparison and each fix
@@ -171,25 +170,24 @@ fi
 #       `\0` regardless of any sentinel — so a value of `"2.27.0<NUL>"`
 #       still arrived as `2.27.0` and passed.
 # The class is "bash string equality is not byte equality", and no amount of
-# quoting closes it. So the value never enters a variable: python compares it
+# quoting closes it. So the value never enters a variable: the tool compares it
 # in-process against the tag and communicates only an exit status. Any byte
 # that differs — NUL, LF, CR, space, anything — fails, and the diagnostic
-# prints a repr so the offending bytes are visible.
-if ! python3 - "$VERSION_NO_V" <<'PY'
-import json, sys
-want = sys.argv[1]
-try:
-    got = json.load(open('mcpb/manifest.json'))['version']
-except Exception as exc:                       # missing file / invalid JSON / no key
-    print(f"    could not read version from mcpb/manifest.json: {exc}", file=sys.stderr)
-    sys.exit(2)
-if not isinstance(got, str) or got != want:
-    print(f"    manifest version is {got!r}, releasing {want!r}", file=sys.stderr)
-    sys.exit(1)
-PY
-then
+# escapes it so the offending bytes are visible.
+if ! "$RELEASE_TOOL" check-manifest "$VERSION_NO_V" mcpb/manifest.json; then
     die "mcpb/manifest.json version does not match '$VERSION_NO_V' (exact bytes shown above).
   Bump it alongside the CHANGELOG entry (ManifestVersionTests pins the same invariant in CI)."
+fi
+
+# server.json, the MCP registry entry, must name this release too (#796). It had
+# no owner either and stayed at 2.17.0 until 6.2.0. The same rules as above
+# apply: compare in the tool, fail closed, do not edit the file here. Its
+# fileSha256 cannot be checked yet: the file it describes is signed further
+# down. "Next steps" at the end prints the value to put there.
+if ! "$RELEASE_TOOL" check-server-json "$VERSION_NO_V" server.json; then
+    die "server.json does not match '$VERSION_NO_V' (details above).
+  Set version, packages[].version and the tag in packages[].identifier alongside the CHANGELOG entry.
+  Reproduce:   swift run --package-path Tools ReleaseTool check-server-json $VERSION_NO_V"
 fi
 
 # mcpb/manifest.json's `tools` ARRAY must list exactly the registered tools (#348).
@@ -342,7 +340,7 @@ info "Extracting release notes from CHANGELOG.md..."
 
 # Same parser as the entry check and the two test guards (#349) — the awk this
 # replaced was the third independent reading of the file's structure.
-RELEASE_NOTES="$(python3 scripts/changelog.py notes "$VERSION_NO_V" CHANGELOG.md \
+RELEASE_NOTES="$("$RELEASE_TOOL" changelog notes "$VERSION_NO_V" CHANGELOG.md \
     | sed -e '/^---$/d')"
 
 if [[ -z "$RELEASE_NOTES" ]]; then
@@ -572,5 +570,7 @@ echo "    - Bump version AND binary_version in plugin/.claude-plugin/plugin.json
 echo "      (the installed-plugin cache is keyed by version — bumping only binary_version ships nothing)"
 echo "    - Mirror the new version into .claude-plugin/marketplace.json plugins[0].version"
 echo "      (ManifestVersionTests pins the two equal)"
+echo "    - Set packages[0].fileSha256 in server.json to $(cat "$BINARY_PATH.sha256")"
+echo "      (clients compare it with the $BINARY_NAME they download; do not publish server.json before)"
 echo "    - /plugin marketplace update che-apple-mail-mcp"
 echo "    - /plugin update che-apple-mail-mcp@che-apple-mail-mcp"

@@ -110,7 +110,8 @@ final class OwnGrantsTests: XCTestCase {
         XCTAssertEqual(stay(setting: .never, responsible: host), .stay(.turnedOff))
         XCTAssertEqual(stay(mode: .setup, setting: .never, responsible: host), .stay(.turnedOff))
         for mode: RunMode in [.version, .ownGrants, .usageError("x"), .setDirectTransportCredential(address: "a"),
-                              .forgetDirectTransportSend(messageID: "m")] {
+                              .forgetDirectTransportSend(messageID: "m"), .draftReview([]),
+                              .archiveRegistry([]), .archiveDistribution([])] {
             XCTAssertEqual(stay(mode: mode, setting: .always, responsible: host), .stay(.modeReadsNoGrants))
         }
     }

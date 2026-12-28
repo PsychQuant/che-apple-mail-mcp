@@ -98,7 +98,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             gui: { XCTFail("a reply never takes the GUI path"); return "GUI" })
     }
 
-    private func uploading() -> FakeDirectDraftMail { FakeDirectDraftMail { rowId in try self.store.markUploaded(rowId) } }
+    private func uploading() -> FakeDirectDraftMail { FakeDirectDraftMail { [store] rowId in try store!.markUploaded(rowId) } }
 
     /// The source of the one draft the call wrote.
     private func savedDraft(since before: [String]) throws -> String {
@@ -107,7 +107,9 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         return String(decoding: try Data(contentsOf: store.mailRoot.appendingPathComponent(try XCTUnwrap(new.first))), as: UTF8.self)
     }
 
-    private func counts() throws -> [String: Int] {
+    private func counts() throws -> [String: Int] { try Self.counts(store) }
+
+    private static func counts(_ store: FixtureDraftStore) throws -> [String: Int] {
         var counts = try store.rowCounts()
         counts["message_references"] = try store.count("message_references")
         return counts
@@ -181,8 +183,8 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         try addOriginal(10)
         try store.exec("INSERT INTO message_references VALUES (1, 10, 77, 1)")
         let before = try contents(), files = store.emlxFiles()
-        let mail = FakeDirectDraftMail { _ in
-            XCTAssertEqual(try self.store.count("message_references"), 2, "written before the upload request")
+        let mail = FakeDirectDraftMail { [store] _ in
+            XCTAssertEqual(try store!.count("message_references"), 2, "written before the upload request")
             throw MailError.scriptFailed(message: "fixture: Mail did not answer", code: -1)
         }
         do { _ = try await run(mail); XCTFail("expected the refusal") }
@@ -218,7 +220,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         let state = State()
         do {
             _ = try await call(mail, csv: csv, includeOriginal: includeOriginal) { path in
-                let record: @Sendable () -> Void = { state.counts = (try? self.counts()) ?? [:]; state.files = self.store.emlxFiles() }
+                let record: @Sendable () -> Void = { [store] in state.counts = (try? Self.counts(store!)) ?? [:]; state.files = store!.emlxFiles() }
                 if let whenChosen { path.originalChosen = { whenChosen(); record() } }
                 else if let whenRead { path.prefersTraditionalChinese = { whenRead(); record(); return false } }
                 else if let arrives = mail.onConfirm { mail.onConfirm = { try arrives($0); record() } }
@@ -341,9 +343,9 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
             ("no junk name", "could not be confirmed", { try self.addOriginal(10) }, { $0.names["junk"] = "" }),
             ("trash not confirmed", "could not be confirmed", { try self.addOriginal(10) }, { $0.unconfirmed = ["trash"] }),
             ("51 copies", "more than 50", { for row in 10...60 { try self.addOriginal(row) } }, { _ in }),
-            ("1000 in others", "more than 1000", {
+            ("1000 in others", "more than 1000", { [store] in
                 try self.addOriginal(10)
-                try self.store.exec("""
+                try store!.exec("""
                     WITH RECURSIVE n(i) AS (SELECT 1000 UNION ALL SELECT i + 1 FROM n WHERE i < 1999)
                     INSERT INTO messages (ROWID, message_id, sender, subject, mailbox, read, deleted)
                         SELECT i, \(DirectDraft.messageIdHash("p@x")), 1, 500, 3, 1, 0 FROM n;
@@ -370,18 +372,19 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         })
         XCTAssertTrue(arrived.contains("different messages"), arrived)
         try clearOriginals()
+        nonisolated(unsafe) let test = self   // Each change runs inside a call that this test waits for.
         let changes: [(String, @Sendable () -> Void)] = [
-            ("added", { try? self.addOriginal(20, body: "Another question\n") }),
-            ("moved", { try? self.store.exec("UPDATE messages SET mailbox = 8 WHERE ROWID = 10") }),
-            ("deleted", { try? self.store.exec("UPDATE messages SET deleted = 1 WHERE ROWID = 10") }),
-            ("another date", { try? self.store.exec("UPDATE messages SET date_sent = 1 WHERE ROWID = 10") }),
-            ("file rewritten", { try? self.addFile(10, body: "Other question\n") }),
-            ("file replaced", {
-                try? FileManager.default.removeItem(at: self.store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox"))
-                try? self.addFile(10)
+            ("added", { try? test.addOriginal(20, body: "Another question\n") }),
+            ("moved", { [store] in try? store!.exec("UPDATE messages SET mailbox = 8 WHERE ROWID = 10") }),
+            ("deleted", { [store] in try? store!.exec("UPDATE messages SET deleted = 1 WHERE ROWID = 10") }),
+            ("another date", { [store] in try? store!.exec("UPDATE messages SET date_sent = 1 WHERE ROWID = 10") }),
+            ("file rewritten", { try? test.addFile(10, body: "Other question\n") }),
+            ("file replaced", { [store] in
+                try? FileManager.default.removeItem(at: store!.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox"))
+                try? test.addFile(10)
             }),
-            ("file removed", { try? FileManager.default.removeItem(at: self.store.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox")) }),
-            ("download completes", { try? self.addFile(10) }),
+            ("file removed", { [store] in try? FileManager.default.removeItem(at: store!.mailRoot.appendingPathComponent("\(FixtureDraftStore.account)/INBOX.mbox")) }),
+            ("download completes", { try? test.addFile(10) }),
         ]
         for (name, change) in changes {
             let partial = name == "download completes"
@@ -523,7 +526,7 @@ final class DirectDraftReplyOutcomeTests: XCTestCase {
         try addOriginal(10)
         struct HookFailure: Error {}
         let csv = csvPath()
-        var directory = ""
+        nonisolated(unsafe) var directory = ""   // Set by the hook during the call below, and read after it.
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory) }
         do {
             _ = try await call(FakeDirectDraftMail { _ in XCTFail("no upload") }, csv: csv) { path in

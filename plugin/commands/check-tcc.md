@@ -7,7 +7,7 @@ allowed-tools: mcp__plugin_che-apple-mail-mcp_mail__check_fda, mcp__plugin_che-a
 
 使用者說「check TCC」「權限狀態」「草稿會走哪條路」「為什麼 create_draft 要開視窗」時用這個指令。它請 Claude Code 的二進位檔用 `--check-installs` 找出這台 Mac 上的兩個安裝、檢查每一個，再把結果整理成一張表（#817）。
 
-兩個安裝是各自授權的兩個二進位檔：
+兩個安裝是兩個不同的二進位檔（表裡的授權是誰的，見第 4 節）：
 
 - **Claude Code**：plugin wrapper 下載的 `~/bin/CheAppleMailMCP`
 - **Claude Desktop**：`.mcpb` extension 解壓在 `~/Library/Application Support/Claude/Claude Extensions/` 底下的 `server/CheAppleMailMCP`
@@ -24,17 +24,19 @@ B="$HOME/bin/CheAppleMailMCP"
 case "$HOME" in /*) HOME_OK=yes ;; *) HOME_OK=no ;; esac
 if [ "$HOME_OK" != yes ]; then
   echo "check-tcc: missing: HOME is not an absolute path, so ~/bin cannot be located; nothing is run"
-elif [ -L "$B" ] || [ ! -f "$B" ] || [ ! -x "$B" ]; then
-  echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing, not an executable regular file, or a symbolic link"
-elif ! /usr/bin/perl -e 'alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = sysread($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
+elif [ -L "$B" ] || { [ -e "$B" ] && [ ! -f "$B" ]; }; then
+  echo "check-tcc: not-run: ~/bin/CheAppleMailMCP is a symbolic link or not a regular file, so it is not run; restarting Claude Code alone may leave it in place"
+elif [ ! -f "$B" ] || [ ! -x "$B" ]; then
+  echo "check-tcc: missing: ~/bin/CheAppleMailMCP is missing or not executable"
+elif ! /usr/bin/perl -e 'use POSIX (); $SIG{ALRM} = "DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 30; open(my $f, "<", $ARGV[0]) or exit 2; binmode $f; my ($n, $tail, $buf) = (0, "", ""); while (1) { my $want = 536870913 - $n; $want = 1048576 if $want > 1048576; my $r = sysread($f, $buf, $want); exit 2 unless defined $r; exit 1 if $r == 0; $n += $r; exit 3 if $n > 536870912; my $w = $tail . $buf; exit 0 if index($w, $ARGV[1]) >= 0; $tail = length($w) > length($ARGV[1]) ? substr($w, 1 - length($ARGV[1])) : $w }' "$B" 'che-apple-mail-mcp/check-installs/1' 2>/dev/null; then
   echo "check-tcc: needs-update: ~/bin/CheAppleMailMCP does not have --check-installs (or could not be read within 30 s and 512 MB), so it is not run"
 else
-  /usr/bin/perl -e 'alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
+  /usr/bin/perl -e 'use POSIX (); $SIG{ALRM} = "DEFAULT"; POSIX::sigprocmask(POSIX::SIG_UNBLOCK(), POSIX::SigSet->new(POSIX::SIGALRM())); alarm 120; exec { $ARGV[0] } @ARGV or exit 127' "$B" --version --check-installs </dev/null
 fi
 ```
 <!-- check-tcc-call:end -->
 
-這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它；用 perl 從開啟的檔案讀，最多讀 512 MB、30 秒，讀不了也算沒有），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
+這一段先在二進位檔裡找 `--check-installs` 的標記字串（有這個旗標的版本都編進了它；用 perl 從開啟的檔案讀，最多讀 512 MB、30 秒，讀不了也算沒有），找到才執行：舊版不認得 `--check-installs`，有些連 `--version` 都不認得而直接啟動伺服器，從 2.1.0 到 6.0.0 的版本啟動時還會請 Mail 收信。wrapper 記的版本檔不能當證據：二進位檔與版本檔是分開換的，可能對不上。執行時兩個旗標一起給，`--check-installs` 優先，印出一個 JSON 物件；標準輸入關閉，外層時間上限 120 秒（時間到時二進位檔會先殺掉它正在執行的安裝，再結束；它正在用 `posix_spawn` 啟動安裝而這個呼叫卡住時，要等呼叫返回才會結束，所以可能超過 120 秒）。兩個時間上限都先把 `SIGALRM` 還原成預設並解除封鎖：呼叫端留下的「忽略」或「封鎖」會跟著 exec 傳下來，讓時間上限失效（#829）。它不跳授權視窗、不開設定面板、不啟動 Mail；Mail 關著時的情況還沒有實跑驗證過（[#819](https://github.com/PsychQuant/che-apple-mail-mcp/issues/819)）。
 
 這一段對 `~/bin/CheAppleMailMCP` 的檢查只看最後一段路徑：`~/bin` 本身若是 symlink 不會被擋下，檢查與執行之間檔案被換掉也擋不住。二進位檔對另一個安裝做的是同一類檢查再加一步：執行前重新解析路徑、比對檔案身分並確認標記，縮小但沒有消除這段空窗；它同樣接受 symlink 的 `~/bin` 資料夾（解析後的檔案本身不能是 symlink）。
 
@@ -42,7 +44,7 @@ fi
 
 輸出只有下面三種：
 
-- **`check-tcc:` 開頭的一行**：沒有執行二進位檔。`missing` 照第 3 節的 `binary-missing`、`needs-update` 照 `needs-update` 處理，並把那一行原樣告訴使用者。
+- **`check-tcc:` 開頭的一行**：沒有執行二進位檔。`missing` 照第 3 節的 `binary-missing`、`not-run` 照 `not-run`、`needs-update` 照 `needs-update` 處理，並把那一行原樣告訴使用者。
 - **JSON**：只有帶齊 `capability`、`installs`（陣列）與 `search_failures`（陣列）的物件，才照下面的規則畫表；缺任何一個，照下一點處理。
 - **其他任何輸出**（沒有輸出、只有一行版本號、結束碼不是 0）：說檢查沒有完成，把輸出原樣給使用者看，不推論原因，不執行別的東西。
 
@@ -85,7 +87,7 @@ JSON 的 `installs` 一個元素一列，只用 JSON 的欄位，不從別的地
 | `run-failed` | 把那個安裝的 `reason` 原樣給使用者看，不猜原因 |
 | `binary-missing`（含 `check-tcc: missing`） | 把 `reason` 給使用者看，再依安裝給復原步驟：Claude Code 重新啟動 Claude Code，讓 plugin 的 wrapper 重新下載 `~/bin/CheAppleMailMCP`（`HOME` 不是絕對路徑時先修正它）；Claude Desktop 重新安裝 `.mcpb` 再完全退出（⌘Q）重開。完成後再跑一次這個指令 |
 | `changed` | 找到之後到執行之前，那個檔案變了（例如 wrapper 剛更新）；再跑一次這個指令 |
-| `not-run` | 照 `reason` 說明為什麼不執行，只有這三種：(1) 檔案或 extension 解析 symlink 後落在 extension 或 extensions 資料夾外面、`~/bin` 的是 symlink：請使用者自己看那個檔案；(2) 讀不了二進位檔、沒辦法確認它有沒有 `--check-installs`：把 `reason` 給使用者看，請他確認那個檔案；(3) 其他：把 `reason` 原樣給使用者看。三種都不建議改系統設定 |
+| `not-run`（含 `check-tcc: not-run`） | `check-tcc: not-run`：`~/bin/CheAppleMailMCP` 是 symlink、資料夾或其他不是一般檔案的東西。只重新啟動不一定會換掉它：wrapper 看到那裡有可以執行的東西時可能會留著它。請使用者看它是什麼、是不是自己放的；確定不要了，由使用者自己把它移到別的地方，再重新啟動 Claude Code 讓 wrapper 下載，然後再跑一次這個指令。JSON 裡的 `not-run`：照 `reason` 說明為什麼不執行，只有這三種：(1) 檔案或 extension 解析 symlink 後落在 extension 或 extensions 資料夾外面、`~/bin` 的是 symlink：請使用者自己看那個檔案；(2) 讀不了二進位檔、沒辦法確認它有沒有 `--check-installs`：把 `reason` 給使用者看，請他確認那個檔案；(3) 其他：把 `reason` 原樣給使用者看。三種都不建議改系統設定 |
 | `search_failures` 的一項 | 照 `place` 與 `reason` 說明哪裡讀不到，不推論那裡沒有安裝 |
 | 任何 `[granted]` | 這次執行看到的授權不需要改；寫信仍然失敗時，在失敗的伺服器上跑 `check_*`，並看報告寫明它沒有讀的前提（System Events 的 Automation、直接寫入的 opt-in 與條件） |
 | Full Disk Access `[denied]` | 先在失敗的伺服器上跑 `check_fda`；它也是 denied，就照它的指引加入它列出的對象 |

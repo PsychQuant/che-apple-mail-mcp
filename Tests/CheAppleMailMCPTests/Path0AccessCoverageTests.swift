@@ -1,5 +1,5 @@
 import Foundation
-import MCP
+import CheMCPKit
 import XCTest
 @testable import CheAppleMailMCP
 @testable import MailSQLite

@@ -28,7 +28,7 @@ Apple Mail MCP server for macOS,加上 Foresay-derived confirmation protocol + I
 ### Commands
 - `/archive-mail` — 歸檔指定聯絡人的郵件到 Markdown(v2.7.0+ 加入 confirmation phases、v2.8.0+ 用 `.claude/.mail/` namespace)
 - `/archive-mail-registry` — 全域目標清單／檢查／歷史快照／分派規劃及復原
-- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後按已確認目的地分派
+- `/archive-mail-tree` — 保留各層候選，以共同 intake 捕捉後分派：不帶 filter 是整棵樹的執行，按各目標 config 的認領結果分派；帶 filter 按已確認的目的地分派。已登錄目標的零參數 `/archive-mail` 也走這條，涵蓋整棵樹（#884）
 - `/archive-mail-view` — 從 `threads.json` 生成 thread 聚合視圖
 - `/archive-mail-rebuild-threads` — 從 per-email md 重建 thread index
 - `/archive-mail-migrate`(v2.8.0+)— 一次性把舊 archive 的 indices + config 搬到 `.claude/.mail/` namespace
@@ -173,11 +173,11 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 ### 全域歸檔目標（mail#363）
 
-`~/.claude/.mail/archives.json` 與 identity.yaml 分開，使用者明確維護。version 1 的 targets 每項包含 id、parent_id、workspace、config_file、output_dir、index_file、purpose、filter_axis；可選 attachment_roots 宣告 workspace／output 外的附件目錄。路徑全為絕對路徑；父子為組織關係，不從目錄推導。index 所在目錄亦須各自獨立，以綁定 threads.json。父層 output 就是 intake，未知或跨支線歧義留 intake。
+`~/.claude/.mail/archives.json` 與 identity.yaml 分開，使用者明確維護。version 1 的 targets 每項包含 id、parent_id、workspace、config_file、output_dir、index_file、purpose、filter_axis；可選 attachment_roots 宣告 workspace／output 外的附件目錄。路徑全為絕對路徑；父子為組織關係，不從目錄推導。index 所在目錄亦須各自獨立，以綁定 threads.json。父層 output 就是 intake，跨支線歧義留 intake；沒有目標認領的信，帶 filter 時留 intake，整棵樹的執行不收。
 
-詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone），missing/corrupt index 拒絕不完整快照。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
+詳見 [registry 命令](commands/archive-mail-registry.md) 的完整 schema 與 JSON 範例。註冊樹內去重讀全部 index（含 tombstone）。缺少或損壞的 index、不能列出的登錄資料夾：預設與帶 filter 的執行拒絕不完整快照；零參數執行（`--skip-unreadable`）略過該非根目標並扣住它的信，根目標或任何 config 讀不到仍停止（#884）。未登錄者保留 legacy；樹外 distributed_archives 仍是額外只讀來源。
 
-[樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。helper 使用 Python 3.9+ 與標準函式庫，不下載套件。
+[樹狀歸檔](commands/archive-mail-tree.md) 先預覽 corpus／目的地，再用完整 staging bundle 執行。journal 證明本輪檔案所有權；目的地驗證後才更新來源 tombstone／清除副本。executor complete 還需對 reconcile_targets 跑 threads/date/index gate。兩個 helper 是伺服器執行檔的 `--archive-registry` 與 `--archive-distribution`，經 `scripts/mail-tool.sh` 呼叫（#900）。
 
 ### `.claude/.mail/config.yaml` Schema
 
@@ -187,7 +187,7 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 
 | 欄位 | 型別／未設定時 | 消費位置與用途 |
 |---|---|---|
-| `filters` | 字串清單；無預設搜尋對象 | 零參數模式必須有非空清單，做 OR 搜尋；有命令列 filter 時採用命令列。 |
+| `filters` | 字串清單；無預設搜尋對象 | 零參數模式必須有非空清單，做 OR 搜尋；有命令列 filter 時採用命令列。已登錄的目標例外：零參數收整棵樹，清單可以是空的（#884）。 |
 | `output_dir` | 路徑字串；依 workspace layout 判定 | 命令列第二參數 > config > layout detection > `communication/emails`。相對路徑以 workspace root 為準。 |
 | `last_archived` | 日期（`YYYY-MM-DD`），或帶 `Z`／offset 的日期時間；未設定不加時間界線 | Step 1.0 傳給搜尋的 `date_from`；`last_archived`／`both` 去重策略另檢查日期，Step 1.6 讀不出來或帶時間卻沒有時區就停止。值須寫在 key 同一行。 |
 | `exclude_mailboxes` | 字串清單；空清單 | 搜尋時排除指定 mailbox。條目若是 `Inbox`／`Drafts`／`Sent`／`Trash`／`Junk`（不分大小寫），先展開成該帳號 `get_special_mailboxes` 的實名再比對，字面條目保留；完整路徑或末段相等就排除，只靠末段相等排除的匣（可能是使用者自建資料夾）列在 Step 7 報告，不中止；展開不到實名或字面條目在所有帳號都不存在時印警告（不以搜尋零命中判定）。不寫 `Junk` 時垃圾郵件匣照舊進 corpus。 |
@@ -197,8 +197,8 @@ compose/create_draft/update_draft 支援 signature 物件（mail_default／none�
 | `distributed_archives` | 歸檔目錄字串清單；空清單 | Step 2.1 讀取已分派歸檔的 Message-ID，併入 capture 層去重集合。 |
 | `sender_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的寄件人符合此軸條件。 |
 | `sender_excludes` | 字串清單；空清單不排除 | Step 4.0：任一寄件人符合即排除整個 thread。 |
-| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To／Cc 符合此軸條件。 |
-| `recipient_excludes` | 字串清單；空清單不排除 | Step 4.0：任一 To／Cc 符合即排除整個 thread。 |
+| `recipient_includes` | 字串清單；空清單不限制 | Step 4.0：每個 thread 至少一封信的 To 符合此軸條件（搜尋列沒有 Cc）。thread 裡有搜尋列沒帶 `to` 時不丟，報告列出數量（#663）。 |
+| `recipient_excludes` | 字串清單；空清單不排除 | Step 4.0：任一 To 符合即排除整個 thread；只在 Cc 的地址不會命中（#663）。 |
 | `subject_includes` | 字串清單；空清單不限制 | Step 4.0：thread 的 bare subject 符合此軸條件。 |
 | `subject_excludes` | 字串清單；空清單不排除 | Step 4.0：bare subject 符合即排除整個 thread。 |
 | `attachment_routing` | 物件；未設定採下列六個內建值 | Step 2／5.5 的附件分類與目標目錄；逐子欄位套用：未提及沿用內建值，明寫整組 replace，不 append。 |
@@ -258,8 +258,8 @@ participant_aliases:
 ```
 
 - **附件物件**：六個子欄位為 `data_extensions`、`document_extensions`、`data_keywords`、`document_keywords`、`data_dir`、`documents_dir`；上例列出內建值。這個物件由 Step 2 的 YAML 設定讀取步驟處理，上例的 inline 清單沿用該步驟格式，不是下述 Step 1.0 的清單 parser。自訂時逐子欄位 replace：省略沿用內建值，明寫清單完整取代、`[]` 或空值停用該清單；清單項目轉小寫、空項目丟棄；兩個目錄須為非空字串。未知鍵與型別錯誤具名警告、忽略該鍵，其他合法覆寫仍生效。分類先比使用者寫的清單、再比沿用內建的清單，各自先比檔名 keyword（data 優先）再比副檔名（data 優先），皆未命中則歸類為 document。**BREAKING**：以往沒寫的四個清單是空的，現在沿用內建值；命中你寫的清單的檔案不變，沒命中任何你寫的清單的檔案會再比內建清單（例如 `.csv`、`.xlsx` 可能改歸 data），只寫兩個目錄的設定受影響最大。要維持舊行為請把不要的清單明寫為 `[]`；四個清單都寫出的設定不變。data 寫入 `data_dir`，document 寫入 `documents_dir/{email_md_stem}/`。**沒有頂層 `attachments_dir` 設定或別名**；要改一般附件目錄請用 `attachment_routing.documents_dir`。
-- **兩層篩選**：`filters`／`subject_keywords`／`exclude_mailboxes` 決定搜尋範圍；六個 includes／excludes 在 fetch 後、dedup 前縮小 thread 集合。非空 includes 的每一個軸都必須命中；同軸清單內任一項命中即可。任何 excludes 命中就排除整個 thread，不因另一封信命中 includes 而保留。
-- **比對內容**：不分大小寫的子字串；寄件人及 To／Cc 去除 display name 後比對 email，subject 去除回覆／轉寄前綴後比對。recipient refinement 不宣稱涵蓋 Bcc。空清單、未設定或空項目都不增加該軸限制。
+- **兩層篩選**：`filters`／`subject_keywords`／`exclude_mailboxes` 決定搜尋範圍；六個 includes／excludes 在 fetch 後、dedup 前縮小 thread 集合。非空 includes 的每一個軸都必須命中（例外：已知的 To 都沒命中，而 thread 裡有搜尋列沒帶 `to` 時，收件人軸無法判定，保留並計入 `/archive-mail` 的報告，#663）；同軸清單內任一項命中即可。任何 excludes 命中就排除整個 thread，不因另一封信命中 includes 而保留。
+- **比對內容**：不分大小寫的子字串；寄件人及 To 去除 display name 後比對 email，subject 去除回覆／轉寄前綴後比對。recipient refinement 只看 To，不涵蓋 Cc 與 Bcc。空清單、未設定或空項目都不增加該軸限制。
 - **目前清單 parser**：`filters`、`exclude_mailboxes`、`distributed_archives` 的非空值也必須使用兩格縮排的 block-style 清單。`exclude_mailboxes`／`distributed_archives` 寫成非空 inline list 會被當成空清單而沒有警告，分別失去排除／跨目錄去重效果；零參數模式的 inline `filters` 會得到無 filter 錯誤。六個 refinement 欄位接受 `[]`、空 key，或下例兩格縮排的 block-style 清單；不接受非空 inline list 或 scalar。不要在 key／項目後加 inline comment，也不要替項目加額外引號，因為目前 shell 片段保留原始文字。一般 YAML 支援的寫法不等於此片段都能正規化。
 
 ```yaml

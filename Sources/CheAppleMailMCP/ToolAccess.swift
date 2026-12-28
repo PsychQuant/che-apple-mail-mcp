@@ -1,4 +1,4 @@
-import MCP
+import CheMCPKit
 
 /// What each tool does to mail, files and the outside world, as MCP annotations
 /// (#601, #621).
