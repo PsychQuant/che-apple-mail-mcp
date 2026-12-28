@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.1] - 2026-12-28
+
+### Changed
+
+- The server and the Claude Code plugin have the same version number from now
+  on, so the number goes from 6.4.0 to 7.0.1. Claude Code replaces an installed
+  plugin only when the plugin's own number changes, and one number for both
+  makes it plain which server a plugin brings. The server itself has no change
+  since 6.4.0. What is new is in the plugin: how it downloads and installs this
+  server ([#845](https://github.com/PsychQuant/che-apple-mail-mcp/issues/845),
+  [#913](https://github.com/PsychQuant/che-apple-mail-mcp/issues/913)); see
+  [plugin/CHANGELOG.md](plugin/CHANGELOG.md).
+
 ## [6.4.0] - 2026-12-28
 
 ### Added
