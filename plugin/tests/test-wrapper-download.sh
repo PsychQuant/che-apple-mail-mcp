@@ -310,12 +310,12 @@ assert "spawn2 degraded_pin persists" "grep -q '\"degraded_pin\":\"2.99.0\"' $RU
 echo "Case 7: pin TRANSIENTLY unreachable + binary installed — keep installed, no marker, converge later (H1)"
 # ============================================================
 reset_state
-seed_installed "OLD-RUN-300" "3.0.0"
+seed_installed "OLD-RUN-298" "2.98.0"
 write_plugin_json "2.99.0"
 printf '503\n' > "$SCEN/api_pinned.code"
 run_wrapper
 assert "transient disclosed" "grep -q 'transient failure resolving pinned' $TEST_DIR/err.txt"
-assert "keeps installed" "grep -q OLD-RUN-300 $TEST_DIR/out.txt"
+assert "keeps installed" "grep -q OLD-RUN-298 $TEST_DIR/out.txt"
 assert "NO marker written" "[ ! -f $MARKER ]"
 # #398 R2 (reproduced): stamping degraded_pin here made the hook suppress the
 # kill, and the kill is the ONLY thing that makes Claude Code respawn us — so
@@ -408,7 +408,7 @@ assert "degraded note printed" "grep -q 'degraded mode' $TEST_DIR/err.txt"
 assert "no kill message" "! grep -q 'Killing stale' $TEST_DIR/err.txt"
 assert "PID survives" "ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
 # negative control: same mismatch WITHOUT degraded_pin -> kill fires
-printf '{"pid":%d,"started_at":1,"version_at_spawn":"3.0.0","degraded_pin":""}\n' "$MOCK_PID" > "$RUNTIME"
+printf '{"pid":%d,"started_at":1,"version_at_spawn":"2.98.0","degraded_pin":""}\n' "$MOCK_PID" > "$RUNTIME"
 : > "$TEST_DIR/err.txt"
 HOME="$TEST_HOME" "$FAKE_PLUGIN/hooks/session-start.sh" 2> "$TEST_DIR/err.txt"
 sleep 0.5
@@ -1026,7 +1026,7 @@ seed_installed "UNUSED" "2.99.0"
 write_plugin_json "2.99.0"
 cat > "$TEST_HOME/bin/CheAppleMailMCP" <<'NATIVE_FIXTURE'
 #!/bin/bash
-printf '{"pid":%d,"started_at":1,"version_at_spawn":"3.0.0","version_source":"binary","degraded_pin":""}\n' "$$" > "$HOME/bin/.CheAppleMailMCP.runtime.json"
+printf '{"pid":%d,"started_at":1,"version_at_spawn":"2.98.0","version_source":"binary","degraded_pin":""}\n' "$$" > "$HOME/bin/.CheAppleMailMCP.runtime.json"
 echo CONCURRENT-B
 NATIVE_FIXTURE
 run_wrapper
@@ -1195,6 +1195,124 @@ if [ "$NONREG_OK" = yes ]; then
         'grep -Fq "\"version_at_spawn\":\"unknown\"" "$RUNTIME"'
 fi
 rm -f "$NONREG_MANIFEST"
+
+# ============================================================
+# spec-example: shared-binary-install / which binary runs
+echo "Case 49 (#845): a session with an older pin keeps the newer binary"
+# ============================================================
+write_plugin_json_rollback() {
+    printf '{"name":"test","version":"9.9.9","binary_version":"%s","binary_rollback_from":"%s"}\n' "$1" "$2" \
+        > "$FAKE_PLUGIN/.claude-plugin/plugin.json"
+}
+reset_state
+write_plugin_json "2.99.0"; seed_installed "NEWER" "2.100.0"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "OLDER"; write_matching_sha
+run_wrapper
+assert "the newer binary runs" "grep -q NEWER $TEST_DIR/out.txt"
+assert "nothing was asked or downloaded" "[ ! -s $TEST_DIR/curl-urls.log ]"
+assert "stderr names both versions" "grep -q 'installed v2.100.0 is newer than the v2.99.0 of this session' $TEST_DIR/err.txt"
+assert "the sidecar still says 2.100.0" "[ \"\$(cat $SIDECAR)\" = 2.100.0 ]"
+assert "the runtime record says what runs, not the pin" "grep -q '\"version_at_spawn\":\"2.100.0\"' $RUNTIME"
+assert "no degraded pin is claimed" "grep -q '\"degraded_pin\":\"\"' $RUNTIME"
+
+echo "Case 50 (#845): an older binary is still replaced, and so is one that cannot be compared"
+for installed in 2.9.0 2.98.9 NONE garbage 3.0; do
+    reset_state
+    write_plugin_json "2.99.0"; seed_installed "OLD-IMAGE" "$installed"
+    write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED"; write_matching_sha
+    run_wrapper
+    assert "installed $installed: the pinned binary is installed" "grep -q PINNED $TEST_DIR/out.txt"
+done
+
+# spec-example: shared-binary-install / a withdrawn release
+echo "Case 51 (#845): a release can be withdrawn on purpose"
+reset_state
+write_plugin_json_rollback "2.99.0" "2.100.0"; seed_installed "WITHDRAWN" "2.100.0"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "ROLLED-BACK"; write_matching_sha
+run_wrapper
+assert "the withdrawn version is replaced by the pin" "grep -q ROLLED-BACK $TEST_DIR/out.txt"
+reset_state
+write_plugin_json_rollback "2.99.0" "2.100.0"; seed_installed "FIXED-LATER" "2.100.1"
+run_wrapper
+assert "a later version than the withdrawn one is kept" "grep -q FIXED-LATER $TEST_DIR/out.txt"
+
+# spec-example: shared-binary-install / a newer server at session start
+echo "Case 52 (#845): the hook leaves a newer server running, and stops a withdrawn one"
+hook_with() { # <running version>
+    ( exec -a CheAppleMailMCP-mock sleep 1000 ) >/dev/null 2>&1 &
+    MOCK_PID=$!
+    echo "$MOCK_PID" >> "$TEST_DIR/mock_pids"
+    sleep 0.2
+    printf '{"pid":%d,"started_at":1,"version_at_spawn":"%s","degraded_pin":""}\n' "$MOCK_PID" "$1" > "$RUNTIME"
+    : > "$TEST_DIR/err.txt"
+    HOME="$TEST_HOME" "$FAKE_PLUGIN/hooks/session-start.sh" 2> "$TEST_DIR/err.txt"
+    sleep 0.3
+}
+reset_state; mkdir -p "$TEST_HOME/bin"
+write_plugin_json "2.99.0"; hook_with 2.100.0
+assert "a newer server is not stopped" "ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
+assert "…and nothing is said about it" "! grep -q 'Killing stale' $TEST_DIR/err.txt"
+hook_with 2.98.0
+assert "an older server is stopped" "! ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
+write_plugin_json_rollback "2.99.0" "2.100.0"; hook_with 2.100.0
+assert "a withdrawn server is stopped, so that the pin is installed" "! ps -p $MOCK_PID -o pid= >/dev/null 2>&1"
+
+# spec-example: shared-binary-install / a newer version arrives during the download
+echo "Case 53 (#845): a newer version installed during the download is not written over"
+reset_state
+seed_installed "OLD-298" "2.98.0"; write_plugin_json "2.99.0"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+: > "$SCEN/pause-download"
+HOME="$TEST_HOME" PATH="$RUN_PATH" WRAPPER_TEST_SCEN="$SCEN" \
+    bash "$FAKE_PLUGIN/bin/che-apple-mail-mcp-wrapper.sh" > "$TEST_DIR/out.txt" 2> "$TEST_DIR/err.txt" &
+WRAPPER_PID=$!
+for _ in $(seq 1 1500); do [ -f "$SCEN/download-ready" ] && break; sleep 0.02; done
+seed_installed "NEWER-2100" "2.100.0"
+: > "$SCEN/release-download"; wait "$WRAPPER_PID"
+assert "the newer binary runs" "grep -q NEWER-2100 $TEST_DIR/out.txt"
+assert "its version stays recorded" "[ \"\$(cat $SIDECAR)\" = 2.100.0 ]"
+assert "stderr says why the download was dropped" "grep -q 'v2.100.0 was installed meanwhile' $TEST_DIR/err.txt"
+assert "no marker, and no temporary file" "[ ! -f $MARKER ] && ! find $TEST_HOME/bin -name '*.tmp.*' | grep -q ."
+
+# spec-example: shared-binary-install / the two records disagree
+echo "Case 54 (#845): the sidecar and the last server disagree about the version"
+records() { # <sidecar> <last server> <which file is later: binary|record>
+    reset_state; write_plugin_json "2.99.0"; seed_installed "IMAGE" "$1"
+    printf '{"pid":1,"started_at":1,"version_at_spawn":"%s","version_source":"binary","degraded_pin":""}\n' "$2" > "$RUNTIME"
+    if [ "$3" = binary ]; then touch -t 202601010000 "$RUNTIME"; else touch -t 202601010000 "$TEST_HOME/bin/CheAppleMailMCP"; fi
+    write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+    run_wrapper
+}
+records 2.100.0 2.100.5 record;  assert "both are newer than the pin: kept" "grep -q IMAGE $TEST_DIR/out.txt"
+records 2.99.0 2.100.0 record;   assert "a build copied in by hand reported itself newer: kept" "grep -q IMAGE $TEST_DIR/out.txt"
+assert "…and nothing was asked or downloaded" "[ ! -s $TEST_DIR/curl-urls.log ]"
+records 2.100.0 2.99.0 binary;   assert "the file is later than the last server: the sidecar counts, kept" "grep -q IMAGE $TEST_DIR/out.txt"
+records 2.100.0 2.99.0 record;   assert "the last server ran this very file and was not newer: the pin is installed" "grep -q PINNED-299 $TEST_DIR/out.txt"
+records 2.98.0 2.97.0 record;    assert "neither is newer: the pin is installed" "grep -q PINNED-299 $TEST_DIR/out.txt"
+
+echo "Case 55 (#845): taking the marker away still asks for the pin again"
+reset_state
+write_plugin_json "2.99.0"; seed_installed "FALLBACK-2100" "2.100.0"
+printf '{"pid":1,"started_at":1,"version_at_spawn":"2.100.0","version_source":"binary","degraded_pin":"2.99.0"}\n' > "$RUNTIME"
+write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha
+run_wrapper
+assert "the pin replaces its own fallback" "grep -q PINNED-299 $TEST_DIR/out.txt"
+
+echo "Case 56 (#845): what is said, and a fallback that is older than what is installed"
+records 2.101.0 2.100.0 binary;  assert "both newer, the file is later: the message names the sidecar" "grep -q 'installed v2.101.0 is newer' $TEST_DIR/err.txt"
+reset_state
+write_plugin_json "2.99.0"; seed_installed "FALLBACK-2100" "2.100.0"
+printf '{"pid":1,"started_at":1,"version_at_spawn":"2.100.0","version_source":"binary","degraded_pin":"2.99.0"}\n' > "$RUNTIME"
+printf '503\n' > "$SCEN/api_pinned.code"; run_wrapper
+assert "marker gone, GitHub does not answer: the stand-in runs" "grep -q FALLBACK-2100 $TEST_DIR/out.txt"
+rm "$SCEN/api_pinned.code"; write_api api_pinned "2.99.0" yes; write_mock_binary_content "PINNED-299"; write_matching_sha; run_wrapper
+assert "…and the next start asks for the pin again, as the message says" "grep -q PINNED-299 $TEST_DIR/out.txt"
+reset_state
+write_plugin_json "2.101.0"; seed_installed "KEPT-2100" "2.100.0"
+write_api api_latest "2.99.0" yes; write_mock_binary_content "LATEST-299"; write_matching_sha; run_wrapper
+# spec-example: shared-binary-install / the pin is missing and the last release is older
+assert "the pin is missing and the last release is older: the installed one is kept" "grep -q KEPT-2100 $TEST_DIR/out.txt"
+assert "…and the miss is remembered" "grep -q '^2.101.0 [0-9]* miss' $MARKER"
 
 # ============================================================
 echo ""
