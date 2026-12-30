@@ -11,6 +11,15 @@ public struct LocalIMAPIdentity: Equatable, Sendable {
     public let uidValidity: UInt32
     public let messageID: String
 
+    /// Byte for byte, as the first check compares the caller's values (#783). `String` equality also
+    /// accepts canonically equivalent spellings, and a server may hold a mailbox under each of two.
+    /// A new property has to be added here too.
+    public static func == (a: Self, b: Self) -> Bool {
+        func same(_ x: String, _ y: String) -> Bool { x.utf8.elementsEqual(y.utf8) }
+        return a.uid == b.uid && a.uidValidity == b.uidValidity && same(a.accountID, b.accountID)
+            && same(a.mailbox, b.mailbox) && same(a.messageID, b.messageID)
+    }
+
     public static func draftReceipt(accountID: String, mailbox: String, uid: UInt32,
                                     uidValidity: UInt32, messageID: String) -> Self? {
         guard UUID(uuidString: accountID) != nil, !mailbox.isEmpty,

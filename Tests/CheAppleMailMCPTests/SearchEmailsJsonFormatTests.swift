@@ -86,7 +86,8 @@ final class SearchEmailsJsonFormatTests: XCTestCase {
             mailboxPath: "[Gmail]/INBOX",
             isRead: true,
             isFlagged: false,
-            toRecipients: ["bob@example.com", "charlie@example.com"]
+            toRecipients: ["bob@example.com", "charlie@example.com"],
+            ccRecipients: ["dana@example.com"]
         )
         let dict = CheAppleMailMCPServer.formatSearchResultForJSON(r)
 
@@ -96,6 +97,7 @@ final class SearchEmailsJsonFormatTests: XCTestCase {
         XCTAssertEqual(dict["account_name"] as? String, "Alice's Gmail")
         XCTAssertEqual(dict["mailbox"] as? String, "[Gmail]/INBOX")
         XCTAssertEqual(dict["to"] as? [String], ["bob@example.com", "charlie@example.com"])
+        XCTAssertEqual(dict["cc"] as? [String], ["dana@example.com"])
         // date_received is ISO 8601 formatted — check format prefix
         XCTAssertTrue(
             (dict["date_received"] as? String)?.hasPrefix("2023") ?? false,

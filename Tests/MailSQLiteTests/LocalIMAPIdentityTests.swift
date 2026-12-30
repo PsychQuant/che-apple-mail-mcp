@@ -63,6 +63,42 @@ final class LocalIMAPIdentityTests: XCTestCase {
         XCTAssertThrowsError(try read(501))
     }
 
+    // spec-example: verified-imap-mutations / a mailbox respelled during verification is another mailbox
+    /// The IMAP tools read the identity twice and compare the two. Two spellings of one name that
+    /// Unicode calls equivalent are two mailboxes to a server (#783).
+    func testTheSecondReadComparesTheMailboxByteForByte() throws {
+        let composed = "Caf\u{E9}", decomposed = "Cafe\u{301}"
+        XCTAssertEqual(composed, decomposed, "String equality does not tell them apart")
+        for (name, encoded) in [(composed, "Caf%C3%A9"), (decomposed, "Cafe%CC%81")] {
+            // On APFS both names lead to one directory.
+            let folder = root.appendingPathComponent(id + "/\(name).mbox")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try PropertyListSerialization.data(fromPropertyList: ["UIDVALIDITY": "700"], format: .binary, options: 0)
+                .write(to: folder.appendingPathComponent("Info.plist"))
+            try execute("UPDATE mailboxes SET url='imap://\(id)/\(encoded)'")
+            XCTAssertTrue(try read().mailbox.utf8.elementsEqual(name.utf8))
+        }
+        let second = try read()
+        XCTAssertEqual(second, try read())
+        try execute("UPDATE mailboxes SET url='imap://\(id)/Caf%C3%A9'")
+        XCTAssertNotEqual(try read(), second)
+    }
+
+    func testIdentitiesAreEqualOnlyWhenEveryFieldIs() throws {
+        func identity(account: String? = nil, mailbox: String = "Caf\u{E9}", uid: UInt32 = 501,
+                      validity: UInt32 = 700, messageID: String = "<one@example.invalid>") throws -> LocalIMAPIdentity {
+            try XCTUnwrap(LocalIMAPIdentity.draftReceipt(accountID: account ?? id, mailbox: mailbox, uid: uid,
+                                                         uidValidity: validity, messageID: messageID))
+        }
+        let first = try identity()
+        XCTAssertEqual(first, try identity())
+        XCTAssertNotEqual(first, try identity(mailbox: "Cafe\u{301}"))
+        XCTAssertNotEqual(first, try identity(account: "22222222-2222-4222-8222-222222222222"))
+        XCTAssertNotEqual(first, try identity(uid: 502))
+        XCTAssertNotEqual(first, try identity(validity: 701))
+        XCTAssertNotEqual(first, try identity(messageID: "<two@example.invalid>"))
+    }
+
     func testConflictingRowsOrPendingActionsCannotIdentifyAMessage() throws {
         for sql in [
             "UPDATE messages SET deleted=1", "UPDATE messages SET flags=2", "UPDATE messages SET flags=1",

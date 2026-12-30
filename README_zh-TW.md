@@ -361,7 +361,7 @@ compose_email、create_draft、update_draft 支援 signature 物件：`{"mode":"
 
 | 欄位 | 意義 |
 |------|------|
-| `results` | 結果物件陣列（每個物件的欄位與信封化之前相同）。`search_emails` 的物件含 `id`、`subject`、`sender`、`date_received`、`account_name`、`mailbox`、`to`，以及可解析帳號 UUID 時的 `account_id`；`list_emails` 的物件含 `id`、`subject`、`sender`。 |
+| `results` | 結果物件陣列（每個物件的欄位與信封化之前相同）。`search_emails` 的物件含 `id`、`subject`、`sender`、`date_received`、`account_name`、`mailbox`、`to`、`cc`，以及可解析帳號 UUID 時的 `account_id`；`list_emails` 的物件含 `id`、`subject`、`sender`。 |
 | `returned` | `results` 中的物件數量 |
 | `limit` | 此次查詢實際套用的 `limit` |
 | `truncated` | 當尚有未回傳的結果時為 `true`——**調高 `limit` 或縮小查詢範圍**以取得其餘結果（SQLite 快速路徑為確定判斷，AppleScript 後備路徑為盡力而為的啟發式，見下） |
@@ -538,7 +538,7 @@ claude
 }
 ```
 
-- `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。資料不一致時先同步並重新搜尋。
+- `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。沒給時，不會核對它是不是你先前看到的那封信，只確認這個編號對應伺服器上的一封信，而且在這次呼叫期間沒有改變。資料不一致時先同步並重新搜尋。
 - `flag_email` 使用 `flagged` 布林值。新建的伺服器草稿若尚未同步，這兩個工具可將含 `uid`、`uid_validity`、`message_id`、`mailbox` 且結果為 `appended` 的完整回應傳入 `draft_receipt`，另給 `account_id`、`account_name` 和 `mailbox`。此時省略 `id` 與 `expected_message_id`，程式會重新核實草稿匣及草稿旗標。
 - `move_email`、`copy_email` 使用 `from_mailbox` 與 `to_mailbox`，只支援同帳號。寫入前若目的地已有相同 Message-ID 就拒絕。這個檢查只降低重複的機率，不能保證不重複：另一個用戶端可能在檢查與寫入之間動到目的地的這封信，這時寫入可能已經發生；事後核對不符時，結果是 `unknown`，請到伺服器上查看信箱。`delete_email` 對垃圾桶做同樣的檢查，限制也相同，而且只移到伺服器明確標示的垃圾桶。複製需 UIDPLUS，移動及移到垃圾桶另需原生 MOVE。不會清空信箱。
 - `confirmed` 表示伺服器已回讀確認，`unchanged` 表示狀態原本就相符。寫入前的身分核對失敗會回報 `IMAP_REFUSED`。寫入後無法確認時回報 `unknown`，請先核對伺服器，不要直接重試。本機索引等下次同步才更新。

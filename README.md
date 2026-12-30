@@ -442,7 +442,7 @@ Both tools return an **envelope object** `{ results, returned, limit, truncated 
 
 | Field | Meaning |
 |-------|---------|
-| `results` | Array of result objects (per-object fields unchanged from the pre-envelope shape). `search_emails` objects carry `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox`, `to`, plus `account_id` when the account UUID is resolvable. `list_emails` objects carry `id`, `subject`, `sender`. |
+| `results` | Array of result objects (per-object fields unchanged from the pre-envelope shape). `search_emails` objects carry `id`, `subject`, `sender`, `date_received`, `account_name`, `mailbox`, `to`, `cc`, plus `account_id` when the account UUID is resolvable. `list_emails` objects carry `id`, `subject`, `sender`. |
 | `returned` | Number of objects in `results` |
 | `limit` | Effective `limit` applied to the query |
 | `truncated` | `true` when more results are available than were returned — **raise `limit` or narrow the query** to retrieve the rest (definitive on the SQLite fast path; a best-effort heuristic on the AppleScript fallback — see below) |
@@ -949,7 +949,7 @@ Check that the running server lists `transport` for the tool in `tools/list`. Ol
 }
 ```
 
-- Use the configured account address for `account_name`. The server resolves the local row `id` and checks the account, exact mailbox, UID, UIDVALIDITY and Message-ID. Optionally pin the expected Message-ID with `expected_message_id`. If the identity is stale, synchronize and search again.
+- Use the configured account address for `account_name`. The server resolves the local row `id` and checks the account, exact mailbox, UID, UIDVALIDITY and Message-ID. Optionally pin the expected Message-ID with `expected_message_id`. Without it nothing compares the message with the one you looked at: the checks then only establish that the row names one message on the server and did not change during the call. If the identity is stale, synchronize and search again.
 - For `flag_email` supply the boolean `flagged`. For either flag tool, a new server draft can be selected by passing the complete `appended` response with `uid`, `uid_validity`, `message_id` and `mailbox` as `draft_receipt`. Supply the matching `account_id`, `account_name` and `mailbox`. Omit both `id` and `expected_message_id`. The tool verifies the drafts mailbox and the stored Draft flag.
 - For `move_email` and `copy_email`, use `from_mailbox` and `to_mailbox` within one account. Before it writes, the tool refuses a destination that already contains the same Message-ID. That check lowers the chance of a duplicate but does not rule one out: another client can change this message's place in the destination between the check and the write. The write may then already have happened; when the check after it does not agree, the outcome is `unknown`, so look at the mailboxes on the server. `delete_email` makes the same check, with the same limit, on the Trash mailbox. It only moves the message to a uniquely server-marked Trash mailbox. Copy requires UIDPLUS. Moves also require native MOVE. No mailbox-wide expunge is used.
 - `confirmed` means the server state was read back. `unchanged` means the requested flag was already set as requested. `IMAP_REFUSED` means an identity or capability check stopped the write. An `unknown` outcome after dispatch requires independent reconciliation before any retry. Local data catches up when Mail syncs.

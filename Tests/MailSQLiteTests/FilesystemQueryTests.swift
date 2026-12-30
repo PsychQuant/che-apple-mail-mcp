@@ -99,9 +99,10 @@ final class FilesystemQueryTests: XCTestCase {
 
     func testListVIPSenders() throws {
         let reader = try makeReader()
-        let vips = reader.listVIPSenders()
-        // VIP list may be empty; just verify it returns an array without crashing
-        _ = vips // successfully returned without error
+        // The developer's own list: it may be empty or absent, and nothing of it is printed.
+        do { _ = try reader.listVIPSenders() } catch let failure as EnvelopeIndexReader.VIPListFailure {
+            throw XCTSkip("no VIP list to read here: \(failure.localizedDescription)")
+        }
     }
 
     /// #656: a reader over a throwaway index (it only needs a file SQLite can read), with the
@@ -127,12 +128,53 @@ final class FilesystemQueryTests: XCTestCase {
         try PropertyListSerialization.data(fromPropertyList: [["address": "vip@example.invalid"]], format: .xml, options: 0)
             .write(to: plist)
 
+        // Were the path ignored, the default would lead to this empty directory, not to the user's list.
+        let original = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = dir.path
+        defer { EnvelopeIndexReader.mailStoragePathOverride = original }
+
         let listed = try readerWithVIPList(at: plist.path).listVIPSenders()
         XCTAssertEqual(listed.count, 1)
         XCTAssertEqual(listed.first?["address"] as? String, "vip@example.invalid")
+    }
 
-        let missing = try readerWithVIPList(at: dir.appendingPathComponent("absent.plist").path).listVIPSenders()
-        XCTAssertTrue(missing.isEmpty, "\(missing)")
+    // spec-example: sqlite-query-engine / a VIP list that was not read is not an empty list
+    /// #661: only a file that was read and lists nobody gives an empty result.
+    func testAVIPListThatWasNotReadIsNotAnEmptyList() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vip661-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        func write(_ name: String, _ data: Data) throws -> String {
+            let file = dir.appendingPathComponent(name)
+            try data.write(to: file)
+            return file.path
+        }
+        func plist(_ value: Any) throws -> Data {
+            try PropertyListSerialization.data(fromPropertyList: value, format: .xml, options: 0)
+        }
+        XCTAssertTrue(try readerWithVIPList(at: write("empty.plist", plist([Any]()))).listVIPSenders().isEmpty)
+
+        func failure(at path: String, line: UInt = #line) throws -> EnvelopeIndexReader.VIPListFailure? {
+            let reader = try readerWithVIPList(at: path)
+            var caught: EnvelopeIndexReader.VIPListFailure?
+            XCTAssertThrowsError(try reader.listVIPSenders(), line: line) { caught = $0 as? EnvelopeIndexReader.VIPListFailure }
+            let text = caught?.localizedDescription ?? ""
+            XCTAssertFalse(text.isEmpty, line: line)
+            XCTAssertFalse(text.contains(dir.lastPathComponent) || text.contains("example.invalid"), text, line: line)
+            return caught
+        }
+        XCTAssertEqual(try failure(at: dir.appendingPathComponent("absent.plist").path), .missing)
+        XCTAssertEqual(try failure(at: write("broken.plist", Data("<plist>vip@example.invalid".utf8))), .notAPropertyList)
+        XCTAssertEqual(try failure(at: write("zero.plist", Data())), .notAPropertyList)
+        XCTAssertEqual(try failure(at: write("other.plist", plist(["address": "vip@example.invalid"]))), .unexpectedShape)
+        XCTAssertEqual(try failure(at: write("strings.plist", plist(["vip@example.invalid"]))), .unexpectedShape)
+
+        let closed = try write("closed.plist", plist([["address": "vip@example.invalid"]]))
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: closed)
+        guard getuid() != 0 else { return }   // root reads it anyway
+        guard case .unreadable(let reason)? = try failure(at: closed) else { return XCTFail("not reported as unreadable") }
+        // EACCES, or Foundation's own code for it where it gives no underlying error.
+        XCTAssertTrue(["NSPOSIXErrorDomain 13", "NSCocoaErrorDomain 257"].contains(reason), reason)
     }
 
     // spec-example: sqlite-query-engine / without an injected path the user's VIP list is read

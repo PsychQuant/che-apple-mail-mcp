@@ -884,16 +884,44 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
         ]
     }
 
-    /// List VIP senders from VIPMailboxes.plist (the injected path, if any; #656).
-    public func listVIPSenders() -> [[String: Any]] {
-        let path = vipMailboxesPath ?? Self.defaultVIPMailboxesPath
-        guard let data = FileManager.default.contents(atPath: path),
-              let plist = try? PropertyListSerialization.propertyList(
-                  from: data, options: [], format: nil
-              ) as? [[String: Any]] else {
-            return []
+    /// Why the VIP list could not be read (#661). The texts carry no path and nothing of what
+    /// the file holds.
+    public enum VIPListFailure: Error, LocalizedError, Equatable {
+        case missing
+        case unreadable(String)
+        case notAPropertyList
+        case unexpectedShape
+
+        public var errorDescription: String? {
+            switch self {
+            case .missing: return "The VIP list file does not exist."
+            case .unreadable(let reason): return "The VIP list file could not be read: \(reason)."
+            case .notAPropertyList: return "The VIP list file is not a property list."
+            case .unexpectedShape: return "The VIP list file is a property list but not a list of entries."
+            }
         }
-        return plist
+    }
+
+    /// List VIP senders from VIPMailboxes.plist (the injected path, if any; #656). An empty
+    /// result means that the file was read and lists nobody.
+    /// - Throws: `VIPListFailure` when it was not read, an absent file included (#661).
+    public func listVIPSenders() throws -> [[String: Any]] {
+        let url = URL(fileURLWithPath: vipMailboxesPath ?? Self.defaultVIPMailboxesPath)
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile {
+            throw VIPListFailure.missing
+        } catch {
+            // The domain and code, not the description: that one can quote the path.
+            let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError ?? error as NSError
+            throw VIPListFailure.unreadable("\(cause.domain) \(cause.code)")
+        }
+        guard let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil) else {
+            throw VIPListFailure.notAPropertyList
+        }
+        guard let entries = plist as? [[String: Any]] else { throw VIPListFailure.unexpectedShape }
+        return entries
     }
 
     // MARK: - Message Lookup
@@ -1026,8 +1054,9 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
             let acctId = parsed?.accountUUID  // #101: surface UUID for disambiguation
             let mbPath = parsed?.mailboxPath ?? mailboxUrl
 
-            // Fetch To recipients for this message
+            // Fetch To and Cc recipients for this message
             let toAddrs = try fetchRecipients(messageId: rowId, type: 0)
+            let ccAddrs = try fetchRecipients(messageId: rowId, type: 1)
 
             results.append(SearchResult(
                 id: rowId,
@@ -1041,6 +1070,7 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
                 isRead: isRead,
                 isFlagged: isFlagged,
                 toRecipients: toAddrs,
+                ccRecipients: ccAddrs,
                 isDraft: Self.draftFlag(stmt, column: 8),
                 mailboxURL: mailboxUrl
             ))
@@ -1062,7 +1092,7 @@ public final class EnvelopeIndexReader: @unchecked Sendable {
     /// (SQLite's single-aggregate bare-column rule returns each group's
     /// `MIN(ROWID)`-row values). Same definitive `limit + 1` truncation as
     /// `searchPage`/`searchIds`. Returns `SearchResult`s with empty `toRecipients`
-    /// (the summary shape drops recipients); the caller emits the 6 triage fields.
+    /// and `ccRecipients` (the summary shape drops recipients); the caller emits the 6 triage fields.
     public func searchSummaryPage(_ params: SearchParameters, dedup: Bool = false) throws -> (results: [SearchResult], truncated: Bool) {
         guard let db = db else { throw MailSQLiteError.queryFailed("Database not open") }
 

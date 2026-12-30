@@ -1714,7 +1714,7 @@ class ArchiveRecipientAxisTests(unittest.TestCase):
 
     @staticmethod
     def full(to, subject="Plan"):
-        """formatSearchResultForJSON in Server.swift: `to` holds the To recipients, and there is no `cc` key."""
+        """formatSearchResultForJSON in Server.swift. `to` holds the To recipients; a newer server adds `cc` (#771)."""
         return {"id": "1", "is_draft": False, "subject": subject, "sender": "Cy <cy@example.invalid>",
                 "date_received": "2026-06-30T10:00:00Z", "account_name": "owner", "mailbox": "INBOX", "to": to}
 
@@ -1773,6 +1773,14 @@ class ArchiveRecipientAxisTests(unittest.TestCase):
         result = self.refine([self.fallback()], recipient_includes=[self.ANN], subject_excludes=["plan"])
         self.assertEqual(result[:3], (0, ["subject_excludes"], 0))
 
+    def test_the_cc_of_a_row_decides_nothing(self):
+        # the archive must not change with the server version: `cc` came with #771
+        row = self.full(["Dee <dee@example.invalid>"])
+        for config in ({"recipient_includes": ["ann@"]}, {"recipient_excludes": ["ann@"]}):
+            with self.subTest(config=config):
+                self.assertEqual(self.refine([{**row, "cc": ["Ann <ann@example.invalid>"]}], **config),
+                                 self.refine([row], **config))
+
     def test_nothing_is_undecided_when_the_recipient_fields_are_off(self):
         kept, _, undecided, report = self.refine([self.fallback()], subject_includes=["plan"])
         self.assertEqual((kept, undecided, report), (1, 0, "Refinement: kept 1 / dropped 0 threads"))
@@ -1780,7 +1788,8 @@ class ArchiveRecipientAxisTests(unittest.TestCase):
     def test_the_sop_and_the_config_table_say_to_only(self):
         section = sop_section("#### Step 4.0: Pre-dedup refinement")
         for word in ("**收件人軸只看 To（#663）**", "| `projection: \"summary\"` | 沒有 | 沒有 | 這一筆不判斷 |",
-                     "| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |"):
+                     "| AppleScript fallback | 沒有 | 沒有 | 這一筆不判斷 |",
+                     "| 有，只含 To 收件人 | 有（較舊的 binary 沒有，#771） | 只比對 `to` |"):
             with self.subTest(word=word):
                 self.assertIn(word, section)
         rows = [line for line in DOCUMENT.read_text().split("\n") if line.startswith("| `recipient_")]
