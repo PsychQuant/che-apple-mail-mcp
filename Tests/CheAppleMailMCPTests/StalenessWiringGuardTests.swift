@@ -98,7 +98,7 @@ final class StalenessWiringGuardTests: XCTestCase {
         p.standardError = err; p.standardInput = inp; p.standardOutput = out
 
         // Drain concurrently: a full pipe buffer would block the child.
-        let collected = NSMutableData()
+        nonisolated(unsafe) let collected = NSMutableData()   // Every use holds `lock`.
         let lock = NSLock()
         err.fileHandleForReading.readabilityHandler = { h in
             let d = h.availableData

@@ -15,7 +15,8 @@ enum MailLauncher {
         var errorDescription: String? { reason }
     }
 
-    struct Environment {
+    /// `@unchecked`: the closures of `live` keep no state, and a test uses its own for one call at a time.
+    struct Environment: @unchecked Sendable {
         /// The running-application list with the re-reads of #499, so that a running Mail that is missing
         /// from the list for a moment is not taken for a closed one.
         var isRunning: () -> Bool

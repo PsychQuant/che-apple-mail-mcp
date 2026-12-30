@@ -112,7 +112,7 @@ final class StalenessSidecarReadTests: XCTestCase {
     /// in production for `NSAppleScript`; the point is to bound the *test*, not
     /// to pretend the syscall was cancelled.
     private func withDeadline<T>(_ deadline: TimeInterval,
-                                 _ body: @escaping () -> T,
+                                 _ body: @escaping @Sendable () -> T,
                                  file: StaticString = #filePath,
                                  line: UInt = #line) -> T? {
         let done = DispatchSemaphore(value: 0)

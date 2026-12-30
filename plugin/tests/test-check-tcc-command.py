@@ -5,9 +5,12 @@ Locating the installs and running them is the binary's job (`--check-installs`, 
 file checks only that the command calls it the way the spec says.
 """
 from pathlib import Path
+import os
 import re
+import signal
 import subprocess
 import tempfile
+import time
 import unittest
 
 PLUGIN = Path(__file__).resolve().parents[1]
@@ -94,11 +97,32 @@ class CheckTccCallTests(unittest.TestCase):
         (self.home / "bin" / "CheAppleMailMCP").symlink_to(self.home / "elsewhere" / "CheAppleMailMCP")
         out = self.run_call()
         self.assertFalse(log.exists())
-        self.assertIn("check-tcc:", out)
+        self.assertIn("check-tcc: not-run:", out)
+        self.assertEqual(len(out.splitlines()), 1)
+
+    # spec-example: permission-check / A path that is not a regular file is not called missing
+    def test_a_path_that_is_not_a_regular_file_is_not_called_missing(self):
+        # #829 row 2: a link to an executable and a folder both pass the wrapper's `[[ ! -x ]]`, so a restart can leave
+        # them there and "missing, restart" would be wrong. A link to nowhere fails -x and is replaced; it gets the
+        # same line because the command does not follow the link, so the line only says that a restart *may* not help.
+        (self.home / "bin" / "CheAppleMailMCP").mkdir(parents=True)
+        self.assertIn("check-tcc: not-run:", self.run_call())
+        (self.home / "bin" / "CheAppleMailMCP").rmdir()
+        (self.home / "bin" / "CheAppleMailMCP").symlink_to(self.home / "nowhere")
+        out = self.run_call()
+        self.assertIn("check-tcc: not-run:", out)
+        self.assertIn("may leave it in place", out)
+
+    def test_a_regular_file_that_is_not_executable_is_missing(self):
+        log = self.stub(self.home / "bin" / "CheAppleMailMCP")
+        (self.home / "bin" / "CheAppleMailMCP").chmod(0o644)
+        self.assertIn("check-tcc: missing:", self.run_call())
+        self.assertFalse(log.exists())
 
     # spec-example: permission-check / A relative home runs nothing
     def test_a_relative_home_runs_nothing(self):
-        log = self.stub(self.home / "bin" / "CheAppleMailMCP")
+        # The recorder is where the call would look if the guard were gone: under the relative home, from cwd.
+        log = self.stub(self.home / "relative-home" / "bin" / "CheAppleMailMCP")
         env = {"HOME": "relative-home", "PATH": "/usr/bin:/bin"}
         done = subprocess.run(["/bin/bash", "-c", call_block()], env=env, capture_output=True, text=True,
                               timeout=60, input="", cwd=str(self.home))
@@ -106,7 +130,7 @@ class CheckTccCallTests(unittest.TestCase):
         self.assertFalse(log.exists())
 
     def test_a_missing_binary_is_reported(self):
-        self.assertIn("check-tcc:", self.run_call())
+        self.assertIn("check-tcc: missing:", self.run_call())
 
     # spec-example: permission-check / Command does not preapprove Bash
     def test_command_does_not_preapprove_bash(self):
@@ -118,6 +142,102 @@ class CheckTccCallTests(unittest.TestCase):
     def test_the_call_has_no_positional_placeholder(self):
         # Claude Code replaces $0, $1, ... with the command's arguments (#521).
         self.assertIsNone(re.search(r"\$(?:\d+|ARGUMENTS\[)", call_block()))
+
+
+# How the caller of the command may have left SIGALRM: both states survive an exec.
+INHERITED_SIGALRM = {
+    "default": lambda: None,
+    "ignored": lambda: signal.signal(signal.SIGALRM, signal.SIG_IGN),
+    "blocked": lambda: signal.pthread_sigmask(signal.SIG_BLOCK, [signal.SIGALRM]),
+}
+
+
+class CheckTccTimeLimitTests(unittest.TestCase):
+    """#829 rows 1 and 7: both time limits are armed, and an inherited SIGALRM state does not switch them off.
+
+    The shipped perl is run with its limit shortened to one second. A limit that does not fire leaves the process
+    running until the test stops it, so nothing is left behind either way.
+    """
+
+    def perl(self, limit: int) -> str:
+        """The one perl program of the call that arms `alarm <limit>`, with the limit shortened."""
+        programs = [code for code in re.findall(r"/usr/bin/perl -e '([^']*)'", call_block()) if f"alarm {limit};" in code]
+        self.assertEqual(len(programs), 1)
+        self.assertEqual(programs[0].count("alarm "), 1)
+        return programs[0].replace(f"alarm {limit};", "alarm 1;")
+
+    def assert_stopped_by_the_alarm(self, arguments: list, inherited: str) -> None:
+        process = subprocess.Popen(arguments, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL, restore_signals=False,
+                                   preexec_fn=INHERITED_SIGALRM[inherited])
+        started = time.monotonic()
+        try:
+            status = process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.fail(f"the time limit did not fire with SIGALRM {inherited}")
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+        self.assertEqual(status, -signal.SIGALRM)
+        self.assertLess(time.monotonic() - started, 9)
+
+    # spec-example: permission-check / An inherited SIGALRM state does not switch off the scan's limit
+    def test_a_stalled_marker_scan_is_stopped(self):
+        code = self.perl(30)
+        with tempfile.TemporaryDirectory() as directory:
+            fifo = os.path.join(directory, "stalled")
+            os.mkfifo(fifo)
+            # Opened for reading and writing, so the scan's open succeeds and its read waits for bytes that never come.
+            holder = os.open(fifo, os.O_RDWR)
+            try:
+                for inherited in INHERITED_SIGALRM:
+                    with self.subTest(inherited=inherited):
+                        self.assert_stopped_by_the_alarm(["/usr/bin/perl", "-e", code, fifo, MARKER], inherited)
+            finally:
+                os.close(holder)
+
+    # spec-example: permission-check / The limit on the check is armed before the exec
+    def test_the_outer_limit_survives_the_exec(self):
+        code = self.perl(120)
+        for inherited in INHERITED_SIGALRM:
+            with self.subTest(inherited=inherited):
+                self.assert_stopped_by_the_alarm(["/usr/bin/perl", "-e", code, "/bin/sleep", "30"], inherited)
+
+
+class CheckTccTextTests(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = COMMAND.read_text(encoding="utf-8")
+
+    def test_every_check_tcc_word_the_call_prints_has_a_next_step(self):
+        words = set(re.findall(r'"check-tcc: ([a-z-]+):', call_block()))
+        self.assertEqual(words, {"missing", "not-run", "needs-update"})
+        reading = self.text.split("## 2. ", 1)[1].split("## 3. ", 1)[0]
+        line = next(l for l in reading.splitlines() if l.startswith("- **`check-tcc:` 開頭的一行**"))
+        for word in words:
+            with self.subTest(word=word):
+                self.assertIn(f"`{word}`", line)
+
+    def test_the_not_run_step_says_a_restart_alone_does_not_help(self):
+        steps = self.text.split("## 3. ", 1)[1].split("## 4. ", 1)[0]
+        row = next(l for l in steps.splitlines() if l.startswith("| `not-run`"))
+        for required in ("`check-tcc: not-run`", "只重新啟動不一定會換掉它", "移到別的地方"):
+            with self.subTest(required=required):
+                self.assertIn(required, row)
+
+    def test_the_outer_limit_is_not_called_exact(self):
+        # #829 row 4: a posix_spawn that stalls in the binary delays its end.
+        paragraph = next(l for l in self.text.splitlines() if "外層時間上限 120 秒" in l)
+        self.assertIn("`posix_spawn`", paragraph)
+        self.assertIn("可能超過 120 秒", paragraph)
+
+    def test_the_opening_does_not_say_every_grant_is_per_binary(self):
+        # #829 row 11: whose grants a state shows is section 4's subject.
+        opening = self.text.split("## 1. ", 1)[0]
+        self.assertNotIn("各自授權", opening)
+        self.assertIn("第 4 節", opening)
 
 
 if __name__ == "__main__":

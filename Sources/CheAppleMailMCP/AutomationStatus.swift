@@ -45,7 +45,8 @@ enum AutomationStatus {
         var sleep: (TimeInterval) -> Void
         var log: (String) -> Void
 
-        static let live = Environment(
+        // `unsafe`: the closures keep no state, and nothing changes this value.
+        nonisolated(unsafe) static let live = Environment(
             isRunning: { !NSRunningApplication.runningApplications(withBundleIdentifier: $0).isEmpty },
             determinePermission: AutomationStatus.determinePermission,
             sleep: { Thread.sleep(forTimeInterval: $0) },

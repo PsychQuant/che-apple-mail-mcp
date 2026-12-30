@@ -1,6 +1,6 @@
 import Foundation
 import Logging
-import MCP
+import CheMCPKit
 import MailSQLite
 
 /// The two direct tools must use the same state directory (including the
@@ -17,7 +17,7 @@ struct DirectTransportServices: Sendable {
 }
 
 /// MCP Server for Apple Mail
-class CheAppleMailMCPServer {
+final class CheAppleMailMCPServer: Sendable {
     private let server: Server
     private let transport: ShutdownOnWriteFailureTransport
     private let appAccess: MailAccessPolicy
@@ -92,7 +92,8 @@ class CheAppleMailMCPServer {
         // #349-B: a stdout write failure ends the session instead of leaving
         // the server executing mutations whose responses vanish.
         self.transport = ShutdownOnWriteFailureTransport(
-            wrapping: StdioTransport(), logger: Logger(label: "che-apple-mail-mcp"))
+            // No limit on the length: past the 16 MiB of the SDK a message ends the server without an answer.
+            wrapping: StdioTransport(maximumMessageLength: .max), logger: Logger(label: "che-apple-mail-mcp"))
 
         // The SQLite reader is optional. Only auto permits native fallback
         // when it is unavailable. The provider first tries to open here, so a
@@ -128,8 +129,10 @@ class CheAppleMailMCPServer {
     func run() async throws {
         // The server exists only now, so the shutdown hook is installed here.
         await transport.setOnWriteFailure { [server] in await server.stop() }
-        try await server.start(transport: transport)
-        await server.waitUntilCompleted()
+        // Holds back the end of the input until the calls read before it are answered, for 30 seconds at most. After a
+        // write that failed it waits for nothing: the hook above stops the server.
+        try await server.start(transport: AnsweringTransport(transport))
+        try await server.waitUntilFinished()
     }
 
     // MARK: - Index read failures (#549)
@@ -232,10 +235,8 @@ class CheAppleMailMCPServer {
     static func defineTools() -> [Tool] {
         definedTools().map { tool in
             // #816: the live-check caveat goes on every tool whose record has no passed latest run.
-            var annotated = Tool(name: tool.name, title: tool.title,
-                                 description: LiveCheckCaveat.describe(tool.name, tool.description),
-                                 inputSchema: tool.inputSchema, annotations: tool.annotations,
-                                 outputSchema: tool.outputSchema, icons: tool.icons, _meta: tool._meta)
+            var annotated = tool
+            annotated.description = LiveCheckCaveat.describe(tool.name, tool.description)
             guard let access = ToolAccess.of(tool.name) else { return annotated }
             annotated.annotations = access.annotations
             return annotated
@@ -512,7 +513,7 @@ class CheAppleMailMCPServer {
                         "account_name": .object(["type": .string("string"), "description": .string("The mail account")]),
                         "account_id": .object(["type": .string("string"), "description": .string("Optional account UUID for disambiguation when multiple accounts share a display_name (see #101). From search_emails results.")]),
                         "to": .object(["type": .string("array"), "items": .object(["type": .string("string")]), "description": .string("Recipients to forward to")]),
-                        "body": .object(["type": .string("string"), "description": .string("Optional message to add (interpreted according to 'format'). Leave the key out for a forward without a body, which is SENT as it is unless save_as_draft is true. A value that is present must be a string: any other value, null included, is refused by name before anything is sent, and so is a string that parses as a data: URL, which reaches the tool as binary data (#674). Caveat (#609): with a body, the to recipients are added to the forward after the body is pasted, and the forward is sent unless save_as_draft is true; that this leaves the pasted body and Mail's quote intact is expected from Mail's scripting dictionary but not yet verified live.")]),
+                        "body": .object(["type": .string("string"), "description": .string("Optional message to add (interpreted according to 'format'). Leave the key out for a forward without a body, which is SENT as it is unless save_as_draft is true. A value that is present must be a string: any other value, null included, is refused by name before anything is sent (#674). Caveat (#609): with a body, the to recipients are added to the forward after the body is pasted, and the forward is sent unless save_as_draft is true; that this leaves the pasted body and Mail's quote intact is expected from Mail's scripting dictionary but not yet verified live.")]),
                         "save_as_draft": .object(["type": .string("boolean"), "description": .string("If true, save the forward as a draft instead of sending it (default: false, which SENDS). Requires a body for now: a forward without a body and save_as_draft: true is refused by name (#673). Use when a human should review before send.")]),
                         "format": .object(["type": .string("string"), "enum": .array([.string("plain")]), "description": .string("Body format. \"plain\" is the ONLY supported value and the default when omitted: the body is delivered verbatim through Mail's own editor. \"markdown\" and \"html\" were removed in #304 — no path this server ships today can deliver rich text without assigning the AppleScript html-content property, and that triggered the reported upstream regression FB11734014, wrapping the whole letter in <blockquote type=\"cite\"> (invisible to the sender, shown as quoted text by Gmail and Outlook). This is a product integration limit, not proof of impossibility: #306 reports rich-paste drafts and HTML-combination Sent/received MIME passing. Those ASCII results do not establish other OS versions, CJK, or sending with every flavor (#310). Passing either value fails with that explanation; see #308 / #309 for alternative rich-text architectures.")]),
                     ]),
@@ -1137,13 +1138,13 @@ class CheAppleMailMCPServer {
     // MARK: - Handler Registration
 
     private func registerHandlers() async {
-        await server.withMethodHandler(ListTools.self) { [tools] _ in
+        await server.setHandler(for: ListTools.self) { [tools] _, _ in
             ListTools.Result(tools: tools)
         }
 
-        await server.withMethodHandler(CallTool.self) { [weak self] params in
+        await server.setHandler(for: CallTool.self) { [weak self] params, _ in
             guard let self = self else {
-                return CallTool.Result(content: [.text(text: "Server unavailable", annotations: nil, _meta: nil)], isError: true)
+                return CallTool.Result(content: [.text("Server unavailable")], isError: true)
             }
             return await self.handleToolCall(name: params.name, arguments: params.arguments ?? [:])
         }
@@ -1174,9 +1175,9 @@ class CheAppleMailMCPServer {
     private func handleToolCall(name: String, arguments: [String: Value]) async -> CallTool.Result {
         do {
             let result = try await executeToolCall(name: name, arguments: arguments)
-            return CallTool.Result(content: [.text(text: result, annotations: nil, _meta: nil)])
+            return CallTool.Result(content: [.text(result)])
         } catch {
-            return CallTool.Result(content: [.text(text: "Error: \(error.localizedDescription)", annotations: nil, _meta: nil)], isError: true)
+            return CallTool.Result(content: [.text("Error: \(error.localizedDescription)")], isError: true)
         }
     }
 
@@ -3256,15 +3257,7 @@ func requireBool(_ arguments: [String: Value], key: String, default defaultValue
 func optionalString(_ arguments: [String: Value], key: String) throws -> String? {
     guard let value = arguments[key] else { return nil }
     guard case .string(let string) = value else {
-        // The MCP SDK decodes a JSON string that parses as a data: URL into
-        // binary data, so the caller did send a string; say why it reads as data.
-        let dataNote: String
-        if case .data = value {
-            dataNote = " (a string that parses as a data: URL is decoded as binary data before it reaches this tool, so it cannot be used as '\(key)')"
-        } else {
-            dataNote = ""
-        }
-        throw MailError.invalidParameter("'\(key)' must be a string, got: \(typeName(of: value))\(dataNote)")
+        throw MailError.invalidParameter("'\(key)' must be a string, got: \(typeName(of: value))")
     }
     return string
 }
@@ -3301,7 +3294,6 @@ func typeName(of value: Value) -> String {
     case .string: return "string"
     case .array: return "array"
     case .object: return "object"
-    case .data: return "data"
     }
 }
 

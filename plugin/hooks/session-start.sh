@@ -88,6 +88,36 @@ first_run_fda_assist
 # The block is a FUNCTION so its gates `return` instead of `exit`: the skip is
 # scoped to this feature, and anything added below still runs without jq/ps.
 # Graceful-skip semantics for the staleness block itself are unchanged.
+# version_newer A B: A is a higher x.y.z than B. Anything that is not three plain numbers cannot be compared: false.
+# The same function stands in hooks/session-start.sh and bin/che-apple-mail-mcp-wrapper.sh; change both (#845).
+version_newer() {
+    local re='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$' a1 a2 a3
+    [[ "$1" =~ $re ]] || return 1
+    a1=$((10#${BASH_REMATCH[1]})); a2=$((10#${BASH_REMATCH[2]})); a3=$((10#${BASH_REMATCH[3]}))
+    [[ "$2" =~ $re ]] || return 1
+    (( a1 != 10#${BASH_REMATCH[1]} )) && { (( a1 > 10#${BASH_REMATCH[1]} )); return; }
+    (( a2 != 10#${BASH_REMATCH[2]} )) && { (( a2 > 10#${BASH_REMATCH[2]} )); return; }
+    (( a3 > 10#${BASH_REMATCH[3]} ))
+}
+# keep_newer INSTALLED PIN ROLLBACK_FROM: the installed version is newer than the pin and was not withdrawn (#845).
+# Every session shares one binary, and a session keeps the plugin version it started with. Without this, a session
+# with an older pin put its older binary back for all of them.
+keep_newer() {
+    version_newer "$1" "$2" || return 1
+    [[ -z "$3" ]] || version_newer "$1" "$3"
+}
+
+# An update process of the wrapper is at work, and the server that runs may be the one that a wrapper started meanwhile,
+# for this session or another (#913). Stopping it would only start it again, after another wait. Once the update has
+# ended, the next session start stops it as before.
+update_running() {
+    local lock="$HOME/bin/.${BINARY_NAME}.update-lock"
+    [ -f "$lock" ] && [ ! -L "$lock" ] && [ -x /usr/bin/perl ] || return 1
+    # 35: EWOULDBLOCK, somebody holds it. Any other failure says nothing.
+    /usr/bin/perl -e 'open(my $f, "<", $ARGV[0]) or exit 0; exit(flock($f, 6) || $! != 35 ? 0 : 75)' "$lock" 2>/dev/null
+    [ $? -eq 75 ]
+}
+
 run_staleness_detection() {
     local RUNTIME_VERSION PLUGIN_VERSION DEGRADED_PIN MARKER_FILE MARKER_LIVE
     local MARKER_PIN MARKER_EPOCH MARKER_REASON NOW_EPOCH WHY PID PID_COMM _
@@ -176,6 +206,14 @@ run_staleness_detection() {
         # actually retries the pin.
     fi
 
+    # A newer server than this session's pin was started by a session with a newer
+    # plugin. The wrapper keeps such a binary (#845), so stopping it would only
+    # start the same one again, at every session start. A degraded record of this
+    # very pin was handled above: that newer server is the pin's own fallback.
+    PINNED=$(jq -r '.binary_version // ""' "$PLUGIN_JSON" 2>/dev/null)
+    ROLLBACK_FROM=$(jq -r '.binary_rollback_from // ""' "$PLUGIN_JSON" 2>/dev/null)
+    [ -n "$PINNED" ] && [ "$DEGRADED_PIN" != "$PLUGIN_VERSION" ] && keep_newer "$RUNTIME_VERSION" "$PINNED" "$ROLLBACK_FROM" && return 0
+
     # Mismatch — check if recorded PID is still alive.
     PID=$(jq -r '.pid // empty' "$RUNTIME_FILE" 2>/dev/null)
     [ -z "$PID" ] && return 0
@@ -190,6 +228,10 @@ run_staleness_detection() {
         *) return 0 ;;
     esac
 
+    update_running && return 0
+    # The pid belongs to the version that was read above, not to a server that has replaced it since.
+    [ "$(jq -r '.version_at_spawn // ""' "$RUNTIME_FILE" 2>/dev/null)" = "$RUNTIME_VERSION" ] || return 0
+
     echo "⚠ Killing stale ${BINARY_NAME} PID ${PID} (was v${RUNTIME_VERSION}, plugin now v${PLUGIN_VERSION}) — Claude Code will respawn with new binary." >&2
 
     # SIGTERM, give 5s for graceful shutdown (SQLite WAL flush, etc).
@@ -200,7 +242,7 @@ run_staleness_detection() {
     done
 
     # Still alive → SIGKILL.
-    if ps -p "$PID" -o pid= >/dev/null 2>&1; then
+    if ps -p "$PID" -o pid= >/dev/null 2>&1 && ! update_running; then
         echo "⚠ ${BINARY_NAME} PID ${PID} did not exit on SIGTERM, sending SIGKILL." >&2
         kill -KILL "$PID" 2>/dev/null || true
     fi

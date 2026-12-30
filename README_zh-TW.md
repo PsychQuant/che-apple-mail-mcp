@@ -52,9 +52,9 @@ MCP 啟動時不自動收信。搜尋、讀取內文與附件、匯出都優先�
 
 ### 帳號與匯出方向
 
-`list_accounts` 直接讀取帳號目錄與 `AccountsMap.plist`，即使 SQLite 索引暫時無法開啟也能列舉。回傳的本機資料標記為 `account_source: "local"`、`identity_complete: false`、`enabled: null`。無法辨識主要地址時使用 UUID。目錄無法讀取或有帳號缺少地址時，`auto` 才試著向 Mail 取得清單。若需要設定中的別名與啟用狀態，請在 `auto` 明確傳入 `include_configured: true`。成功的資料來自 `account_source: "mail"`，查詢失敗會回報錯誤。
+`list_accounts` 直接讀取帳號目錄與 `AccountsMap.plist`，即使 SQLite 索引暫時無法開啟也能列舉。回傳的本機資料標記為 `account_source: "local"`、`identity_complete: false`、`enabled: null`。無法辨識主要地址時使用 UUID。目錄無法讀取或有帳號缺少地址時，`auto` 才試著向 Mail 取得清單。若需要設定中的別名與啟用狀態，請在 `auto` 明確傳入 `include_configured: true`；`never` 會拒絕這個參數。成功的資料來自 `account_source: "mail"`，查詢失敗會回報錯誤。
 
-批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，兩個要求 Mail 補齊資料的選項都會被拒絕。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
+批次匯出預設不向 Mail 更新別名。`auto` 可沿用尚未滿 300 秒的身分快取，或以 `opts.refresh_identity: true` 要求更新。`never` 只用本機地址，並在寫出檔案之前拒絕 `opts.refresh_identity: true`。匯出清單的 `identity_complete: false` 表示地址資料不完整，個別項目的 `direction_inferred: true` 表示寄收方向是推估值。
 
 直接連伺服器仍需另外設定帳號與憑證。可先用 `append_draft` 建立純文字草稿，確認後再以回傳的 `message_id` 呼叫 `send_draft`。不會因本機讀取失敗而自動連線。若結果為 `unknown`，先查伺服器上的草稿匣或寄件備份，切勿僅因本機尚未同步就重試。
 
@@ -429,6 +429,14 @@ claude mcp add --scope user --transport stdio che-apple-mail-mcp -- ~/bin/CheApp
 ~/bin/CheAppleMailMCP --setup
 ```
 
+只想看狀態、不想開視窗時（[#817](https://github.com/PsychQuant/che-apple-mail-mcp/issues/817)）：
+
+- `~/bin/CheAppleMailMCP --print-tcc-path`：印出二進位檔的路徑、macOS 檢查的是哪一個程序、這次執行看到的三項授權，以及因此可用的寫信路徑。不跳授權視窗、不開設定頁面、不啟動 Mail。
+- `~/bin/CheAppleMailMCP --check-installs`：找出 Claude Code 與 Claude Desktop 兩個安裝、檢查每一個，印出一個 JSON 物件。
+- plugin 指令 `/che-apple-mail-mcp:check-tcc`：確認 `~/bin/CheAppleMailMCP` 有 `--check-installs` 之後呼叫它，整理成一張表，每個狀態附下一步。
+
+這些是那次執行看到的狀態；執行中的伺服器自己看到什麼，以它的 `check_fda`、`check_automation`、`check_accessibility` 為準。
+
 若要手動處理：
 
 ```bash
@@ -532,7 +540,7 @@ claude
 
 - `account_name` 使用設定檔中的地址。`id` 是本機編號。程式會另外核對帳號、完整信箱、UID、UIDVALIDITY 和 Message-ID。可用 `expected_message_id` 再比對一次。資料不一致時先同步並重新搜尋。
 - `flag_email` 使用 `flagged` 布林值。新建的伺服器草稿若尚未同步，這兩個工具可將含 `uid`、`uid_validity`、`message_id`、`mailbox` 且結果為 `appended` 的完整回應傳入 `draft_receipt`，另給 `account_id`、`account_name` 和 `mailbox`。此時省略 `id` 與 `expected_message_id`，程式會重新核實草稿匣及草稿旗標。
-- `move_email`、`copy_email` 使用 `from_mailbox` 與 `to_mailbox`，只支援同帳號。目的地已有相同 Message-ID 時拒絕。`delete_email` 只移到伺服器明確標示的垃圾桶。複製需 UIDPLUS，移動及移到垃圾桶另需原生 MOVE。不會清空信箱。
+- `move_email`、`copy_email` 使用 `from_mailbox` 與 `to_mailbox`，只支援同帳號。寫入前若目的地已有相同 Message-ID 就拒絕。這個檢查只降低重複的機率，不能保證不重複：另一個用戶端可能在檢查與寫入之間動到目的地的這封信，這時寫入可能已經發生；事後核對不符時，結果是 `unknown`，請到伺服器上查看信箱。`delete_email` 對垃圾桶做同樣的檢查，限制也相同，而且只移到伺服器明確標示的垃圾桶。複製需 UIDPLUS，移動及移到垃圾桶另需原生 MOVE。不會清空信箱。
 - `confirmed` 表示伺服器已回讀確認，`unchanged` 表示狀態原本就相符。寫入前的身分核對失敗會回報 `IMAP_REFUSED`。寫入後無法確認時回報 `unknown`，請先核對伺服器，不要直接重試。本機索引等下次同步才更新。
 
 已讀與旗標已在單一 iCloud 試點的本人草稿完成雙向切換與回讀。搬移、複製、移到垃圾桶僅以模擬伺服器驗證。詳見[本機寫入實驗紀錄](docs/path0-write-evidence.md)。
@@ -624,7 +632,7 @@ Mail 關著時完成。
 
 ## 技術細節
 
-- **框架**：[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) v0.10.0
+- **框架**：[MCP Swift SDK](https://github.com/modelcontextprotocol/swift-sdk) 1.x（經由 [che-mcp-kit-swift](https://github.com/PsychQuant/che-mcp-kit-swift)）
 - **自動化**：透過 `NSAppleScript` 執行 AppleScript
 - **傳輸**：stdio
 - **平台**：macOS 26.0+（Tahoe 及更新版本）；macOS 13–15 停在 v4.x

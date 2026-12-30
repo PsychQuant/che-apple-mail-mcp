@@ -18,7 +18,8 @@ macOS Apple Mail MCP server with native AppleScript integration.
 把指定聯絡人的 Apple Mail 郵件批次歸檔為 Markdown 檔案，自動去重。v2.7.0+ 預設套用 4-phase Foresay confirmation protocol（filter 模糊先 disambiguate、bulk 結果先 preview + flag false positives、destructive op 必 confirm），v2.9.0+ 強制 `TaskCreate` 10 個 stage tasks 確保每 phase 不被靜默 skip。
 
 ```bash
-# Zero-arg mode (v2.12.0+, v2.16.0+ reads .yaml) — reads .claude/.mail/config.yaml
+# Zero-arg mode (v2.12.0+, v2.16.0+ reads .yaml) — reads .claude/.mail/config.yaml;
+# in a registered target it covers the whole registered tree (#884)
 /archive-mail
 
 # Explicit filter mode (always available)
@@ -99,7 +100,7 @@ archive-mail v2.17.0+ 會:
 
 全域 `~/.claude/.mail/archives.json` 記錄完整歸檔目標與組織父子關係。`/archive-mail-registry list` 列出全部目標；`validate` 檢查路徑／階層，`snapshot` 讀取包含 tombstone 的跨層歷史。登錄由使用者維護，不自動掃描或註冊。
 
-`/archive-mail-tree <target-id>` 預覽 corpus 與目的地，先捕捉到上層 intake，再分派；未知或歧義留 intake。分派有 journal 可 resume，完整流程還包含各目標的 threads/date/index reconcile。原 archive-mail 會辨識已登錄目標並保留原 filter 限制；未登錄維持舊行為。詳見 [registry](commands/archive-mail-registry.md) 與 [階層歸檔](commands/archive-mail-tree.md)。
+`/archive-mail-tree <target-id>` 預覽 corpus 與目的地，先捕捉到上層 intake，再分派；兩個支線都認領的信留 intake。沒有目標認領的信，帶 filter 時留 intake，整棵樹的執行則不收。分派有 journal 可 resume，完整流程還包含各目標的 threads/date/index reconcile。在已登錄目標跑零參數 `/archive-mail`，會收整棵登錄樹，每個目標用自己的設定，信寫進各自的資料夾；帶 filter 時只收該 filter，寫進別的目標之前一定先問。讀不到的目標會略過並列在報告，認得出是它的信會扣住、不寫到別處；所在的目標自己被略過時，報告第一行就會說。未登錄維持舊行為。詳見 [registry](commands/archive-mail-registry.md) 與 [階層歸檔](commands/archive-mail-tree.md)。
 
 ### `/classify-mail` — 依個人判準分類與清理
 
@@ -241,6 +242,25 @@ Shell 沿革見 [CHANGELOG.md](CHANGELOG.md)，binary/server 沿革見 [根目�
 
 這兩個行為只在 Claude Code 2.1.316 實際測過（#521：同一個探測指令帶引數、不帶引數各跑一次）。這是測過的版本，不是最低版本，其他版本沒有測過。外掛的 manifest 沒有欄位可以宣告需要哪個 Claude Code 版本，所以這裡只能寫成說明，Claude Code 不會檢查它。
 
+### 指令的旗標（#665）
+
+指令的旗標只有這些，不得依性質相似類推；新增指令或旗標時要改這張表，測試（`tests/test-command-placeholders.py`）會比對。
+
+| 指令 | 使用者可以打的旗標 | 引數怎麼讀 |
+|---|---|---|
+| `/archive-mail` | `--no-confirm` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-migrate` | `--dry-run` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-rebuild-threads` | `--index-dir <絕對路徑>` | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-repair-synthetic-ids` | `--naive-date-zone <時區>` | Step 0 的 `ARGS_RAW` |
+| `/archive-mail-view` | 沒有旗標 | Step 1 的 `ARGS_RAW` |
+| `/archive-mail-registry` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/archive-mail-tree` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/classify-mail` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/review-draft-render` | 沒有旗標 | 附在最後的 `ARGUMENTS:` |
+| `/check-tcc` | 沒有旗標 | 不收引數 |
+
+有旗標的四個指令讀到不認得的旗標或不成對的引號時停止，不猜。指令檔裡沒有引數佔位符時，Claude Code 會把使用者打的文字原樣附在內容最後面，前面加 `ARGUMENTS: `（[官方說明](https://code.claude.com/docs/en/skills)）；`commands/` 底下的檔案也是這樣，在 Claude Code 2.1.358 實際測過（同一個探測指令帶引數、不帶引數各跑一次，不帶引數時不附加），其他版本沒有測過。
+
 ### SessionStart FDA assist diagnostics (#422)
 
 The first-run helper probes `--version` and `--check-fda --quiet` for at most
@@ -259,9 +279,9 @@ These are FDA-assist bounds; the separate staleness check has its own work.
 ### Draft rendering review (#305)
 
 `/review-draft-render` prepares a private RFC822 review bundle and compares a
-fresh source capture with a received test copy. The offline helper uses Python
-3 standard-library modules, caps input at 16 MiB, and never renders HTML or
-contacts a server. `client_render_verified` always remains false in machine
+fresh source capture with a received test copy. The helper is part of the
+server binary (`--draft-review`), caps input at 16 MiB, and never renders HTML
+or contacts a server. `client_render_verified` always remains false in machine
 output: actual observation in Gmail or another selected non-Apple Mail client
 is a separate, explicitly recorded human step. Test sending/uploading needs its
 own approval. See [the command](commands/review-draft-render.md).

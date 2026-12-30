@@ -2,7 +2,7 @@
 
 ### 實作範圍
 
-已完成 registry／snapshot／plan、具 journal 與所有權證據的分派 executor，以及 archive-mail 入口、registry／tree 命令、schema、rebuild --index-dir 整合。未登錄維持原路徑；已登錄保留原本 filter 範圍，不擅自擴張。新信先入 root intake，再向下分派；不確定或跨支線歧義留 intake。
+已完成 registry／snapshot／plan、具 journal 與所有權證據的分派 executor，以及 archive-mail 入口、registry／tree 命令、schema、rebuild --index-dir 整合。未登錄維持原路徑；已登錄保留原本 filter 範圍，不擅自擴張（零參數的執行後來改為涵蓋整棵樹，見 `openspec/specs/archive-mail-tree-scope`，#884）。新信先入 root intake，再向下分派；不確定或跨支線歧義留 intake。
 
 ### 可執行驗證
 

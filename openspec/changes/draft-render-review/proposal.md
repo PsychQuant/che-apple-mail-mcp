@@ -18,4 +18,4 @@ None.
 
 ## Impact
 
-plugin/scripts/draft-render-review.py、plugin/commands/review-draft-render.md、plugin tests 與文件。不新增 MCP API，不執行網路、寄信或 HTML。
+Sources/DraftReview（伺服器執行檔的 `--draft-review`，#900 起取代原本的 Python 助手）、plugin/commands/review-draft-render.md、測試與文件。不新增 MCP API，不執行網路、寄信或 HTML。
