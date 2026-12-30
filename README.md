@@ -877,8 +877,9 @@ itself is reported as `stage_failed`, not as a destination error.
 
 ## Per-message draft status
 
-`search_emails` (`full` and `summary`), `list_emails`, `get_email_metadata`, and
-export manifest items include `is_draft`:
+`search_emails` (`full` and `summary`), `list_emails`, `get_email_metadata`,
+export manifest items, and `list_drafts` when it reads a configured drafts mailbox
+(see [Roles and smart mailboxes](#roles-and-smart-mailboxes)) include `is_draft`:
 
 - `true` when the message, or any copy of it (the same message in another
   mailbox, such as Gmail's All Mail), has Mail's draft type (`messages.type` 5) or
@@ -934,7 +935,7 @@ To read special mailboxes and drafts while Mail is closed, put the account UUID 
 }
 ```
 
-Each role must resolve to a unique indexed path in that account. Configured results carry `source: "configured"`. This file never authorizes a write. For smart mailboxes, use the ID from `list_smart_mailboxes` with `list_smart_mailbox_messages`. The default limit is 50, with a range of 1–500. The query excludes Junk and, depending on the definition, Sent and Trash. It returns no partial results for unsupported criteria (`SMART_MAILBOX_NOT_EVALUABLE`) or unverifiable exclusions (`SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`).
+Each role must resolve to a unique indexed path in that account. Configured results carry `source: "configured"`. For `list_drafts` they are every undeleted message of the configured mailbox, not a list of verified drafts: each row also carries `is_draft` (`true`, `false`, or `null` when unknown, the same value `list_emails` gives). No row is left out for it, because a draft synced from a server or another device can show `null`, or `false` in a folder whose name the server does not know as a drafts folder. This file never authorizes a write. For smart mailboxes, use the ID from `list_smart_mailboxes` with `list_smart_mailbox_messages`. The default limit is 50, with a range of 1–500. The query excludes Junk and, depending on the definition, Sent and Trash. It returns no partial results for unsupported criteria (`SMART_MAILBOX_NOT_EVALUABLE`) or unverifiable exclusions (`SMART_MAILBOX_EXCLUSIONS_UNRESOLVED`).
 
 ### Explicit IMAP changes
 

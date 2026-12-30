@@ -80,11 +80,34 @@ final class LocalMailboxRoleTests: LocalMailboxRoleFixture {
         XCTAssertEqual(rows.compactMap { $0["id"] as? String }, ["10"])
         XCTAssertEqual(rows.first?["subject"] as? String, "Re: first")
         XCTAssertEqual(rows.first?["source"] as? String, "configured")
+        XCTAssertTrue(rows.first?["is_draft"] is NSNull, "this index has no draft evidence: unknown, and said so")
         let result = try await server.executeToolCall(name: "get_special_mailboxes", arguments: args)
         let box = try XCTUnwrap(try JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
         XCTAssertEqual(box["drafts_path"] as? String, "Parent/Drafts")
         XCTAssertEqual(box["drafts"] as? String, "Drafts")
         XCTAssertEqual(box["source"] as? String, "configured")
+    }
+
+    /// #786: a mailbox configured as drafts can hold other mail. Each row says whether it is a
+    /// draft; none is left out, because a synced draft can carry no evidence of being one.
+    // spec-example: local-mail-readers / Configured drafts mailbox with other mail
+    func testEachConfiguredRowSaysWhetherItIsADraft() throws {
+        try sql("""
+            ALTER TABLE messages ADD COLUMN type INTEGER;
+            ALTER TABLE messages ADD COLUMN flags INTEGER;
+            ALTER TABLE messages ADD COLUMN global_message_id INTEGER;
+            INSERT INTO mailboxes(ROWID,url) VALUES (15,'imap://\(account)/All%20Mail');
+            INSERT INTO messages(ROWID,mailbox,subject,date_received,type,flags,global_message_id) VALUES
+                (80,15,1,103,5,0,80), (81,15,2,102,0,0,81), (82,15,1,101,NULL,0,82);
+            """)
+        reader = try EnvelopeIndexReader(databasePath: index, accountMapping: [account: "a@example.invalid"])
+        try configure([account: ["drafts": ["All Mail"]]])
+        let rows = try XCTUnwrap(try roles().listDrafts(accountId: account))
+        XCTAssertEqual(rows.map { $0["id"] as? String }, ["80", "81", "82"])
+        XCTAssertEqual(rows.map { $0["source"] as? String }, ["configured", "configured", "configured"])
+        XCTAssertEqual(rows[0]["is_draft"] as? Bool, true)
+        XCTAssertEqual(rows[1]["is_draft"] as? Bool, false)
+        XCTAssertTrue(rows[2]["is_draft"] is NSNull, "unknown is listed and marked, not hidden")
     }
 
     func testPathsAreComparedComponentByComponentAndNeverByLeafOrFuzzyName() throws {

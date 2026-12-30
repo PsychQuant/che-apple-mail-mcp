@@ -18,7 +18,7 @@ final class DraftStatusTests: XCTestCase {
         CREATE TABLE recipients (message INTEGER, address INTEGER, type INTEGER, position INTEGER);
         CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, subject INTEGER, sender INTEGER, mailbox INTEGER,
           date_received INTEGER, read INTEGER DEFAULT 0, flagged INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0,
-          size INTEGER DEFAULT 10, conversation_id INTEGER DEFAULT 1, flags INTEGER DEFAULT 0, global_message_id INTEGER\(typeColumn ? ", type" : ""));
+          size INTEGER DEFAULT 10, conversation_id INTEGER DEFAULT 1, subject_prefix TEXT, flags INTEGER DEFAULT 0, global_message_id INTEGER\(typeColumn ? ", type" : ""));
         INSERT INTO addresses VALUES (1, 'sender@example.test', 'Fixture');
         INSERT INTO mailboxes VALUES (1, 'imap://UUID-A/%5BGmail%5D/%E8%8D%89%E7%A8%BF');
         INSERT INTO mailboxes VALUES (2, 'imap://UUID-A/%5BGmail%5D/All%20Mail');
@@ -113,7 +113,7 @@ final class DraftStatusTests: XCTestCase {
         CREATE TABLE recipients (message INTEGER, address INTEGER, type INTEGER, position INTEGER);
         CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, subject INTEGER, sender INTEGER, mailbox INTEGER,
           date_received INTEGER, read INTEGER DEFAULT 0, flagged INTEGER DEFAULT 0, deleted INTEGER DEFAULT 0,
-          size INTEGER DEFAULT 10, conversation_id INTEGER DEFAULT 1, type INTEGER, flags INTEGER, global_message_id INTEGER);
+          size INTEGER DEFAULT 10, conversation_id INTEGER DEFAULT 1, subject_prefix TEXT, type INTEGER, flags INTEGER, global_message_id INTEGER);
         INSERT INTO addresses VALUES (1, 'sender@example.test', 'Fixture');
         INSERT INTO mailboxes VALUES (1, 'imap://UUID-A/%5BGmail%5D/%E8%8D%89%E7%A8%BF');
         INSERT INTO mailboxes VALUES (2, 'imap://UUID-A/%5BGmail%5D/All%20Mail');
@@ -223,6 +223,33 @@ final class DraftStatusTests: XCTestCase {
         let params = SearchParameters(query: "match", field: .subject, limit: 30)
         let row = try XCTUnwrap(try reader.searchPage(params).results.first { $0.id == 6 })
         XCTAssertNil(row.isDraft, "search sees the new folder too")
+    }
+
+    /// #786: the mailbox configured as drafts can hold other mail. Every undeleted row is listed
+    /// with its own draft status, and no row is left out because of it: a synced draft can carry
+    /// no evidence at all, and in a folder whose name is not in the list it even reads false.
+    func testConfiguredDraftsListsEveryRowWithItsDraftStatus() throws {
+        let (reader, path) = try evidenceIndex()
+        try execute("""
+        INSERT INTO mailboxes VALUES (5, 'imap://UUID-A/%5BGmail%5D/B%E1%BA%A3n%20nh%C3%A1p');
+        INSERT INTO messages (ROWID,subject,sender,mailbox,date_received,type,flags,global_message_id,deleted) VALUES
+          (30,1,1,5,1030,0,0,930,0), (31,2,1,5,1031,0,64,931,0), (32,3,1,5,1032,NULL,0,932,0), (33,4,1,5,1033,5,64,933,1);
+        """, at: path)
+        let boxes = try XCTUnwrap(try reader.indexedMailboxes()["UUID-A"])
+        func rows(_ mailbox: Int) throws -> [String] {
+            let box = try XCTUnwrap(boxes.first { $0.rowID == mailbox })
+            return try reader.configuredDrafts(in: box).map { "\($0.id) \($0.subject) \($0.isDraft.map(String.init) ?? "unknown")" }
+        }
+        XCTAssertEqual(try rows(2), ["8 match 8 true", "4 match 4 unknown", "2 match 2 true", "1 match 1 true"], "All Mail")
+        XCTAssertEqual(try rows(3), ["9 match 9 true", "6 match 6 false"], "an ordinary message is marked, not presented as a draft")
+        XCTAssertEqual(try rows(4), ["7 match 7 unknown"], "a synced draft without evidence stays")
+        XCTAssertEqual(try rows(5), ["32 match 3 unknown", "31 match 2 true", "30 match 1 false"],
+                       "a drafts folder whose name is not in the list: the synced draft without evidence stays too")
+        let typeless = try fixture(typeColumn: false)
+        let drafts = try XCTUnwrap(try typeless.indexedMailboxes()["UUID-A"]?.first { $0.rowID == 1 })
+        let unknown = try typeless.configuredDrafts(in: drafts)
+        XCTAssertEqual(unknown.map(\.id), ["9", "8", "1"], "a schema without the type column still lists")
+        XCTAssertTrue(unknown.allSatisfy { $0.isDraft == nil })
     }
 
     /// A schema that cannot be inspected leaves draft status unknown instead of
