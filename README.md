@@ -1052,7 +1052,9 @@ that the required hook suite exists, and fails clearly if a dependency is
 missing. Each matching file must be a standalone Bash or Python suite; keep
 shared helpers under a different name or in a subdirectory. Plugin tests use
 isolated fixtures and mock processes/downloads.
-This Makefile wiring does not itself add a GitHub Actions workflow.
+On pull requests and pushes to `main`, [`tests.yml`](.github/workflows/tests.yml) builds the
+server on a Mac of GitHub and runs its Swift tests and the plugin suites, except what needs a
+running Mail, your mail index or a real account.
 
 ### Export identity cache
 

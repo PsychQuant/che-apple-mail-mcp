@@ -1,0 +1,47 @@
+# Builds the server on a Mac and runs its tests (#915). The Tools package has its own run on Linux (tools.yml).
+#
+# All five Swift test targets run; none is left out. A test that needs a running Mail, the mail index of the
+# machine or a real account skips itself here. Known not to do that yet:
+# - #855 fails wherever Mail is not running.
+# - #768 fails where the test process has no Accessibility grant.
+# The live tests also wait for a variable (MAIL_APP_INTEGRATION_TESTS, CHE_MAIL_LIVE_TEST, CHE_MAIL_PATH0_PILOT).
+# Never set one here.
+name: Tests
+on:
+  pull_request:
+    # The archived changes are the only files that no build step and no test reads: RepositoryOwnerLinkTests
+    # reads every other tracked text file but the changelogs and Tests/. The Macs of GitHub are scarce.
+    paths-ignore: &unread
+      - openspec/changes/archive/**
+  push:
+    branches: [main]
+    paths-ignore: *unread
+permissions:
+  contents: read
+concurrency:
+  # A newer push to a pull request replaces its run; every run on main ends.
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+jobs:
+  test:
+    # A standard runner of GitHub with macOS 27 and Xcode 27. Package.swift needs macOS 26 or later, and
+    # SmartMailboxLocalizationTests compares the installed Mail with its names on macOS 27.
+    runs-on: xcode-27
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+      - name: Build
+        run: swift build --build-tests
+      - name: Swift tests
+        run: swift test --skip-build
+      - name: Plugin tests
+        # They do not use the build above, so a failure there must not hide their result.
+        if: ${{ !cancelled() }}
+        run: make test-plugin
