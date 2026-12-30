@@ -5,9 +5,9 @@ import XCTest
 /// `EmlxParser.saveAttachment` is gone (#575): production writes only through a
 /// containment-checked destination, so this stays in the tests.
 private func extractToFile(rowId: Int, mailboxURL: String, attachmentName: String,
-                           destination: URL, partId: String? = nil) throws {
+                           destination: URL) throws {
     let data = try EmlxParser.attachmentData(rowId: rowId, mailboxURL: mailboxURL,
-                                             attachmentName: attachmentName, partId: partId)
+                                             attachmentName: attachmentName, partIds: indexIds())
     try data.write(to: destination, options: .atomic)
 }
 
@@ -99,7 +99,8 @@ final class AttachmentExtractorTests: XCTestCase {
         let extracted = try EmlxParser.attachmentData(
             rowId: rowId,
             mailboxURL: mailboxURL,
-            attachmentName: "report.pdf"
+            attachmentName: "report.pdf",
+            partIds: indexIds()
         )
 
         let expected = try Data(contentsOf: fixtureURLNamed("multipart-attachment-ascii.expected.bin"))
@@ -122,7 +123,8 @@ final class AttachmentExtractorTests: XCTestCase {
         let extracted = try EmlxParser.attachmentData(
             rowId: rowId,
             mailboxURL: mailboxURL,
-            attachmentName: "中文檔案.pdf"
+            attachmentName: "中文檔案.pdf",
+            partIds: indexIds()
         )
 
         let expected = try Data(contentsOf: fixtureURLNamed("multipart-attachment-cjk.expected.bin"))
@@ -619,7 +621,8 @@ final class AttachmentExtractorTests: XCTestCase {
         try Data((0..<512).map { UInt8($0 & 0xFF) })
             .write(to: partDir.appendingPathComponent(filename))
 
-        let savability = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        let savability = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(savability[filename], true,
                        "stripped inline body but external file present → savable")
     }
@@ -637,7 +640,8 @@ final class AttachmentExtractorTests: XCTestCase {
         )
         // Deliberately don't create the Attachments/<rowId>/ folder.
 
-        let savability = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        let savability = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(savability[filename], false,
                        "stripped inline body + no external file → not savable")
         XCTAssertEqual(Set(savability.keys), [filename],
@@ -669,7 +673,8 @@ final class AttachmentExtractorTests: XCTestCase {
             .appendingPathComponent("decoy.pdf")
         try Data("decoy".utf8).write(to: escapeTarget)
 
-        let savability = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        let savability = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(savability[craftedName], false,
                        "a path-traversal attachment name must not resolve to an out-of-tree file")
     }
@@ -701,7 +706,8 @@ final class AttachmentExtractorTests: XCTestCase {
             .appendingPathComponent("decoy.pdf")
         try Data("decoy".utf8).write(to: escapeTarget)
 
-        let savability = try EmlxParser.attachmentSavability(rowId: rowId, mailboxURL: mailboxURL)
+        let savability = try EmlxParser.attachmentSavability(
+            rowId: rowId, mailboxURL: mailboxURL, partIds: indexIds())
         XCTAssertEqual(savability[decodedCanonicalName], false,
                        "an RFC 2047-encoded path-traversal payload must still be rejected after the decode pipeline canonicalises it")
     }

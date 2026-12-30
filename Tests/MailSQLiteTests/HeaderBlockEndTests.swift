@@ -202,7 +202,7 @@ final class HeaderBlockEndTests: XCTestCase {
             + "Content-Disposition: attachment; filename=\"a.bin\"\n"
             + "Content-Transfer-Encoding: base64\n\nSGVsbG8=\n--BB--\n")
         let data = try EmlxParser.attachmentData(
-            rowId: row, mailboxURL: mailboxURL, attachmentName: "a.bin")
+            rowId: row, mailboxURL: mailboxURL, attachmentName: "a.bin", partIds: indexIds())
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "Hello")
     }
 

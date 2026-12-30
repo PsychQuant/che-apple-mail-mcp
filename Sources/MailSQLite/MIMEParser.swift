@@ -465,6 +465,117 @@ public enum MIMEParser {
         return children
     }
 
+    // MARK: - Part numbers (#773)
+
+    /// A named leaf part with its MIME part number, and without its body.
+    struct NumberedAttachment: Equatable {
+        /// IMAP-style (RFC 3501 §6.4.5): the children of the top-level multipart
+        /// are `1`, `2`, …, those of a nested multipart `<parent>.1`, …; the only
+        /// part of a message that is not multipart is `1`.
+        let number: String
+        let filename: String?
+        /// The `Content-Type` `name` parameter as it stands in the header.
+        let rawContentTypeName: String?
+
+        /// Every spelling of the name that this part declares.
+        var names: Set<String> {
+            var names = Set<String>()
+            if let filename { names.insert(filename) }
+            if let rawContentTypeName {
+                names.insert(MIMEParser.decodeRFC2047IfApplicable(rawContentTypeName))
+            }
+            return names
+        }
+    }
+
+    /// The named leaf parts of a message with their part numbers, or nil when the
+    /// numbers are not certain (#773). A number is only useful when it is right, so
+    /// this walk is stricter than `parseAllParts`, which skips what it cannot read:
+    /// a child that is empty or has no header block, a boundary that also starts
+    /// another line, a missing closing boundary and a tree that is too deep all
+    /// give nil for the whole message. No body is decoded.
+    static func numberedAttachments(
+        _ bodyData: Data,
+        headers: [String: String]
+    ) -> [NumberedAttachment]? {
+        var out: [NumberedAttachment] = []
+        guard collectNumberedAttachments(
+            body: bodyData, partHeaders: headers, path: [], depth: 0, out: &out) else { return nil }
+        return out
+    }
+
+    private static func collectNumberedAttachments(
+        body: Data,
+        partHeaders: [String: String],
+        path: [Int],
+        depth: Int,
+        out: inout [NumberedAttachment]
+    ) -> Bool {
+        guard depth < maxMultipartDepth else { return false }
+        let (mimeType, params) = parseContentType(partHeaders["content-type"] ?? "text/plain")
+
+        if mimeType.hasPrefix("multipart/") {
+            guard let boundary = params["boundary"], !boundary.isEmpty,
+                  let children = strictMultipartChildren(body, boundary: boundary) else { return false }
+            for (index, child) in children.enumerated() {
+                guard let split = RFC822Parser.headerBodySplitOffset(in: child),
+                      collectNumberedAttachments(
+                          body: Data(child[split...]),
+                          partHeaders: RFC822Parser.parseHeaders(from: child),
+                          path: path + [index + 1],
+                          depth: depth + 1,
+                          out: &out) else { return false }
+            }
+            return true
+        }
+
+        let (_, dispositionParams) = parseContentDisposition(partHeaders["content-disposition"])
+        let filename = resolveFilename(
+            dispositionParams: dispositionParams, contentTypeParams: params)
+        if filename != nil || params["name"] != nil {
+            out.append(NumberedAttachment(
+                number: (path.isEmpty ? [1] : path).map(String.init).joined(separator: "."),
+                filename: filename,
+                rawContentTypeName: params["name"]))
+        }
+        return true
+    }
+
+    /// Every child of a multipart body, or nil unless each occurrence of the
+    /// boundary up to the closing one is a whole delimiter line and no child is empty.
+    private static func strictMultipartChildren(_ data: Data, boundary: String) -> [Data]? {
+        let delimiter = Data("--\(boundary)".utf8)
+        var children: [Data] = []
+        var partStart: Data.Index?
+        var cursor = data.startIndex
+
+        while let found = data.range(of: delimiter, in: cursor..<data.endIndex) {
+            guard found.lowerBound == data.startIndex || data[found.lowerBound - 1] == 0x0A else {
+                return nil
+            }
+            if let start = partStart {
+                // The line break before a delimiter belongs to the delimiter.
+                var end = found.lowerBound - 1
+                if end > start, data[end - 1] == 0x0D { end -= 1 }
+                guard end > start else { return nil }
+                children.append(Data(data[start..<end]))
+            }
+            var after = found.upperBound
+            let closing = data[after...].starts(with: Data("--".utf8))
+            if closing { after += 2 }
+            while after < data.endIndex, data[after] == 0x20 || data[after] == 0x09 { after += 1 }
+            if closing {
+                guard after == data.endIndex || data[after] == 0x0D || data[after] == 0x0A else { return nil }
+                return children.isEmpty ? nil : children
+            }
+            if after < data.endIndex, data[after] == 0x0D { after += 1 }
+            guard after < data.endIndex, data[after] == 0x0A else { return nil }
+            partStart = after + 1
+            cursor = after + 1
+        }
+        return nil
+    }
+
     // MARK: - Content-Disposition / filename resolution
 
     /// Parse a Content-Disposition header value into disposition and
