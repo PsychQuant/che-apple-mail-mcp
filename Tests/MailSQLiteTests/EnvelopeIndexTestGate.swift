@@ -34,6 +34,9 @@ import SQLite3
 ///
 /// Mirrors the env-gated `XCTSkip` convention already used by
 /// `MailAppIntegrationTests`.
+///
+/// The tests that read the real index are listed in `RealEnvelopeIndexListTests.swift`
+/// (#721); a new caller of this gate belongs in that list.
 extension XCTestCase {
     /// Returns the real Envelope Index path, or throws `XCTSkip` when the store
     /// is missing **or** the OS denies opening it (the missing-Full-Disk-Access

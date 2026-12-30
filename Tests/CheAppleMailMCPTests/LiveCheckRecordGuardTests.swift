@@ -125,17 +125,33 @@ extension LiveCheckRecordGuardTests {
             problems.append("LiveCheckCaveat.toolsWithPassedLiveResult must list exactly the tools whose subjects all passed")
         }
         for tool in CheAppleMailMCPServer.defineTools() {
-            let description = tool.description ?? ""
-            if LiveCheckCaveat.caveatedTools.contains(tool.name) {
-                if !description.hasSuffix(" " + LiveCheckCaveat.sentence) { problems.append("\(tool.name) lacks the caveat") }
-                if description.components(separatedBy: LiveCheckCaveat.sentence).count != 2 {
-                    problems.append("\(tool.name) carries the caveat more than once")
-                }
-            } else if description.contains(LiveCheckCaveat.sentence) {
-                problems.append("\(tool.name) carries a stale caveat")
-            }
+            problems += wordingProblems(tool.name, tool.description ?? "",
+                                        caveated: LiveCheckCaveat.caveatedTools.contains(tool.name))
         }
         return problems
+    }
+
+    /// The caveat problems of one registered description: a caveated tool ends with the caveat, once; any other tool
+    /// does not hold it (#838: a tool without the caveat only lacks it).
+    static func wordingProblems(_ tool: String, _ description: String, caveated: Bool) -> [String] {
+        let count = description.components(separatedBy: LiveCheckCaveat.sentence).count - 1
+        guard caveated else { return count > 0 ? ["\(tool) carries a stale caveat"] : [] }
+        var problems: [String] = []
+        if !description.hasSuffix(" " + LiveCheckCaveat.sentence) { problems.append("\(tool) lacks the caveat") }
+        if count > 1 { problems.append("\(tool) carries the caveat more than once") }
+        return problems
+    }
+
+    func testEachCaveatProblemIsReportedOnItsOwn() {
+        let caveat = " " + LiveCheckCaveat.sentence
+        func problems(_ description: String, _ caveated: Bool) -> [String] {
+            Self.wordingProblems("list_accounts", description, caveated: caveated)
+        }
+        XCTAssertEqual(problems("Lists." + caveat, true), [])
+        XCTAssertEqual(problems("Lists.", true), ["list_accounts lacks the caveat"])
+        XCTAssertEqual(problems("Lists." + caveat + caveat, true), ["list_accounts carries the caveat more than once"])
+        XCTAssertEqual(problems("Lists.", false), [])
+        XCTAssertEqual(problems("Lists." + caveat, false), ["list_accounts carries a stale caveat"])
     }
 
     // spec-example: live-check-record / every caveated tool ends with the caveat
@@ -161,6 +177,35 @@ extension LiveCheckRecordGuardTests {
 
 extension LiveCheckRecordGuardTests {
 
+    /// The lines of the branch taken when the `if ! ...` on line `check` fails: from that line up to the first line
+    /// whose first word is `fi`, `else` or `elif`, whatever follows the word (`else # success`, `fi;`). nil when there
+    /// is no such line (#838).
+    static func failureBranch(_ lines: [String], check: Int) -> [String]? {
+        let end = lines[check...].firstIndex { line in
+            let word = line.trimmingCharacters(in: .whitespaces).prefix { $0.isLetter || $0.isNumber || $0 == "_" }
+            return ["fi", "else", "elif"].contains(String(word))
+        }
+        return end.map { Array(lines[check..<$0]) }
+    }
+
+    static func callsDie(_ branch: [String]) -> Bool {
+        branch.contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("die ") }
+    }
+
+    func testTheFailureBranchEndsAtAnyFormOfElse() {
+        for end in ["else", "else # success", "else  :", "elif true; then", "fi", "fi # done", "fi;"] {
+            let wrong = ["if ! check; then", "    echo failed", end, "    die \"in the wrong branch\"", "fi"]
+            XCTAssertEqual(Self.failureBranch(wrong, check: 0), Array(wrong[0..<2]), end)
+            XCTAssertFalse(Self.callsDie(Self.failureBranch(wrong, check: 0) ?? []), end)
+            let right = ["if ! check; then", "    die \"stop\"", end, "fi"]
+            XCTAssertTrue(Self.callsDie(Self.failureBranch(right, check: 0) ?? []), end)
+        }
+        // A word that only starts like one of them, or stands inside the text, ends nothing.
+        let inside = ["if ! check; then", "    find . -name fi", "    die \"or else\"", "fi"]
+        XCTAssertEqual(Self.failureBranch(inside, check: 0), Array(inside[0..<3]))
+        XCTAssertNil(Self.failureBranch(["if ! check; then", "    die \"stop\""], check: 0))
+    }
+
     // spec-example: live-check-record / release.sh runs the check before tagging
     func testReleaseShRunsTheCheckBeforeTagging() throws {
         let script = try String(contentsOf: Self.repoRoot.appendingPathComponent("scripts/release.sh"), encoding: .utf8)
@@ -174,11 +219,8 @@ extension LiveCheckRecordGuardTests {
         XCTAssertTrue(lines[check ?? 0].contains("if ! "), "a failing open-issue check must stop the release")
         // The branch taken on failure calls die, which exits the script (#816 verify r5).
         // The failure branch is the one before any `else` (#816 verify r1 of the second run).
-        if let check, let end = lines[check...].firstIndex(where: {
-            ["fi", "else"].contains($0.trimmingCharacters(in: .whitespaces)) || $0.trimmingCharacters(in: .whitespaces).hasPrefix("elif ")
-        }) {
-            XCTAssertTrue(lines[check..<end].contains { $0.trimmingCharacters(in: .whitespaces).hasPrefix("die ") },
-                          "the failure branch of the open-issue check must call die")
+        if let check, let branch = Self.failureBranch(lines, check: check) {
+            XCTAssertTrue(Self.callsDie(branch), "the failure branch of the open-issue check must call die")
         } else {
             XCTFail("the open-issue check has no closing fi")
         }
