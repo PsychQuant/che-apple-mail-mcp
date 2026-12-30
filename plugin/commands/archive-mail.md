@@ -1817,6 +1817,8 @@ if __name__ == "__main__":
    | `output_dir` | `${output_dir}` 的絕對路徑；不是絕對路徑或目錄不存在，程式就停止 |
    | `last_archived` | 設定檔裡的原文字串；沒有設定就是 `null` |
 
+   已登錄的目標依 `archive-mail-tree.md` 第 1 節第 7 項填，整棵樹的執行有幾個 key 不同。
+
 3. 執行，再用 `Read` 讀 `step4-result.json`（列多時分段讀完）：
 
 ```bash

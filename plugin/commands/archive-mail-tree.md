@@ -47,11 +47,13 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
    整棵樹的執行有四處不同（#884）：
 
    - `rows` 是第 2 節替該目標選出的那批信，取自還沒有去重的全部搜尋結果。
-   - `dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`：界線只限制搜尋，這裡再填就會把別的目標搜到的舊信篩掉。
-   - `extended_ids_file` 全部目標共用一份：第 5 項合成的那一份 id，加上 snapshot.history 的全部鍵。上面第 1 步的區塊沒有排除第 5 項那三種資料夾，所以不直接用它的輸出；鍵仍用第 2 步的指令接上。
+   - `dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`：界線只限制搜尋，這裡再填就會把別的目標搜到的舊信篩掉。程式因此不會檢查它，所以搜尋之前，每個要搜尋的目標都先過 archive-mail.md Step 1.6 的界線檢查；沒通過就停止並指出是哪一個目標，否則伺服器會不加界線地搜尋。
+   - `extended_ids_file` 全部目標共用一份：第 5 項合成的那一份 id，加上 snapshot.history 的全部鍵。上面第 1 步的區塊沒有排除第 5 項那三種資料夾，所以不直接用它的輸出；先把合成的 id 寫進 `${WORK_DIR}/extended-dedup-ids.txt`（覆寫舊檔，沒有 id 也寫空檔），再用第 2 步的指令接上鍵，只接一次；任一步失敗就停止。
    - 被略過的目標讀不到 index，只用程式算它認領哪些信：`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`，不核對 `counts.index_entries`。
 
-   結果的 `new_emails` 是還沒歸檔、由該目標認領的信。把各目標的合起來就是候選，一封信有幾個目標的 `new_emails` 列出它，`matched_target_ids` 就放幾個；第 2 節另外的規則（被略過目標的 Markdown 也算認領、使用者指定的目的地）照舊。
+   結果的 `new_emails` 是還沒歸檔、由該目標認領的信。把各目標的合起來，加上第 2 節另外規定算認領的信，就是候選；一封信有幾個目標的 `new_emails` 列出它，`matched_target_ids` 就放幾個；第 2 節另外的規則（被略過目標的 Markdown 也算認領、使用者指定的目的地）照舊。
+
+   不同目標可能各自搜到 Message-ID 相同的兩封不同的信，各跑一次的程式看不到對方（#684）。所以各目標跑完之後，把它們的 `new_emails` 依序接成 `rows`，再跑一次：`config` 填 `{}`，`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`，其餘同上。這次的 `new_emails` 是要捕捉的信，一個 Message-ID 一封；`reused_id_lines` 是沒有歸檔的另一封，一起放進預覽與報告。`matched_target_ids` 仍依 Message-ID 合計。
 
 ## 2. 目的地預覽
 

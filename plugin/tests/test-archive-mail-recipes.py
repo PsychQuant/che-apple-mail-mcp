@@ -2455,7 +2455,10 @@ class ArchiveStep4CommandTests(unittest.TestCase):
         """archive-mail-tree.md section 1 item 7, the run over the tree (#884)."""
         text = (DOCUMENT.parent / "archive-mail-tree.md").read_text(encoding="utf-8")
         item = text[text.index("整棵樹的執行有四處不同"):text.index("## 2. ")]
-        for word in ("`dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`", "`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`"):
+        for word in ("`dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`", "`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`",
+                     "取自還沒有去重的全部搜尋結果", "全部目標共用一份", "所以不直接用它的輸出", "只接一次；任一步失敗就停止",
+                     "搜尋之前，每個要搜尋的目標都先過 archive-mail.md Step 1.6 的界線檢查；沒通過就停止",
+                     "把各目標的合起來，加上第 2 節另外規定算認領的信，就是候選"):
             self.assertIn(word, item)
         (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
         (self.work / "extended-dedup-ids.txt").write_text("<sibling@example.invalid>\n")
@@ -2465,6 +2468,25 @@ class ArchiveStep4CommandTests(unittest.TestCase):
         skipped = self.decided(self.given("both", last_archived=None, index_file=str(self.work / "no-index.json"),
                                           output_dir=str(self.work)))
         self.assertEqual((ids(skipped), skipped["counts"]["index_entries"]), (["1", "3", "5"], 0))
+
+    def test_two_mails_with_one_id_found_by_two_targets_are_reported_by_the_joint_run(self):
+        """archive-mail-tree.md section 1 item 7: the targets' new mail goes through the program once more (#684, #884)."""
+        text = (DOCUMENT.parent / "archive-mail-tree.md").read_text(encoding="utf-8")
+        self.assertIn("把它們的 `new_emails` 依序接成 `rows`，再跑一次：`config` 填 `{}`", text)
+        (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
+        (self.work / "extended-dedup-ids.txt").write_text("")
+        inputs = dict(last_archived=None, index_file=str(self.work / "no-index.json"), output_dir=str(self.work))
+        row = {**self.rows()[0], "message_id": "<reused@example.invalid>"}
+        first, second = {**row, "id": "71", "subject": "Invoice A"}, {**row, "id": "72", "subject": "Invoice B"}
+        found = []
+        for rows in ([first], [second], [first]):                                             # the third found the first mail too
+            alone = self.decided(self.given("both", rows=rows, **inputs))
+            self.assertEqual(alone["reused_id_lines"], [])                                    # one target cannot see it
+            found += alone["new_emails"]
+        joint = self.decided(self.given("both", rows=found, **inputs))
+        self.assertEqual([r["id"] for r in joint["new_emails"]], ["71"])
+        self.assertIn("Invoice B", "\n".join(joint["reused_id_lines"]))
+        self.assertEqual(joint["counts"]["reused"], 1)
 
     def test_a_boundary_written_as_in_the_config_file_is_read(self):
         result = self.decided(self.given("last_archived", last_archived='"2026-06-01"   # advanced by hand'))
