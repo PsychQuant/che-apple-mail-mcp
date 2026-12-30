@@ -33,6 +33,27 @@ allowed-tools: Read, Write, Glob, Bash(python3:*), Bash("${CLAUDE_PLUGIN_ROOT}/s
    - 任何目標的附件資料夾（該目標有效的 `data_dir`、`{documents_dir}/{email_md_stem}/` 與登錄的 `attachment_roots`；設定成 output_dir 本身的不排除）：附件不能證明信已經歸檔。
    - 被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住。
 6. 已在 history 的信只回報位置及 index-only 狀態，不重抓補檔。這不阻擋保留「父 filter 沒抓到、child 才發現」且 history 沒有的新信。
+7. Step 4 的程式每個目標各跑一次（archive-mail.md Step 4.1〈怎麼跑〉，要用的 index recipe 在它的 Step 2），`step4-input.json` 依範圍填（第 2 項）。帶 filter 的執行：`index_file` 是該目標的 registry `index_file`；`extended_ids_file` 一行一個 id，放第 5 項樹外目錄的 id，加上 snapshot.history 的全部鍵，寫法見下；`output_dir` 是該目標的 output；本地 `dedup_strategy` 是 `last_archived` 時填 `both`，其餘照填；`last_archived` 取自該目標的 config，先過 archive-mail.md Step 1.6 的界線檢查，沒有就是 `null`。
+
+   帶 filter 的執行裡，每個目標跑程式之前，依這個順序寫 `extended_ids_file`，任一步結束碼不是 0 就停止：
+
+   1. 在該目標的 workspace 執行 archive-mail.md Step 2.1 的區塊。同一個 shell 裡先設 `WORK_DIR`、`output_dir`、`DISTRIBUTED_ARCHIVES`（只留第 5 項的樹外目錄）與 `DEDUP_STRATEGY=both`。本地設定是 `last_archived` 時也用 `both`，否則區塊整段略過，不寫檔也不警告。
+   2. 把 snapshot.history 的全部鍵接在檔案後面。`snapshot.json` 是第 1 項保留的 JSON 快照，存在 `WORK_DIR`。順序不能反過來，區塊會覆寫整個檔案：
+
+   ```bash
+   python3 -c 'import json, sys; sys.stdout.reconfigure(encoding="utf-8"); print(*json.load(open(sys.argv[1], encoding="utf-8"))["history"], sep="\n")' "${WORK_DIR}/snapshot.json" >> "${WORK_DIR}/extended-dedup-ids.txt"
+   ```
+
+   整棵樹的執行有四處不同（#884）：
+
+   - `rows` 是第 2 節替該目標選出的那批信，取自還沒有去重的全部搜尋結果。
+   - `dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`：界線只限制搜尋，這裡再填就會把別的目標搜到的舊信篩掉。程式因此不會檢查它，所以搜尋之前，每個要搜尋的目標都先過 archive-mail.md Step 1.6 的界線檢查；沒通過就停止並指出是哪一個目標，否則伺服器會不加界線地搜尋。
+   - `extended_ids_file` 全部目標共用一份：第 5 項合成的那一份 id，加上 snapshot.history 的全部鍵。上面第 1 步的區塊沒有排除第 5 項那三種資料夾，所以不直接用它的輸出；先把合成的 id 寫進 `${WORK_DIR}/extended-dedup-ids.txt`（覆寫舊檔，沒有 id 也寫空檔），再用第 2 步的指令接上鍵，只接一次；任一步失敗就停止。
+   - 被略過的目標讀不到 index，只用程式算它認領哪些信：`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`，不核對 `counts.index_entries`。
+
+   結果的 `new_emails` 是還沒歸檔、由該目標認領的信。把各目標的合起來，加上第 2 節另外規定算認領的信，就是候選；一封信有幾個目標的 `new_emails` 列出它，`matched_target_ids` 就放幾個；第 2 節另外的規則（被略過目標的 Markdown 也算認領、使用者指定的目的地）照舊。
+
+   不同目標可能各自搜到 Message-ID 相同的兩封不同的信，各跑一次的程式看不到對方（#684）。所以各目標跑完之後，把它們的 `new_emails` 依序接成 `rows`，再跑一次：`config` 填 `{}`，`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`，其餘同上。這次的 `new_emails` 是要捕捉的信，一個 Message-ID 一封；`reused_id_lines` 是沒有歸檔的另一封，一起放進預覽與報告。`matched_target_ids` 仍依 Message-ID 合計。
 
 ## 2. 目的地預覽
 
@@ -112,7 +133,7 @@ manifest messages 必須恰好對應 plan 的新信。不要把 filesystem 路�
 
 遍歷 executor 回傳的 `reconcile_targets`，逐一使用該目標的 config、output_dir 與 index_file，引用原 Step 5.7／6／8.5：重建 threads、核對 Markdown→index 與 index→檔案（#559，唯讀回報）、保留來源 tombstone、更新日期 audit／last_updated。registry 明確 index_file 為權威，不從另一個 slug 猜新 index。threads.json 位於該 index 同目錄。呼叫 `/archive-mail-rebuild-threads <registered-output-dir> --index-dir <registered-index-parent>`，不可省略 --index-dir 回到另一個 slug 推導位置。後續 Step 6／8.5 的 INDEX_FILE、THREADS_FILE 均使用這份明確綁定。
 
-只有所有 gate 完成才回報成功。報告包含捕捉數、每個目的地數量、留 intake 的未分類／歧義信與原因、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。executor 的 complete 不等於整個 archive workflow 已成功。
+只有所有 gate 完成才回報成功。報告包含捕捉數、每個目的地數量、留 intake 的未分類／歧義信與原因、既有歷史跳過數、index-only 數、attachment 錯誤、journal/job id，以及仍待 reconcile 的目標。每個目標 Step 4 的 `refinement_lines`、`reused_id_lines` 與 `dedup_lines` 也照原樣放進報告（顯示規則同 archive-mail.md Step 7）：沒有可用 Message-ID 的信沒有歸檔，只在這裡看得到，所以沒有新信而在第 2 節結束時也要放。executor 的 complete 不等於整個 archive workflow 已成功。
 
 整棵樹的執行，snapshot 成功之後不論怎麼結束都給這份報告：完成、沒有要寫入的信、使用者取消、中途停止都一樣。（snapshot 本身失敗時沒有逐目標的數字，回報是哪一個目標、什麼原因。）它另外包含：
 

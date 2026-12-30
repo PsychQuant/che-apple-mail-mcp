@@ -124,7 +124,8 @@ class ArchiveMailTreeTests(unittest.TestCase):
         self.assert_sentences(scope, '--skip-unreadable', ['整棵樹的執行：snapshot 與 plan 都帶 `--skip-unreadable`'])
         self.assert_sentences(scope, '被略過的目標', [
             '被略過的目標**不搜尋、不寫入**；它的 config 只用來判斷別的目標搜到的信是不是它的（第 2 節），所以扣住的封數是下限，只有它自己搜得到的信不在內',
-            '被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住'])
+            '被略過的目標的 output_dir：它的 Markdown 用來認領（第 2 節），先去重就不會扣住',
+            '被略過的目標讀不到 index，只用程式算它認領哪些信：`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`，不核對 `counts.index_entries`'])
         self.assert_sentences(scope, 'config 檔', [
             '根目標讀不到，或任何目標的 config 檔讀不到時，指令會失敗，就停止',
             'config 檔讀得到而 YAML 解析不了時指令不會發現，由你停止並指出是哪一個目標：不知道它的 filters，就分不出哪些信是它的'])
@@ -143,7 +144,8 @@ class ArchiveMailTreeTests(unittest.TestCase):
         scope = self.section(self.TREE, '## 1. ', '## 2. ')
         self.assert_sentences(scope, 'Step 2.1', [
             '樹外目錄沿用原 Step 2.1 的只讀額外 dedup，缺目錄仍警告', '來源有兩種，深度都同 Step 2.1，這些信不是候選，報告列出它在哪裡：',
-            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄'])
+            '每個目標（含被略過的）原本的 Step 2.1 來源：樹外的 `distributed_archives` 與 output_dir 底下的 symlink 目錄',
+            '1. 在該目標的 workspace 執行 archive-mail.md Step 2.1 的區塊'])
         self.assert_sentences(scope, '聯集', [
             'date-only 策略不能取代已知 ID 歷史：帶 filter 的執行仍可拿它作額外篩選；整棵樹的執行裡 `last_archived` 只限制該目標自己的搜尋，不拿來篩掉聯集裡的信',
             '整棵樹的執行把所有目標的額外去重來源合成一份，套用到所有目標搜尋結果的聯集，不論是哪個目標搜到、也不論本地的 `dedup_strategy`'])
