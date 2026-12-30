@@ -5,6 +5,11 @@
 # - Reads desired version from plugin.json (plugin's intended binary version)
 # - Compares against ~/bin/.CheAppleMailMCP.version sidecar
 # - Re-downloads when plugin has been updated but binary is stale
+# - Keeps an installed binary that is NEWER than the pin (#845): sessions share
+#   the binary, and an older session has an older pin. To withdraw a release,
+#   ship a plugin with the lower `binary_version` and
+#   `"binary_rollback_from": "<withdrawn version>"`: installed versions up to
+#   that one are replaced by the pin, later ones are kept.
 # - Atomic file swap (unique mktemp + mv) so partial or concurrent downloads
 #   never break things (#392: fixed-name .tmp was a TOCTOU window)
 # - Downloads are sha256-verified against the release's own asset list (#392).
@@ -13,6 +18,10 @@
 #   refusal, not a downgrade (#398 round 2).
 # - Falls back to releases/latest ONLY on a definitive pinned-tag 404; a
 #   transient API failure keeps the installed binary and retries next spawn
+# - The download runs in a process of its own (#913). Claude Code ends a server
+#   that has not answered after 30 seconds, with SIGKILL, which no trap sees; a
+#   download inside the wrapper was then finished by an orphaned curl and never
+#   installed. See "the update process" below.
 #
 # THE degraded_pin INVARIANT (#398 round 2). `degraded_pin` is written to
 # runtime state if and only if a `.fallback-tried` marker was written for the
@@ -36,8 +45,15 @@
 #                        fallback digest failure. Suppresses re-download for RETRY_TTL seconds
 #                        or until the pin changes (#392).
 #                        Deleting the file forces an immediate retry.
+#     .update-lock     — an update process holds flock(2) on it while it works (#913).
+#                        The file stays; the kernel drops the lock with the process.
+#     .update-state    — "<downloading|done|failed> <pin> <number>" of the last update
+#                        process; every change has the next number. Second line:
+#                        "<version> <inode:time:size> <pin|->" of the binary that an update
+#                        installed last, and the pin when it stands in for another version.
 
 set -u
+set +C   # an inherited noclobber would refuse the files made by mktemp
 
 REPO="PsychQuant/che-apple-mail-mcp"
 BINARY_NAME="CheAppleMailMCP"
@@ -48,12 +64,31 @@ FALLBACK_MARKER="$INSTALL_DIR/.${BINARY_NAME}.fallback-tried"
 RUNTIME_FILE="$INSTALL_DIR/.${BINARY_NAME}.runtime.json"
 RETRY_TTL=86400        # retry a marked-unavailable pin at most once a day
 META_TIMEOUT=30        # API / digest calls: small bodies, fail fast
-BINARY_TIMEOUT=300     # the binary is ~18 MB — 30s hard-fails slow links (#398 R2)
+BINARY_TIMEOUT=1800    # the binary is ~90 MB; nobody waits for a slow download any more (#913)
+UPDATE_WAIT=20         # then the installed binary starts; Claude Code gives a server 30 seconds (#913)
+UPDATE_LOCK="$INSTALL_DIR/.${BINARY_NAME}.update-lock"
+UPDATE_STATE="$INSTALL_DIR/.${BINARY_NAME}.update-state"
+
+file_identity() { /usr/bin/stat -f '%i:%m:%z' "$1" 2>/dev/null || true; }
+
+read_update_state() {
+    local state pin number
+    LAST_UPDATE=""; LAST_NUMBER=0                               # state and pin; number
+    COMMITTED_VERSION=""; COMMITTED_FILE=""; COMMITTED_FOR=""   # what an update process installed last
+    [[ -f "$UPDATE_STATE" ]] || return 0
+    {
+        read -r state pin number _ && [[ "${number:-}" =~ ^[0-9]{1,12}$ ]] && { LAST_UPDATE="$state $pin"; LAST_NUMBER=$((10#$number)); }
+        read -r COMMITTED_VERSION COMMITTED_FILE COMMITTED_FOR _
+    } 2>/dev/null < "$UPDATE_STATE"
+    return 0
+}
+read_update_state
+NUMBER_SEEN=$LAST_NUMBER   # before anything else: an update that ends from now on ends during this start
 
 # Every temp this script makes, removed on any exit path. Unique names (#392)
 # closed a TOCTOU window but gave up the old fixed-name file's one virtue: it
-# could not accumulate. Without this trap an interrupted spawn leaks ~18 MB
-# into ~/bin, unbounded (#398 round 2).
+# could not accumulate. Without this trap an interrupted spawn leaks a whole
+# binary into ~/bin, unbounded (#398 round 2).
 TEMPS=()
 cleanup_temps() {
     [[ ${#TEMPS[@]} -gt 0 ]] && rm -f "${TEMPS[@]}" 2>/dev/null
@@ -115,9 +150,131 @@ if [[ -f "$PLUGIN_JSON" ]]; then
     fi
 fi
 
+# version_newer A B: A is a higher x.y.z than B. Anything that is not three plain numbers cannot be compared: false.
+# The same function stands in hooks/session-start.sh and bin/che-apple-mail-mcp-wrapper.sh; change both (#845).
+version_newer() {
+    local re='^([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})$' a1 a2 a3
+    [[ "$1" =~ $re ]] || return 1
+    a1=$((10#${BASH_REMATCH[1]})); a2=$((10#${BASH_REMATCH[2]})); a3=$((10#${BASH_REMATCH[3]}))
+    [[ "$2" =~ $re ]] || return 1
+    (( a1 != 10#${BASH_REMATCH[1]} )) && { (( a1 > 10#${BASH_REMATCH[1]} )); return; }
+    (( a2 != 10#${BASH_REMATCH[2]} )) && { (( a2 > 10#${BASH_REMATCH[2]} )); return; }
+    (( a3 > 10#${BASH_REMATCH[3]} ))
+}
+# keep_newer INSTALLED PIN ROLLBACK_FROM: the installed version is newer than the pin and was not withdrawn (#845).
+# Every session shares one binary, and a session keeps the plugin version it started with. Without this, a session
+# with an older pin put its older binary back for all of them.
+keep_newer() {
+    version_newer "$1" "$2" || return 1
+    [[ -z "$3" ]] || version_newer "$1" "$3"
+}
+
+# The highest withdrawn version, when this plugin takes a release back (#845).
+ROLLBACK_FROM=""
+if [[ "$HAS_BINARY_VERSION" == true ]]; then
+    ROLLBACK_FROM=$(grep -oE '"binary_rollback_from":[[:space:]]*"[^"]+"' "$PLUGIN_JSON" 2>/dev/null \
+        | head -1 | cut -d'"' -f4 || true)
+fi
+
+# --- the update process (#913) -------------------------------------------------
+#
+# When a download is needed, the wrapper starts this file again as
+# `<this file> --update-process <number that the wrapper saw in UPDATE_STATE>`. That process is in a
+# process group of its own and does the deciding, the download and the install. It
+# never touches the runtime record and never starts the server. Its exit status:
+# 0 done or nothing to do; 1 failed, and no binary is installed; 20 + 1 (this pin is
+# degraded) + 2 (sidecar not written).
+#
+# One update process works at a time: it holds flock(2) on UPDATE_LOCK, through a
+# descriptor of this shell. The others wait for it and then decide again.
+# hooks/session-start.sh looks at the same lock.
+UPDATER=false
+LOCKED=false
+INSTALLED_NOW=false
+if [[ "${1:-}" == --update-process ]]; then
+    UPDATER=true
+    [[ "${2:-}" =~ ^[0-9]{1,12}$ ]] && NUMBER_SEEN=$((10#$2))
+fi
+
+# For a message that the wrapper has just printed: the updater goes the same way again.
+note() { [[ "$UPDATER" == true ]] || echo "$BINARY_NAME: $1" >&2; }
+
+take_update_lock() {
+    [[ ! -L "$UPDATE_LOCK" ]] && { [[ -f "$UPDATE_LOCK" ]] || [[ ! -e "$UPDATE_LOCK" ]]; } || return 0
+    exec 9>>"$UPDATE_LOCK" || return 0
+    [[ -x /usr/bin/perl ]] || return 0
+    # Waits, also behind several updates. Without a lock (no perl, a file system without flock) the update goes on:
+    # every install is one rename of a verified file, and refusing would mean that this computer never gets an update again.
+    local rc
+    /usr/bin/perl -e 'alarm shift; open(my $f, ">&=", 9) or exit 1; exit(flock($f, 2) ? 0 : 1)' "$((BINARY_TIMEOUT * 4))"; rc=$?
+    if (( rc == 142 )); then   # SIGALRM
+        echo "$BINARY_NAME: other updates have been running for two hours — giving up; the next start tries again" >&2
+        exit 0
+    fi
+    if (( rc != 0 )); then exec 9>&-; return 0; fi
+    LOCKED=true
+}
+
+# $1: downloading, done or failed.
+record_update() {
+    # Without a lock another update may have written meanwhile; only one that installed something replaces that part.
+    [[ "$INSTALLED_NOW" == true ]] || read_update_state
+    LAST_NUMBER=$((LAST_NUMBER + 1))
+    [[ ! -d "$UPDATE_STATE" ]] && new_temp "$UPDATE_STATE.XXXXXX" \
+        && printf '%s %s %s\n%s %s %s\n' "$1" "${DESIRED_VERSION:-none}" "$LAST_NUMBER" "$COMMITTED_VERSION" "$COMMITTED_FILE" "$COMMITTED_FOR" > "$NEW_TEMP" \
+        && mv "$NEW_TEMP" "$UPDATE_STATE"
+    return 0
+}
+
+# Files of processes that were killed, by this version or an earlier one, a day after
+# their last change. Six letters or digits, as mktemp makes them, and not a word such
+# as "backup" or "BACKUP": a name in one case only is left alone.
+remove_old_temps() (
+    exec 9>&-   # as in http_get
+    local any='[A-Za-z0-9]' low='[a-z]' up='[A-Z]' n
+    any="$any$any$any$any$any$any"; low="$low$low$low$low$low$low"; up="$up$up$up$up$up$up"
+    for n in "$BINARY_NAME.tmp" ".$BINARY_NAME.meta" ".$BINARY_NAME.sha" ".$BINARY_NAME.version" \
+             ".$BINARY_NAME.runtime.json" ".$BINARY_NAME.fallback-tried" ".$BINARY_NAME.update-out" ".$BINARY_NAME.update-state"; do
+        LC_ALL=C find "$INSTALL_DIR/" -maxdepth 1 -type f -mmin +1440 -name "$n.$any" ! -name "$n.$low" ! -name "$n.$up" -exec rm -f {} + 2>/dev/null || true
+    done
+)
+
+if [[ "$UPDATER" == true ]]; then
+    trap '' HUP
+    take_update_lock
+    remove_old_temps
+fi
+
+# Start the update process and wait for it: up to UPDATE_WAIT seconds when there is a
+# binary to start meanwhile, and to the end when there is none. Sets UPDATE_STATUS;
+# it stays empty when the update still runs.
+UPDATE_STATUS=""
+run_update() {
+    local end=$((SECONDS + UPDATE_WAIT)) had_binary=false pid
+    [[ -x "$BINARY" ]] && had_binary=true
+    mkdir -p "$INSTALL_DIR"
+    # The messages go through a file without a name, so that nobody has to remove it. Not a pipe: the update must
+    # be able to write when the wrapper is gone.
+    if new_temp "$INSTALL_DIR/.${BINARY_NAME}.update-out.XXXXXX"; then exec 7>"$NEW_TEMP" 8<"$NEW_TEMP"; rm -f "$NEW_TEMP"
+    else exec 7>/dev/null 8</dev/null; fi
+    set -m   # a process group of its own: ending the wrapper's group must not end the update
+    "$BASH" "${BASH_SOURCE[0]}" --update-process "$NUMBER_SEEN" < /dev/null >&7 2>&1 7>&- 8<&- &
+    pid=$!
+    set +m
+    exec 7>&-
+    while kill -0 "$pid" 2>/dev/null; do
+        [[ "$had_binary" == false ]] || (( SECONDS < end )) || break
+        sleep 0.1
+    done
+    if ! kill -0 "$pid" 2>/dev/null; then wait "$pid" && UPDATE_STATUS=0 || UPDATE_STATUS=$?; fi
+    cat <&8 >&2
+    exec 8<&-
+}
+
 # Read currently installed version from sidecar (empty string if file missing/unreadable).
 INSTALLED_VERSION=""
 [[ -f "$VERSION_FILE" ]] && INSTALLED_VERSION=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
+SIDECAR_AT_START="$INSTALLED_VERSION"
 
 # A binary and its sidecar are separate atomic replacements. Two installers
 # can interleave them, leaving sidecar A beside binary B indefinitely. A prior
@@ -125,13 +282,39 @@ INSTALLED_VERSION=""
 # This may conservatively re-download once after a legitimate external update;
 # the next successful native launch publishes matching state and converges.
 # Provisional legacy records are deliberately not evidence for this decision.
-if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_FILE" ]]; then
+# A binary that is newer than the pin is not given up for this (#845): when the
+# two records disagree, the one made after the other file was last replaced is
+# about the file that stands there now.
+LAST_DEGRADED_PIN=""
+if [[ "$HAS_BINARY_VERSION" == true && -f "$RUNTIME_FILE" ]]; then
+    LAST_DEGRADED_PIN=$(/usr/bin/plutil -extract degraded_pin raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
+fi
+# None of this is asked when an update process installed the file that stands there
+# (#913): its own record is about this very file, while a server that was started
+# during the download reports its older version, and its pin, after the install.
+read_update_state   # again: the first look was for the number
+COMMITTED=false
+if [[ "$HAS_BINARY_VERSION" == true && -n "$COMMITTED_FILE" && "$COMMITTED_FILE" == "$(file_identity "$BINARY")" ]]; then
+    COMMITTED=true
+    INSTALLED_VERSION="$COMMITTED_VERSION"
+    LAST_DEGRADED_PIN="${COMMITTED_FOR#-}"
+fi
+if [[ "$HAS_BINARY_VERSION" == true && -n "$INSTALLED_VERSION" && -f "$RUNTIME_FILE" ]] \
+   && [[ "$COMMITTED" == false ]]; then
     PREVIOUS_SOURCE=$(/usr/bin/plutil -extract version_source raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
     if [[ "$PREVIOUS_SOURCE" == binary ]]; then
         PREVIOUS_VERSION=$(/usr/bin/plutil -extract version_at_spawn raw -expect string -n -o - "$RUNTIME_FILE" 2>/dev/null || true)
         if [[ -n "$PREVIOUS_VERSION" && "$PREVIOUS_VERSION" != "$INSTALLED_VERSION" ]]; then
-            echo "$BINARY_NAME: last running image disagrees with version sidecar; revalidating installed binary" >&2
-            INSTALLED_VERSION=""
+            STANDS=""
+            if [[ "$RUNTIME_FILE" -nt "$BINARY" ]]; then STANDS="$PREVIOUS_VERSION"
+            elif [[ "$BINARY" -nt "$RUNTIME_FILE" ]] || keep_newer "$PREVIOUS_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then STANDS="$INSTALLED_VERSION"
+            fi
+            if keep_newer "$STANDS" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+                INSTALLED_VERSION="$STANDS"
+            else
+                note "last running image disagrees with version sidecar; revalidating installed binary"
+                INSTALLED_VERSION=""
+            fi
         fi
     fi
 fi
@@ -145,6 +328,7 @@ fi
 # transient outage pin the user to the wrong binary permanently).
 http_get() {
     [[ -n "$2" ]] || { printf '000'; return 0; }
+    exec 9>&-   # every caller is a $( ): when the update process is killed, neither this nor curl may keep its lock
     local code
     code=$(curl -sL --proto '=https' --max-redirs 3 --max-time "${3:-$META_TIMEOUT}" \
         -o "$2" -w '%{http_code}' "$1" 2>/dev/null) || code="000"
@@ -236,6 +420,7 @@ select_release_assets() {
 # entirely, and the caller then reported "no sha256 tool available" and
 # installed anyway (#398 round 2).
 sha256_of() {
+    exec 9>&-   # as in http_get
     local out
     if command -v shasum >/dev/null 2>&1; then
         out=$(shasum -a 256 "$1" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f')
@@ -293,6 +478,7 @@ NEED_DOWNLOAD=false
 REASON=""
 DEGRADED_PIN=""   # see THE degraded_pin INVARIANT above
 SIDECAR_WRITE_FAILED=false
+STARTED_MEANWHILE=false   # the installed binary starts while its successor is downloaded (#913)
 
 # Read the marker defensively. An epoch that is not all-digits used to reach
 # bash arithmetic directly, where `a[$(...)]` is evaluated as a command; a
@@ -329,6 +515,12 @@ fi
 if [[ ! -x "$BINARY" ]]; then
     NEED_DOWNLOAD=true
     REASON="binary not installed"
+elif [[ "$HAS_BINARY_VERSION" == true ]] && [[ "$MARKER_PIN" != "$DESIRED_VERSION" ]] \
+    && [[ "$LAST_DEGRADED_PIN" != "$DESIRED_VERSION" ]] && keep_newer "$INSTALLED_VERSION" "$DESIRED_VERSION" "$ROLLBACK_FROM"; then
+    # Not with a marker for this very pin, nor when the last server ran as this
+    # pin's stand-in: then the newer binary is this pin's own fallback to the
+    # latest release, which has its retry rule below (deleting the marker included).
+    echo "$BINARY_NAME: installed v${INSTALLED_VERSION} is newer than the v${DESIRED_VERSION} of this session's plugin — keeping it. Restart the session to load the plugin version that belongs to it" >&2
 elif [[ -n "$DESIRED_VERSION" ]] && [[ "$INSTALLED_VERSION" != "$DESIRED_VERSION" ]]; then
     if [[ "$MARKER_PIN" == "$DESIRED_VERSION" ]] && (( NOW - MARKER_EPOCH < RETRY_TTL )); then
         # #392: this pin was definitively missing, or failed verification,
@@ -349,10 +541,36 @@ elif [[ -n "$DESIRED_VERSION" ]] && [[ "$INSTALLED_VERSION" != "$DESIRED_VERSION
     fi
 fi
 
-if $NEED_DOWNLOAD; then
-    echo "$BINARY_NAME: $REASON — downloading from $REPO..." >&2
-    mkdir -p "$INSTALL_DIR"
+# Still this pin's stand-in, or the next spawn would keep it as a newer version and
+# never ask for the pin again (#845). Without a marker the hook still stops it.
+stay_stand_in() { [[ "$LAST_DEGRADED_PIN" != "$DESIRED_VERSION" ]] || DEGRADED_PIN="$DESIRED_VERSION"; }
 
+if [[ "$NEED_DOWNLOAD" == true && "$UPDATER" == false ]]; then
+    [[ "$LAST_UPDATE" != "failed ${DESIRED_VERSION:-none}" ]] || REASON="$REASON; the last download of it failed"
+    echo "$BINARY_NAME: $REASON — downloading from $REPO..." >&2
+    run_update
+    case "$UPDATE_STATUS" in
+        "")
+            [[ ! -f "$VERSION_FILE" ]] || INSTALLED_VERSION=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
+            echo "$BINARY_NAME: v${DESIRED_VERSION:-latest} is still downloading — starting the installed v${INSTALLED_VERSION:-unknown} now. The download goes on; the next start uses it" >&2
+            STARTED_MEANWHILE=true
+            stay_stand_in ;;
+        0|1) ;;
+        2[0-3])
+            (( (UPDATE_STATUS - 20) & 1 )) && DEGRADED_PIN="$DESIRED_VERSION"
+            (( (UPDATE_STATUS - 20) & 2 )) && SIDECAR_WRITE_FAILED=true ;;
+        *)
+            echo "$BINARY_NAME: WARNING — the update ended early (status $UPDATE_STATUS); will retry next spawn" >&2
+            stay_stand_in ;;
+    esac
+    [[ -x "$BINARY" ]] || exit 1
+elif [[ "$NEED_DOWNLOAD" == true && -x "$BINARY" && "$LAST_UPDATE" == "failed ${DESIRED_VERSION:-none}" ]] && (( LAST_NUMBER > NUMBER_SEEN )); then
+    # It failed while this session was starting. A later start tries again.
+    echo "$BINARY_NAME: another session could not install v${DESIRED_VERSION:-latest} just now — keeping installed v${INSTALLED_VERSION:-unknown}, will retry next spawn" >&2
+    stay_stand_in
+elif [[ "$NEED_DOWNLOAD" == true ]]; then
+    record_update downloading
+    trap '[[ "$INSTALLED_NOW" == true ]] && record_update done || record_update failed; cleanup_temps' EXIT
     new_temp "${INSTALL_DIR}/.${BINARY_NAME}.meta.XXXXXX"
     META="$NEW_TEMP"
     URL=""
@@ -391,6 +609,7 @@ if $NEED_DOWNLOAD; then
         # (see THE degraded_pin INVARIANT).
         echo "$BINARY_NAME: transient failure resolving pinned v${DESIRED_VERSION} (HTTP ${CODE:-000}) — keeping installed v${INSTALLED_VERSION:-unknown}, will retry next spawn" >&2
         NEED_DOWNLOAD=false
+        stay_stand_in
     else
         if [[ "$PIN_TRANSIENT" == true ]]; then
             # Fresh install + transient failure: substituting `latest` for the
@@ -400,6 +619,15 @@ if $NEED_DOWNLOAD; then
         CODE2=$(http_get "https://api.github.com/repos/$REPO/releases/latest" "$META")
         if [[ "$CODE2" == "200" ]]; then
             select_release_assets "$META"
+        fi
+        # The last release can be older than what is installed (#845).
+        LATEST=${URL#*/releases/download/}
+        LATEST=$(decode_asset_component "${LATEST%%/*}" || true)
+        if [[ "$PIN_DEFINITIVE_MISS" == true && "$HAS_BINARY_VERSION" == true && -x "$BINARY" ]] \
+           && keep_newer "$INSTALLED_VERSION" "${LATEST#v}" "$ROLLBACK_FROM"; then
+            echo "$BINARY_NAME: pinned v${DESIRED_VERSION} is unavailable upstream, and the latest release v${LATEST#v} is older than the installed v${INSTALLED_VERSION} — keeping the installed one" >&2
+            write_fallback_marker miss
+            NEED_DOWNLOAD=false
         fi
     fi
 
@@ -479,7 +707,7 @@ if $NEED_DOWNLOAD; then
                     INSTALL_OK=false
                     echo "$BINARY_NAME: ERROR — sha256 MISMATCH on downloaded binary (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA}); refusing install. If this persists the release asset may have been tampered with — verify at https://github.com/$REPO/releases before forcing a retry." >&2
                     # Persistent-mismatch guard: without a marker every spawn
-                    # re-downloads 18 MB of the same rejected bytes (#398 R1).
+                    # re-downloads the same rejected bytes (#398 R1).
                     if [[ -x "$BINARY" ]] && [[ -n "$DESIRED_VERSION" ]]; then
                         if [[ "$PIN_DEFINITIVE_MISS" == true ]]; then
                             write_fallback_marker miss-verify
@@ -500,16 +728,30 @@ if $NEED_DOWNLOAD; then
                     echo "$BINARY_NAME: ERROR — could not make the downloaded file executable; refusing install" >&2
                 fi
             fi
+            # Sidecar records the ACTUAL downloaded binary tag, parsed
+            # from the release URL — keeps the sidecar honest (#77).
+            # On a parse failure the honest value is "unknown": writing
+            # DESIRED here is exactly the #393 lie this file fixes.
+            ASSET_TAG=${URL#*/releases/download/}
+            ASSET_TAG=${ASSET_TAG%%/*}
+            ACTUAL_VERSION=$(decode_asset_component "$ASSET_TAG" || true)
+            ACTUAL_VERSION=${ACTUAL_VERSION#v}
+            # The download can take minutes, and another session may have put a newer
+            # version there meanwhile (#845): a wrapper from before #913 takes no lock.
+            # This look leaves only the moment between it and the rename.
+            SIDECAR_NOW=""
+            [[ -f "$VERSION_FILE" ]] && SIDECAR_NOW=$(tr -d '[:space:]' < "$VERSION_FILE" 2>/dev/null || true)
+            if [[ "$INSTALL_OK" == true && "$HAS_BINARY_VERSION" == true && -x "$BINARY" ]] \
+               && [[ "$SIDECAR_NOW" != "$SIDECAR_AT_START" ]] && keep_newer "$SIDECAR_NOW" "$ACTUAL_VERSION" "$ROLLBACK_FROM"; then
+                INSTALL_OK=false
+                echo "$BINARY_NAME: v${SIDECAR_NOW} was installed meanwhile and is newer than the downloaded v${ACTUAL_VERSION} — keeping it" >&2
+            fi
             if [[ "$INSTALL_OK" == true ]]; then
+                NEW_FILE=$(file_identity "$TMP")   # of the verified file, whatever stands at the path a moment later
                 if mv "$TMP" "$BINARY" 2>/dev/null; then
-                    # Sidecar records the ACTUAL downloaded binary tag, parsed
-                    # from the release URL — keeps the sidecar honest (#77).
-                    # On a parse failure the honest value is "unknown": writing
-                    # DESIRED here is exactly the #393 lie this file fixes.
-                    ASSET_TAG=${URL#*/releases/download/}
-                    ASSET_TAG=${ASSET_TAG%%/*}
-                    ACTUAL_VERSION=$(decode_asset_component "$ASSET_TAG")
-                    ACTUAL_VERSION=${ACTUAL_VERSION#v}
+                    INSTALLED_NOW=true
+                    COMMITTED_VERSION="${ACTUAL_VERSION:-unknown}"; COMMITTED_FILE="$NEW_FILE"; COMMITTED_FOR="-"
+                    [[ -z "$DESIRED_VERSION" || "$ACTUAL_VERSION" == "$DESIRED_VERSION" ]] || COMMITTED_FOR="$DESIRED_VERSION"
                     if new_temp "${VERSION_FILE}.XXXXXX" \
                        && printf '%s\n' "${ACTUAL_VERSION:-unknown}" > "$NEW_TEMP" \
                        && mv "$NEW_TEMP" "$VERSION_FILE"; then
@@ -562,6 +804,14 @@ if $NEED_DOWNLOAD; then
     fi
 fi
 
+if [[ "$UPDATER" == true ]]; then
+    UPDATE_STATUS=0
+    [[ -z "$DEGRADED_PIN" ]] || UPDATE_STATUS=$((UPDATE_STATUS + 1))
+    [[ "$SIDECAR_WRITE_FAILED" == false ]] || UPDATE_STATUS=$((UPDATE_STATUS + 2))
+    (( UPDATE_STATUS == 0 )) || UPDATE_STATUS=$((UPDATE_STATUS + 20))
+    exit "$UPDATE_STATUS"
+fi
+
 # Write runtime state (per #76 — let session-start hook detect mid-session staleness).
 # Atomic write: mktemp + mv; failures silent (|| true) so they never block spawn.
 #
@@ -582,6 +832,7 @@ if [[ "$HAS_BINARY_VERSION" == true ]]; then
     fi
 else
     RUNTIME_VERSION="${DESIRED_VERSION:-unknown}"
+    [[ "$STARTED_MEANWHILE" == false ]] || RUNTIME_VERSION="unknown"   # not the version of this plugin yet
 fi
 {
     new_temp "${RUNTIME_FILE}.XXXXXX" \

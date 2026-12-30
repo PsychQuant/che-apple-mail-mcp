@@ -2261,9 +2261,9 @@ class ArchiveStep4Tests(unittest.TestCase):
 
     def test_registered_archives_give_the_inputs_and_show_the_lines(self):
         text = (DOCUMENT.parent / "archive-mail-tree.md").read_text()
-        given = next(line for line in text.split("\n") if line.startswith("7. Step 4 的程式每個目標各跑一次"))
+        given = text[text.index("7. Step 4 的程式每個目標各跑一次"):text.index("## 2. ")]
         for word in ("`step4-input.json`", "registry `index_file`", "snapshot.history 的全部鍵", "是 `last_archived` 時填 `both`",
-                     "Step 1.6 的界線檢查"):
+                     "Step 1.6 的界線檢查", "帶 filter 的執行裡，每個目標跑程式之前", "整棵樹的執行有四處不同（#884）"):
             with self.subTest(word=word):
                 self.assertIn(word, given)
         report = text[text.index("## 5. "):]
@@ -2450,6 +2450,21 @@ class ArchiveStep4CommandTests(unittest.TestCase):
         self.assertEqual((result["new_emails"], [row["id"] for row in result["already"]]), ([], ["1", "2", "3"]))
         (self.work / "snapshot.json").write_text("")                                             # the helper failed
         self.assertNotEqual(self.bash(append, WORK_DIR=self.work).returncode, 0)
+
+    def test_a_run_over_the_tree_claims_mail_older_than_the_boundary_and_mail_of_a_skipped_target(self):
+        """archive-mail-tree.md section 1 item 7, the run over the tree (#884)."""
+        text = (DOCUMENT.parent / "archive-mail-tree.md").read_text(encoding="utf-8")
+        item = text[text.index("整棵樹的執行有四處不同"):text.index("## 2. ")]
+        for word in ("`dedup_strategy` 一律填 `both`，日期界線 `last_archived` 一律填 `null`", "`index_file` 填 `WORK_DIR` 裡一個不存在的檔名，`output_dir` 填 `WORK_DIR`"):
+            self.assertIn(word, item)
+        (self.work / "index_recipe.py").write_text(recipe_code("index"), encoding="utf-8")
+        (self.work / "extended-dedup-ids.txt").write_text("<sibling@example.invalid>\n")
+        ids = lambda result: [row["id"] for row in result["new_emails"]]
+        self.assertEqual(ids(self.decided(self.given("both"))), ["3"])                        # what the boundary would leave
+        self.assertEqual(ids(self.decided(self.given("both", last_archived=None))), ["3", "5"])
+        skipped = self.decided(self.given("both", last_archived=None, index_file=str(self.work / "no-index.json"),
+                                          output_dir=str(self.work)))
+        self.assertEqual((ids(skipped), skipped["counts"]["index_entries"]), (["1", "3", "5"], 0))
 
     def test_a_boundary_written_as_in_the_config_file_is_read(self):
         result = self.decided(self.given("last_archived", last_archived='"2026-06-01"   # advanced by hand'))

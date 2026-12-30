@@ -104,12 +104,17 @@ public final class DraftStoreWriter {
         }
     }
 
-    /// Test-only (#503): where placing the .emlx has got to. Production never sets
-    /// `placementHook`; a test uses it to see that placement ran, or to make it fail
-    /// once the directories exist. A throw is handled like any failure of the write.
+    /// Test-only (#503): where placing the .emlx, or its cleanup, has got to. Production never
+    /// sets `placementHook`; a test uses it to see that a step ran, to change the store's
+    /// directories at that point, or to make placement fail. A throw is handled like any failure
+    /// of the write, except at `cleanedUp`, where the write has failed already and it is ignored.
     enum PlacementStep: Equatable {
+        /// This level was missing when `makeDirectories` looked; its mkdir comes next (#666).
+        case creatingDirectory(String)
         case directoriesReady(String)
         case filePlaced(String)
+        /// A failed insert has removed its file and directories; its ROLLBACK comes next (#666).
+        case cleanedUp
     }
 
     var placementHook: ((PlacementStep) throws -> Void)?
@@ -181,8 +186,14 @@ public final class DraftStoreWriter {
             let missing = needed.filter { !have.contains($0) }
             if !missing.isEmpty { drift.append("\(table) lacks \(missing.joined(separator: ","))") }
         }
-        if (try? scalarInt("SELECT seq FROM sqlite_sequence WHERE name = 'messages'")) == nil {
-            drift.append("sqlite_sequence has no messages row")
+        // Both refuse; a read that failed is not reported as a missing row (#659).
+        do {
+            if try scalarInt("SELECT seq FROM sqlite_sequence WHERE name = 'messages'") == nil {
+                drift.append("sqlite_sequence has no messages row")
+            }
+        } catch {
+            logReadFailure("sqlite_sequence", error)
+            drift.append("sqlite_sequence could not be read")
         }
         return drift
     }
@@ -262,12 +273,16 @@ public final class DraftStoreWriter {
 
     // MARK: - Write
 
-    /// Reads the draft's recipient rows back as the last statement before `COMMIT` (#476, #831): a
+    /// Reads the draft's recipient rows back after the last write, as the last step before `COMMIT`:
+    /// one count, then one query per recipient (#476, #831, #836). It is needed because a
     /// trigger can skip an insert without an error (RAISE(IGNORE)), set a value to NULL, remove a row
     /// in a later write of the transaction, or rewrite the address row a recipient points at, and the
     /// MIME would then name a recipient the store does not. Each expected row must be matched by
     /// exactly one stored row with integer `type` and `position`, the expected address row, and that
     /// row's address (under the column's collation) and name (byte for byte); the counts must agree.
+    ///
+    /// Known limit: under Mail's `NOCASE` address column, an address row rewritten only in letter case
+    /// passes. Seeing that would need the spelling the row had when it was looked up (#836).
     private func verifyRecipients(message mid: Int64,
                                   expected: [(id: Int64, type: Int64, address: String, name: String)]) throws {
         let differ = WriteError.sql("recipient rows differ from the expected rows")
@@ -421,17 +436,22 @@ public final class DraftStoreWriter {
                 try verifyReferences(message: mid, expected: d.references)
                 try verifyReplyRow(message: mid, conversation: cid, messageIdHash: d.messageIdHash, prefix: prefix, subject: subject)
             }
-            try verifyRecipients(message: mid, expected: recipientIds)   // the last statement before COMMIT (#476)
+            try verifyRecipients(message: mid, expected: recipientIds)   // after every write, right before COMMIT (#476, #831)
             try exec("COMMIT")
             return Inserted(messageRowId: mid, conversationId: cid, globalDataRowId: gid, actionRowId: aid,
                             messageIdHash: d.messageIdHash, emlxPath: placed!, createdDirectories: created,
                             isReply: isReply)
         } catch {
-            // SQLite may have rolled back by itself; then ROLLBACK fails and no transaction is open.
-            let rolledBack = (try? exec("ROLLBACK")) != nil || sqlite3_get_autocommit(db) != 0
+            // The file and directories go before ROLLBACK, while the write lock is held: ROLLBACK gives
+            // the row id back, and another write could then place its own file at the same path (#666).
             // Gone only when it was removed, or the system says there is none: a check that cannot look is no proof.
             let fileGone = placed.map { unlink($0) == 0 || errno == ENOENT } ?? true
             removeCreatedDirectories(created)
+            try? placementHook?(.cleanedUp)
+            // SQLite may have rolled back by itself; then ROLLBACK fails and no transaction is open. The
+            // lock was gone before the cleanup in that case, so another write that had already placed its
+            // own file at the same path would lose it (known limit; the paths are not compared by identity).
+            let rolledBack = (try? exec("ROLLBACK")) != nil || sqlite3_get_autocommit(db) != 0
             guard rolledBack, fileGone else {
                 let left = [rolledBack ? nil : "the transaction could not be rolled back",
                             fileGone ? nil : "the draft's message file could not be removed"].compactMap { $0 }
@@ -469,6 +489,8 @@ public final class DraftStoreWriter {
             _ = try? exec("ROLLBACK")
             throw error
         }
+        // After COMMIT: until then a reader sees the row, and must find its file. The row id is not
+        // given back here (deleting the row leaves `sqlite_sequence` as it is), so no later write gets this path.
         try? FileManager.default.removeItem(atPath: ins.emlxPath)
         removeCreatedDirectories(ins.createdDirectories)
     }
@@ -510,6 +532,7 @@ public final class DraftStoreWriter {
             level = parent
         }
         for level in missing.reversed() {
+            try placementHook?(.creatingDirectory(level))
             if mkdir(level, 0o777) == 0 {
                 created.append(level)
                 continue
@@ -525,9 +548,15 @@ public final class DraftStoreWriter {
         return FileManager.default.fileExists(atPath: path, isDirectory: &isDir) && isDir.boolValue
     }
 
-    /// Removes the levels `makeDirectories` created, deepest first, with rmdir(2): a directory
-    /// that is not empty (Mail wrote into it meanwhile) stays, and so does everything above it.
-    /// Never throws; the write's own outcome is what the caller reports (#503).
+    /// Removes the levels `makeDirectories` created, deepest first, with rmdir(2). A level that is
+    /// gone is skipped. A directory that is not empty (Mail wrote into it meanwhile) stays, and so
+    /// does everything above it. Any other failure stops the removal the same way and is written to
+    /// stderr, also when something that is no directory now has that path (ENOTDIR). Never throws;
+    /// the write's own outcome is what the caller reports (#503).
+    ///
+    /// Known limit: the levels are paths, not identities. A directory that another process removed
+    /// and created again is removed too, while it is empty. Comparing (st_dev, st_ino) first would
+    /// narrow that and not close it, like the gap before Mail writes into a directory it found (#666).
     private func removeCreatedDirectories(_ dirs: [String]) {
         for dir in dirs.reversed() {
             if rmdir(dir) == 0 { continue }

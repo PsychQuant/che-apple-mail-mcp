@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [7.0.1] - 2026-12-28
+
+### Changed
+
+- The server and the Claude Code plugin have the same version number from now
+  on, so the number goes from 6.4.0 to 7.0.1. Claude Code replaces an installed
+  plugin only when the plugin's own number changes, and one number for both
+  makes it plain which server a plugin brings. The server itself has no change
+  since 6.4.0. What is new is in the plugin: how it downloads and installs this
+  server ([#845](https://github.com/PsychQuant/che-apple-mail-mcp/issues/845),
+  [#913](https://github.com/PsychQuant/che-apple-mail-mcp/issues/913)); see
+  [plugin/CHANGELOG.md](plugin/CHANGELOG.md).
+
+## [6.4.0] - 2026-12-28
+
+### Added
+
+- `CheAppleMailMCP --draft-review prepare` and `--draft-review compare`: the
+  offline helper of `/review-draft-render`, which was a Python script of the
+  plugin ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)).
+  It reads captured mails, sends nothing and does not need Mail. It refuses more
+  of what it does not understand than the script did, such as non-ASCII
+  characters in a header.
+- `CheAppleMailMCP --archive-registry` and `--archive-distribution`: the
+  helpers of `/archive-mail`, `/archive-mail-registry` and `/archive-mail-tree`,
+  which were Python scripts of the plugin
+  ([#900](https://github.com/PsychQuant/che-apple-mail-mcp/issues/900)). They
+  read the registered archive folders and move staged mail into them. They work
+  offline and do not need Mail.
+
+### Changed
+
+- The description of `get_mail_log_events` no longer says that it has no passed
+  live check: 6.3.0 passed one against the real unified log on 2026-12-27
+  ([#834](https://github.com/PsychQuant/che-apple-mail-mcp/issues/834)). The
+  `events` filter was not part of it, and its own description still says so.
+
 ## [6.3.0] - 2026-12-26
 
 ### Changed

@@ -157,4 +157,68 @@ final class DraftStoreWriterReadFailureTests: XCTestCase {
         let writer = try DraftStoreWriter(databasePath: try makeStore(largeMailboxes: true))
         XCTAssertEqual(writer.mailboxRow(accountUUID: "UUID-A", pathComponents: ["Drafts"])?.rowId, 1)
     }
+
+    // MARK: - the schema gate's sequence check (#659)
+
+    private enum Sequence { case intact, noMessagesRow, unreadable }
+
+    /// A store that passes every other check of `schemaDrift`, so the sequence check alone decides.
+    /// `unreadable` keeps the row and overwrites the page that holds `sqlite_sequence`.
+    private func makeVerifiedStore(sequence: Sequence) throws -> String {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("DraftStoreDrift-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let path = dir.appendingPathComponent("Envelope Index").path
+
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nil), SQLITE_OK)
+        let columns = DraftStoreWriter.verifiedMessageColumns.dropFirst().joined(separator: ", ")
+        var sql = "PRAGMA page_size = 512; CREATE TABLE messages (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, \(columns));"
+        for (table, needed) in DraftStoreWriter.requiredColumns {
+            sql += "CREATE TABLE \(table) (\(needed.map { "\"\($0)\"" }.joined(separator: ", ")));"
+        }
+        if sequence != .noMessagesRow { sql += "INSERT INTO messages (ROWID, subject) VALUES (7, 1);" }
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, String(cString: sqlite3_errmsg(db)))
+
+        if sequence == .unreadable {
+            var st: OpaquePointer?
+            XCTAssertEqual(sqlite3_prepare_v2(db, "SELECT rootpage FROM sqlite_master WHERE name = 'sqlite_sequence'", -1, &st, nil), SQLITE_OK)
+            XCTAssertEqual(sqlite3_step(st), SQLITE_ROW)
+            let page = UInt64(sqlite3_column_int64(st, 0))
+            sqlite3_finalize(st)
+            let handle = try FileHandle(forUpdating: URL(fileURLWithPath: path))
+            try handle.seek(toOffset: (page - 1) * 512)
+            handle.write(Data(repeating: 0xFF, count: 512))
+            try handle.close()
+        }
+        return path
+    }
+
+    private func driftAndLog(_ sequence: Sequence) throws -> (drift: [String], log: String) {
+        let writer = try DraftStoreWriter(databasePath: try makeVerifiedStore(sequence: sequence))
+        var drift: [String] = []
+        let log = try capturingStderr { drift = writer.schemaDrift() }
+        return (drift, log)
+    }
+
+    func testAFailedSequenceReadIsReportedAsAFailedReadWithItsCause() throws {
+        let (drift, log) = try driftAndLog(.unreadable)
+        XCTAssertEqual(drift, ["sqlite_sequence could not be read"], "still refused, and not called a missing row")
+        XCTAssertTrue(log.contains("DraftStoreWriter: sqlite_sequence read failed ("), log)
+        XCTAssertTrue(log.contains("malformed"), "the line names SQLite's cause: \(log)")
+    }
+
+    func testAMissingSequenceRowKeepsItsReasonAndIsNotLogged() throws {
+        let (drift, log) = try driftAndLog(.noMessagesRow)
+        XCTAssertEqual(drift, ["sqlite_sequence has no messages row"])
+        XCTAssertEqual(log, "")
+    }
+
+    func testAnIntactSequencePassesTheGate() throws {
+        let (drift, log) = try driftAndLog(.intact)
+        XCTAssertEqual(drift, [])
+        XCTAssertEqual(log, "")
+    }
 }
