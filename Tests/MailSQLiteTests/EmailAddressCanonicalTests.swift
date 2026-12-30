@@ -206,3 +206,86 @@ final class EmailAddressCommentTests: XCTestCase {
         }
     }
 }
+
+/// #847: what a reader changes at the edges and in the letters of an address must not make it another address.
+final class EmailAddressLookAlikeTests: XCTestCase {
+
+    private func scalars(_ text: String?) -> [Unicode.Scalar]? { text.map { Array($0.unicodeScalars) } }
+
+    // spec-example: emlx-parser / addresses that look like a plain one
+    func testAddressesThatLookLikeAPlainOne() {
+        for (raw, want) in [("\u{212A}IM@x.example", "\u{212A}im@x.example"), ("<\u{A0}ann@x.example>", "\u{A0}ann@x.example"),
+                            ("<ann@x.example\u{85}>", "ann@x.example\u{85}"), ("< Ann@X.example >", "ann@x.example"),
+                            ("\u{C4}NN@x.example", "\u{E4}nn@x.example")] {
+            XCTAssertEqual(scalars(EmailAddress.canonical(raw)), scalars(want), raw.debugDescription)
+            XCTAssertEqual(scalars(EmailAddress.display(raw)), scalars(want), raw.debugDescription)
+        }
+    }
+
+    /// U+212A KELVIN SIGN has the lower case form `k`, and U+0130 one that starts with an `i`.
+    func testLowerCaseMakesNoASCIILetterOfAnotherOne() {
+        for (raw, want) in [("\u{212A}im@x.example", "\u{212A}im@x.example"), ("Ann <ANN@BAN\u{212A}.example>", "ann@ban\u{212A}.example"),
+                            ("\u{130}da@X.example", "\u{130}da@x.example")] {
+            XCTAssertEqual(scalars(EmailAddress.canonical(raw)), scalars(want), raw)
+            XCTAssertEqual(EmailAddress.allCanonical("a@x.example, " + raw).map { scalars($0) }, [scalars("a@x.example"), scalars(want)], raw)
+            XCTAssertEqual(scalars(EmailAddress.singleCanonical(raw)), scalars(want), raw)
+            XCTAssertEqual(scalars(EmailAddress.display(raw)), scalars(want), raw)
+        }
+        XCTAssertFalse(EmailAddress.allCanonical("\u{212A}im@x.example").contains("kim@x.example"))
+    }
+
+    /// The account list shows a mapped address only when the strict reader returns it unchanged but for case, so both
+    /// sides of that comparison need the same lower case form.
+    func testAnAccountWhoseAddressHoldsALookAlikeLetterKeepsIt() throws {
+        let addresses = ["33333333-3333-4333-8333-333333333333": "\u{212A}IM@x.example",
+                         "44444444-4444-4444-8444-444444444444": "\u{130}da@X.example",
+                         "55555555-5555-4555-8555-555555555555": "Ann@x.example"]
+        let storage = FileManager.default.temporaryDirectory.appendingPathComponent("accounts847-\(UUID().uuidString)")
+        for id in addresses.keys {
+            try FileManager.default.createDirectory(at: storage.appendingPathComponent(id), withIntermediateDirectories: true)
+        }
+        let previous = EnvelopeIndexReader.mailStoragePathOverride
+        EnvelopeIndexReader.mailStoragePathOverride = storage.path
+        defer {
+            EnvelopeIndexReader.mailStoragePathOverride = previous
+            try? FileManager.default.removeItem(at: storage)
+        }
+        let accounts = try EnvelopeIndexReader.localAccounts(mapping: addresses)
+        XCTAssertEqual(accounts.map(\.id), addresses.keys.sorted())
+        for account in accounts {
+            XCTAssertEqual(scalars(account.address), scalars(addresses[account.id]), account.id)
+        }
+    }
+
+    /// Every other letter keeps the lower case form it had, so an address in another script still compares equal.
+    func testEveryOtherScalarIsLowercasedAsBefore() {
+        var different: [UInt32] = [], changed = 0
+        for value in (0...0x10FFFF as ClosedRange<UInt32>) {
+            guard let scalar = Unicode.Scalar(value), scalar.properties.changesWhenLowercased else { continue }
+            changed += 1
+            let raw = "x\(scalar)x@x.example"
+            if scalars(EmailAddress.canonical(raw)) != scalars(raw.lowercased()) { different.append(value) }
+        }
+        XCTAssertGreaterThan(changed, 1000)
+        XCTAssertEqual(different, [0x130, 0x212A])
+        XCTAssertEqual(EmailAddress.canonical("Ann <\u{C4}NN@B\u{DC}CHER.example>"), "\u{E4}nn@b\u{FC}cher.example")
+        XCTAssertEqual(EmailAddress.canonical("\u{39F}\u{394}\u{39F}\u{3A3}@x.example"), "\u{39F}\u{394}\u{39F}\u{3A3}@x.example".lowercased())
+    }
+
+    /// Only the white space of RFC 5322 is trimmed. Anything else at the edge stays in the address, as it does in the
+    /// middle: a reader that shows or compares the address sees that it is another one.
+    func testOnlySpaceTabAndLineBreaksAreTrimmedFromAnAddress() {
+        for edge in ["\u{A0}", "\u{2003}", "\u{3000}", "\u{85}", "\u{2028}", "\u{0B}", "\u{0C}", "\u{200B}", "\u{0}"] {
+            for bare in ["\(edge)ann@x.example", "ann@x.example\(edge)", "\(edge)ann@x.example\(edge)"] {
+                for raw in [bare, " \(bare)\t", "Ann <\(bare)>", "Ann < \(bare) >"] {
+                    XCTAssertEqual(scalars(EmailAddress.canonical(raw)), scalars(bare), raw.debugDescription)
+                    XCTAssertEqual(EmailAddress.allCanonical(raw).map { scalars($0) }, [scalars(bare)], raw.debugDescription)
+                }
+            }
+        }
+        for raw in [" ann@x.example\t", "\r\n ann@x.example \r\n", "Ann <\tann@x.example >", "Ann <\r\n ann@x.example>"] {
+            XCTAssertEqual(EmailAddress.canonical(raw), "ann@x.example", raw.debugDescription)
+            XCTAssertEqual(EmailAddress.allCanonical(raw), ["ann@x.example"], raw.debugDescription)
+        }
+    }
+}
